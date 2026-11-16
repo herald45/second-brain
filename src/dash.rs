@@ -742,6 +742,22 @@ enum Mode {
     EditField(usize, String),
 }
 
+/// Event form opened with `a` on the calendar: date pre-filled with the selected day.
+struct EventForm {
+    /// date, début, fin, titre, description. Times hold only digits ("1430"),
+    /// shown through a `HH:MM` mask; an empty start means all day.
+    fields: [String; 5],
+    field: usize,
+    err: Option<String>,
+}
+
+const EVENT_FIELDS: [(&str, &str); 5] =
+    [("Date", "Date"), ("Début", "Start"), ("Fin", "End"), ("Titre", "Title"), ("Description", "Description")];
+const EV_DATE: usize = 0;
+const EV_START: usize = 1;
+const EV_END: usize = 2;
+const EV_TITLE: usize = 3;
+
 /// Fields of the task card, in display order.
 const TASK_FIELDS: [&str; 6] = ["title", "due", "estimate", "priority", "project", "description"];
 
@@ -828,6 +844,7 @@ struct App {
     proj_picker: Option<ProjPicker>,
     /// Date picker for a task's due date: (task id, highlighted day).
     date_picker: Option<(i64, NaiveDate)>,
+    event_form: Option<EventForm>,
     /// Theme picker: (highlighted theme, theme to restore on Esc).
     theme_picker: Option<(ListState, usize)>,
     /// Project of the next task added with `a` (default project unless changed with Tab).
@@ -887,6 +904,7 @@ impl App {
             card: None,
             proj_picker: None,
             date_picker: None,
+            event_form: None,
             theme_picker: None,
             add_project: brain.cfg.default_project.clone(),
             confirm: None,
@@ -1203,6 +1221,8 @@ fn main_loop(term: &mut DefaultTerminal, brain: &Brain, app: &mut App) -> Result
             theme_key(brain, app, k);
         } else if app.date_picker.is_some() {
             date_picker_key(term, brain, app, k)?;
+        } else if app.event_form.is_some() {
+            event_form_key(term, brain, app, k)?;
         } else if app.card.is_some() && matches!(app.mode, Mode::Normal) {
             card_key(term, brain, app, k)?;
         } else if app.undo_list.is_some() {
@@ -1341,6 +1361,22 @@ fn entity_note(brain: &Brain, name: &str) -> Option<PathBuf> {
 fn normal_key(term: &mut DefaultTerminal, brain: &Brain, app: &mut App, k: KeyEvent) -> Result<()> {
     let g = std::mem::take(&mut app.pending_g);
     let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+    // `a` on the calendar adds an event on the selected day (elsewhere: a task).
+    if app.view == View::Board && matches!(app.focus, Panel::Calendar | Panel::Day) && k.code == KeyCode::Char('a') {
+        let (a, b) = app.range_bounds();
+        let date = if a == b {
+            a.format("%d/%m/%Y").to_string()
+        } else {
+            format!("{} → {}", a.format("%d/%m/%Y"), b.format("%d/%m/%Y"))
+        };
+        app.range = None;
+        app.event_form = Some(EventForm {
+            fields: [date, String::new(), String::new(), String::new(), String::new()],
+            field: EV_START,
+            err: None,
+        });
+        return Ok(());
+    }
     // Calendar editing keys take precedence when a calendar list has the focus.
     if app.view == View::Board
         && matches!(app.focus, Panel::Calendar | Panel::Day | Panel::Today)
@@ -1923,6 +1959,9 @@ fn draw(f: &mut Frame, brain: &Brain, app: &mut App) {
     if app.date_picker.is_some() {
         draw_date_picker(f, brain, app);
     }
+    if app.event_form.is_some() {
+        draw_event_form(f, brain, app);
+    }
     if matches!(app.mode, Mode::AddTask(_) | Mode::AddEvent(..) | Mode::Block(..) | Mode::EditField(..)) {
         draw_input(f, app);
     }
@@ -1990,12 +2029,12 @@ fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
                 "   Enter card · x done · c cancel · D delete · +/- prio · a add · f finished · ? help",
             ),
             (View::Board, Panel::Calendar) if app.range.is_some() => tr(
-                "   hjkl étendre · e événement sur la période · b bloquer (B lun-ven) · d supprimer · Échap annuler",
-                "   hjkl extend · e event over range · b block (B mon-fri) · d delete · Esc cancel",
+                "   hjkl étendre · a événement sur la période · b bloquer (B lun-ven) · d supprimer · Échap annuler",
+                "   hjkl extend · a event over range · b block (B mon-fri) · d delete · Esc cancel",
             ),
             (View::Board, Panel::Calendar) => tr(
-                "   hjkl jour · [ ] mois · v sélectionner une période · e ajouter · d supprimer · t aujourd'hui",
-                "   hjkl day · [ ] month · v select a range · e add · d delete · t today",
+                "   hjkl jour · [ ] mois · a événement · v période · e texte libre · d supprimer · t aujourd'hui",
+                "   hjkl day · [ ] month · a event · v range · e free text · d delete · t today",
             ),
             (View::Board, Panel::Day | Panel::Today) => tr(
                 "   j/k choisir · d supprimer l'événement · e ajouter · Tab panneau",
@@ -2919,8 +2958,21 @@ fn draw_help(f: &mut Frame) {
         (tr("Calendrier", "Calendar"), ""),
         ("h j k l", tr("jour précédent · suivant · semaine", "previous · next day · week")),
         ("[ ]  t", tr("mois précédent · suivant · aujourd'hui", "previous · next month · today")),
-        ("v", tr("sélectionner une période (puis e, b, B ou d)", "select a range (then e, b, B or d)")),
-        ("e  b  B", tr("événement · bloquer la période · bloquer lun-ven", "event · block the range · block mon-fri")),
+        (
+            "a",
+            tr(
+                "nouvel événement ce jour-là (date, début, fin, titre, description)",
+                "new event that day (date, start, end, title, description)",
+            ),
+        ),
+        ("v", tr("sélectionner une période (puis a, e, b, B ou d)", "select a range (then a, e, b, B or d)")),
+        (
+            "e  b  B",
+            tr(
+                "événement en texte libre · bloquer la période · bloquer lun-ven",
+                "free-text event · block the range · block mon-fri",
+            ),
+        ),
         (
             "d",
             tr(
@@ -4583,5 +4635,318 @@ mod graph_tests {
             assert!(n.x.is_finite() && n.y.is_finite(), "{} {}", n.x, n.y);
             assert!((4.9..95.1).contains(&n.x) && (4.9..95.1).contains(&n.y), "{} {}", n.x, n.y);
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Event form (`a` on the calendar): date, start, end, title, optional description
+
+/// Digits typed in a time field → time ("9" → 09:00, "143" → 14:30, "1430" → 14:30).
+fn digits_time(d: &str) -> Option<chrono::NaiveTime> {
+    let n = |r: std::ops::Range<usize>| d.get(r)?.parse::<u32>().ok();
+    let (h, m) = match d.len() {
+        1 | 2 => (n(0..d.len())?, 0),
+        3 => (n(0..2)?, n(2..3)? * 10),
+        4 => (n(0..2)?, n(2..4)?),
+        _ => return None,
+    };
+    chrono::NaiveTime::from_hms_opt(h, m, 0)
+}
+
+fn time_digits(t: chrono::NaiveTime) -> String {
+    t.format("%H%M").to_string()
+}
+
+/// `HH:MM` mask over the typed digits: "14" → "14:__".
+fn time_mask(d: &str) -> String {
+    let mut c = d.chars().chain(std::iter::repeat('_'));
+    let mut out = String::new();
+    for i in 0..4 {
+        if i == 2 {
+            out.push(':');
+        }
+        out.push(c.next().unwrap_or('_'));
+    }
+    out
+}
+
+/// Type one digit into a time field, refusing what cannot become a valid time.
+fn time_push(d: &mut String, c: char) {
+    if d.is_empty() && ('3'..='9').contains(&c) {
+        d.push('0'); // "9" means 09:…
+    }
+    if d.len() >= 4 {
+        return;
+    }
+    let mut cand = d.clone();
+    cand.push(c);
+    let ok = match cand.len() {
+        2 => cand.parse::<u32>().is_ok_and(|h| h <= 23),
+        3 => c <= '5',
+        _ => true,
+    };
+    if ok {
+        *d = cand;
+    }
+}
+
+/// Step a time by ±15 min, snapping to the quarter hour; empty starts from `from`.
+fn time_step(d: &str, from: chrono::NaiveTime, up: bool) -> String {
+    use chrono::Timelike;
+    let Some(t) = digits_time(d) else { return time_digits(from) };
+    let m = (t.hour() * 60 + t.minute()) as i64;
+    let q = if up { (m / 15 + 1) * 15 } else { (m + 14) / 15 * 15 - 15 };
+    time_digits(chrono::NaiveTime::MIN + Duration::minutes(q.rem_euclid(24 * 60)))
+}
+
+fn fmt_dur(min: i64) -> String {
+    match (min / 60, min % 60) {
+        (0, m) => format!("{m} min"),
+        (h, 0) => format!("{h} h"),
+        (h, m) => format!("{h} h {m:02}"),
+    }
+}
+
+impl EventForm {
+    /// Change the start, moving the end so the duration is kept (1 h by default).
+    fn set_start(&mut self, new: String) {
+        let old = digits_time(&self.fields[EV_START]);
+        let end = digits_time(&self.fields[EV_END]);
+        self.fields[EV_START] = new;
+        let Some(start) = digits_time(&self.fields[EV_START]) else { return };
+        let dur = match (old, end) {
+            (Some(o), Some(e)) if e > o => e - o,
+            _ => Duration::hours(1),
+        };
+        self.fields[EV_END] = time_digits(start + dur);
+    }
+
+    fn duration(&self) -> Option<i64> {
+        let (s, e) = (digits_time(&self.fields[EV_START])?, digits_time(&self.fields[EV_END])?);
+        (e > s).then(|| (e - s).num_minutes())
+    }
+
+    /// The time range as `from_form` reads it ("" = all day).
+    fn time_text(&self) -> String {
+        match (digits_time(&self.fields[EV_START]), digits_time(&self.fields[EV_END])) {
+            (None, _) => String::new(),
+            (Some(s), None) => s.format("%H:%M").to_string(),
+            (Some(s), Some(e)) => format!("{}-{}", s.format("%H:%M"), e.format("%H:%M")),
+        }
+    }
+}
+
+fn event_form_key(term: &mut DefaultTerminal, brain: &Brain, app: &mut App, k: KeyEvent) -> Result<()> {
+    let Some(form) = &mut app.event_form else { return Ok(()) };
+    let n = EVENT_FIELDS.len();
+    let submit = match k.code {
+        KeyCode::Esc => {
+            app.event_form = None;
+            return Ok(());
+        }
+        KeyCode::Char('s') if k.modifiers.contains(KeyModifiers::CONTROL) => true,
+        KeyCode::Enter => form.field == n - 1,
+        _ => false,
+    };
+    if !submit {
+        form.err = None;
+        let f = form.field;
+        let left = matches!(k.code, KeyCode::Left | KeyCode::Char('-' | 'h'));
+        let right = matches!(k.code, KeyCode::Right | KeyCode::Char('+' | 'l'));
+        match k.code {
+            KeyCode::Tab | KeyCode::Down | KeyCode::Enter => form.field = (f + 1) % n,
+            KeyCode::BackTab | KeyCode::Up => form.field = (f + n - 1) % n,
+            // Date: ←/→ move one day while it is a single date.
+            KeyCode::Left | KeyCode::Right if f == EV_DATE => {
+                if let Some(d) = crate::gcal_admin::form_date(&form.fields[EV_DATE], brain.today()) {
+                    let d = d + Duration::days(if k.code == KeyCode::Right { 1 } else { -1 });
+                    form.fields[EV_DATE] = d.format("%d/%m/%Y").to_string();
+                }
+            }
+            // Times: digits fill the HH:MM mask, ←/→ (or -/+) step by 15 min.
+            _ if f == EV_START || f == EV_END => {
+                let mut d = form.fields[f].clone();
+                match k.code {
+                    KeyCode::Char(c) if c.is_ascii_digit() => time_push(&mut d, c),
+                    KeyCode::Backspace => {
+                        d.pop();
+                        if d == "0" {
+                            d.clear();
+                        }
+                    }
+                    KeyCode::Delete | KeyCode::Char('x') => d.clear(),
+                    _ if left || right => {
+                        let from = if f == EV_START {
+                            chrono::NaiveTime::from_hms_opt(9, 0, 0).unwrap_or_default()
+                        } else {
+                            digits_time(&form.fields[EV_START]).map(|s| s + Duration::hours(1)).unwrap_or_default()
+                        };
+                        d = time_step(&d, from, right);
+                    }
+                    _ => return Ok(()),
+                }
+                if f == EV_START {
+                    if d.is_empty() {
+                        form.fields[EV_END].clear(); // no start = all day
+                    }
+                    form.set_start(d);
+                } else {
+                    form.fields[EV_END] = d;
+                }
+            }
+            KeyCode::Backspace => {
+                form.fields[f].pop();
+            }
+            KeyCode::Char(c) if !k.modifiers.contains(KeyModifiers::CONTROL) => form.fields[f].push(c),
+            _ => {}
+        }
+        return Ok(());
+    }
+    let time = form.time_text();
+    let [date, _, _, title, desc] = &form.fields;
+    let ev = match crate::gcal_admin::from_form(date, &time, title, desc, brain.today()) {
+        Ok(ev) => ev,
+        Err(e) => {
+            if title.trim().is_empty() {
+                form.field = EV_TITLE;
+            }
+            form.err = Some(format!("{e:#}"));
+            return Ok(());
+        }
+    };
+    if app.google.is_none() {
+        form.err = Some(tr("Google non connecté (:calendar auth)", "Google not connected (:calendar auth)").into());
+        return Ok(());
+    }
+    app.status = tr("ajout de l'événement…", "adding the event…").into();
+    term.draw(|f| draw(f, brain, app))?;
+    let Some(be) = &app.google else { return Ok(()) };
+    match crate::gcal_admin::create(brain, be, &ev) {
+        Ok(_) => {
+            let label = &brain.cfg.calendar.agent_calendar_name;
+            app.status = trf!("ajouté à {label} : {}", "added to {label}: {}", ev.describe());
+            app.event_form = None;
+            app.ensure_month(brain, true);
+            app.refresh(brain);
+        }
+        Err(e) => {
+            app.status.clear();
+            if let Some(form) = &mut app.event_form {
+                form.err = Some(format!("{e:#}"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn draw_event_form(f: &mut Frame, brain: &Brain, app: &App) {
+    let Some(form) = &app.event_form else { return };
+    let area = centered(f.area(), 66, 15);
+    f.render_widget(Clear, area);
+    let block = panel(tr("nouvel événement", "new event"), true);
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+    let all_day = form.fields[EV_START].is_empty();
+    let mut lines = vec![];
+    for (i, (fr, en)) in EVENT_FIELDS.iter().enumerate() {
+        let sel = i == form.field;
+        let st = if sel { Style::new().bg(SEL_BG()).add_modifier(Modifier::BOLD) } else { Style::new() };
+        let v = &form.fields[i];
+        let mut spans = vec![
+            Span::styled(if sel { "› " } else { "  " }, st.fg(ACCENT())),
+            Span::styled(format!("{:<13}", tr(fr, en)), st.fg(MUTED())),
+        ];
+        // Value, then a faint note to its right.
+        let (value, note): (String, String) = match i {
+            EV_DATE => {
+                let day = crate::gcal_admin::form_date(v, brain.today()).map(fr_date).unwrap_or_default();
+                (v.clone(), if sel { format!("{day}   ← → jour") } else { day })
+            }
+            EV_START | EV_END if all_day && !(sel && i == EV_START) => {
+                (String::new(), if i == EV_START { tr("journée entière", "all day").into() } else { String::new() })
+            }
+            EV_START | EV_END => {
+                let mut note = String::new();
+                if i == EV_END
+                    && let Some(m) = form.duration()
+                {
+                    note = format!("({})", fmt_dur(m));
+                }
+                if sel {
+                    let help = if v.is_empty() {
+                        tr("tape 1430, ou ← → · vide = journée entière", "type 1430, or ← → · empty = all day")
+                    } else {
+                        tr("← → ±15 min · x effacer", "← → ±15 min · x clear")
+                    };
+                    note = format!("{note}  {help}").trim().to_string();
+                }
+                (time_mask(v), note)
+            }
+            EV_TITLE if v.is_empty() && !sel => (String::new(), tr("obligatoire", "required").into()),
+            _ if v.is_empty() && !sel => (String::new(), tr("optionnel", "optional").into()),
+            _ => (v.clone(), String::new()),
+        };
+        spans.push(Span::styled(value, st.fg(TEXT())));
+        if sel && !matches!(i, EV_START | EV_END) {
+            spans.push(Span::styled("▏", Style::new().fg(ACCENT())));
+        }
+        if !note.is_empty() {
+            spans.push(Span::styled(format!("  {note}"), Style::new().fg(FAINT())));
+        }
+        lines.push(Line::from(spans));
+        lines.push(Line::from(""));
+    }
+    lines.push(Line::from(match &form.err {
+        Some(e) => Span::styled(e.clone(), Style::new().fg(DUE())),
+        None => Span::raw(""),
+    }));
+    lines.push(Line::from(Span::styled(
+        tr(
+            "Tab/↑↓ champ · Entrée suivant (valide sur Description) · Ctrl+S valider · Échap",
+            "Tab/↑↓ field · Enter next (submits on Description) · Ctrl+S submit · Esc",
+        ),
+        Style::new().fg(MUTED()),
+    )));
+    f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+}
+
+#[cfg(test)]
+mod event_form_tests {
+    use super::*;
+
+    fn typed(keys: &str) -> String {
+        let mut d = String::new();
+        keys.chars().for_each(|c| time_push(&mut d, c));
+        d
+    }
+
+    #[test]
+    fn time_field_is_guided() {
+        assert_eq!(time_mask(&typed("1430")), "14:30");
+        assert_eq!(time_mask(&typed("9")), "09:__");
+        assert_eq!(digits_time(&typed("9")).unwrap().to_string(), "09:00:00");
+        assert_eq!(typed("2"), "2");
+        assert_eq!(typed("25"), "2"); // hour 25 refused
+        assert_eq!(typed("147"), "14"); // minute 7x refused
+        assert_eq!(typed("143099"), "1430");
+        let nine = chrono::NaiveTime::from_hms_opt(9, 0, 0).unwrap();
+        assert_eq!(time_step("", nine, true), "0900");
+        assert_eq!(time_step("1407", nine, true), "1415");
+        assert_eq!(time_step("1407", nine, false), "1400");
+        assert_eq!(time_step("1400", nine, false), "1345");
+        assert_eq!(time_step("0000", nine, false), "2345");
+    }
+
+    #[test]
+    fn end_keeps_duration() {
+        let mut f = EventForm { fields: Default::default(), field: EV_START, err: None };
+        f.set_start("1400".into());
+        assert_eq!(f.fields[EV_END], "1500");
+        f.fields[EV_END] = "1530".into();
+        f.set_start("1600".into());
+        assert_eq!(f.fields[EV_END], "1730");
+        assert_eq!(f.duration(), Some(90));
+        assert_eq!(f.time_text(), "16:00-17:30");
+        assert_eq!(fmt_dur(90), "1 h 30");
     }
 }
