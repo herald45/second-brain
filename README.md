@@ -119,6 +119,7 @@ Every command: `sb help`, or page 4 of the dashboard. AI commands only run when 
 | [Architecture & internals](docs/ARCHITECTURE.md) | memory model, guarantees, scheduler, providers, token costs, limitations |
 | [Google Calendar & Tasks](docs/GOOGLE_CALENDAR.md) | one-time OAuth setup |
 | [Security](SECURITY.md) | what is stored where, what reaches the model |
+| [Privacy](PRIVACY.md) | what the app does with Google data |
 | [Changelog](CHANGELOG.md) | release notes |
 
 ---
