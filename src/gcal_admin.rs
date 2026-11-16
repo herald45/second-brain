@@ -270,6 +270,7 @@ pub struct NewEvent {
     pub title: String,
     pub when: When,
     pub location: Option<String>,
+    pub description: Option<String>,
 }
 
 impl NewEvent {
@@ -325,6 +326,7 @@ pub fn event_from_json(v: &Value, today: NaiveDate) -> Result<NewEvent> {
         title: crate::util::truncate_chars(title, 120),
         when,
         location: v["location"].as_str().map(str::trim).filter(|l| !l.is_empty()).map(String::from),
+        description: None,
     })
 }
 
@@ -390,13 +392,88 @@ pub fn mentions_time(text: &str) -> bool {
             .any(|r| r.trim_start().starts_with(|c: char| c.is_ascii_digit()) && !r.trim_start().contains('/'))
 }
 
+/// A day typed in a form: `13/11/2026`, `13/11` (year of `today`), `2026-11-13`.
+pub fn form_date(s: &str, today: NaiveDate) -> Option<NaiveDate> {
+    let s = s.trim();
+    if let Some(d) = crate::util::parse_date(s) {
+        return Some(d);
+    }
+    let p: Vec<&str> = s.split(['/', '.']).map(str::trim).collect();
+    let n = |i: usize| p.get(i)?.parse::<u32>().ok();
+    match p.len() {
+        2 => NaiveDate::from_ymd_opt(today.year(), n(1)?, n(0)?),
+        3 => {
+            let y = n(2)?;
+            NaiveDate::from_ymd_opt(if y < 100 { 2000 + y as i32 } else { y as i32 }, n(1)?, n(0)?)
+        }
+        _ => None,
+    }
+}
+
+/// A time typed in a form: `14`, `14h`, `14h30`, `14:30`, `9.15`.
+fn form_time(s: &str) -> Option<chrono::NaiveTime> {
+    let s = s.trim().to_lowercase();
+    let (h, m) = match s.split_once(['h', ':', '.']) {
+        Some((h, m)) => (h.trim(), m.trim()),
+        None => (s.as_str(), ""),
+    };
+    let m = if m.is_empty() { 0 } else { m.parse().ok()? };
+    chrono::NaiveTime::from_hms_opt(h.parse().ok()?, m, 0)
+}
+
+/// Build an event from the dashboard form, without any model call.
+/// `date`: one day or a range (`13/11 - 15/11`, `13/11 au 15/11`, `13/11 → 15/11`).
+/// `time`: empty = all day; `14h`, `14h-15h30`, `14:00 - 16:00` (one hour when no end).
+pub fn from_form(date: &str, time: &str, title: &str, desc: &str, today: NaiveDate) -> Result<NewEvent> {
+    let title = title.trim();
+    anyhow::ensure!(!title.is_empty(), "titre manquant");
+    let range: Vec<&str> = date.split(['→']).flat_map(|p| p.split(" au ")).flat_map(|p| p.split(" - ")).collect();
+    let bad_date = || anyhow::anyhow!("date invalide : « {} » (ex : 13/11/2026)", date.trim());
+    let a = form_date(range[0], today).ok_or_else(bad_date)?;
+    let b = match range.get(1) {
+        Some(s) => form_date(s, today).ok_or_else(bad_date)?,
+        None => a,
+    };
+    anyhow::ensure!(range.len() <= 2 && b >= a, "période invalide : « {} »", date.trim());
+    let time = time.trim();
+    let when = if time.is_empty() {
+        When::Days(a, b)
+    } else {
+        let bad_time = || anyhow::anyhow!("horaire invalide : « {time} » (ex : 14h, 14h-15h30)");
+        let (s, e) = match time.split_once(['-', '→']) {
+            Some((s, e)) => (s, Some(e)),
+            None => (time, None),
+        };
+        let s = form_time(s).ok_or_else(bad_time)?;
+        let start = a.and_time(s);
+        let end = match e {
+            Some(e) => b.and_time(form_time(e).ok_or_else(bad_time)?),
+            None => b.and_time(s) + Duration::hours(1),
+        };
+        anyhow::ensure!(end > start, "l'heure de fin est avant le début");
+        When::Timed(start, end)
+    };
+    anyhow::ensure!((b - a).num_days() <= 60, "événement de plus de 60 jours");
+    let desc = desc.trim();
+    Ok(NewEvent {
+        title: crate::util::truncate_chars(title, 120),
+        when,
+        location: None,
+        description: (!desc.is_empty()).then(|| desc.to_string()),
+    })
+}
+
 /// Write the event to the dedicated Second Brain calendar (never the account's
 /// default one) and record it as busy time, so the dashboard shows it, the planner
 /// keeps it free, and deleting it here or in Google removes it. Returns its id.
 pub fn create(brain: &Brain, be: &Backend, ev: &NewEvent) -> Result<String> {
     let cal = crate::calendar::agent_calendar(brain, be)?;
     let tz = &brain.cfg.timezone;
-    let mut body = json!({ "summary": ev.title, "description": "Ajouté par Second Brain." });
+    let desc = match &ev.description {
+        Some(d) => format!("{d}\n\n— Ajouté par Second Brain."),
+        None => "Ajouté par Second Brain.".to_string(),
+    };
+    let mut body = json!({ "summary": ev.title, "description": desc });
     match &ev.when {
         When::Days(a, b) => {
             body["start"] = json!({"date": a.to_string()});
@@ -470,5 +547,26 @@ mod tests {
         assert!(mentions_time("dentiste jeudi à 14h30"));
         assert!(mentions_time("call 9:30"));
         assert!(mentions_time("déjeuner midi"));
+    }
+
+    #[test]
+    fn form_is_parsed_without_model() {
+        let today = NaiveDate::from_ymd_opt(2026, 11, 13).unwrap();
+        let d = |m, d| NaiveDate::from_ymd_opt(2026, m, d).unwrap();
+        let t = |m, dd, h, mi| d(m, dd).and_hms_opt(h, mi, 0).unwrap();
+        let ev = from_form("13/11/2026", "", "Anniv", "", today).unwrap();
+        assert_eq!(ev.when, When::Days(d(11, 13), d(11, 13)));
+        assert_eq!(ev.description, None);
+        let ev = from_form("13/11", "14h", "Dentiste", " cabinet 2e étage ", today).unwrap();
+        assert_eq!(ev.when, When::Timed(t(11, 13, 14, 0), t(11, 13, 15, 0)));
+        assert_eq!(ev.description.as_deref(), Some("cabinet 2e étage"));
+        let ev = from_form("2026-11-20", "9:15 - 10h45", "Call", "", today).unwrap();
+        assert_eq!(ev.when, When::Timed(t(11, 20, 9, 15), t(11, 20, 10, 45)));
+        let ev = from_form("13/11/2026 → 15/11/2026", "", "Trip", "", today).unwrap();
+        assert_eq!(ev.when, When::Days(d(11, 13), d(11, 15)));
+        assert!(from_form("13/11", "15h-14h", "x", "", today).is_err());
+        assert!(from_form("13/11", "", "  ", "", today).is_err());
+        assert!(from_form("31/02", "", "x", "", today).is_err());
+        assert!(from_form("13/11", "25h", "x", "", today).is_err());
     }
 }

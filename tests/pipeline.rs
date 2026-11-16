@@ -978,20 +978,31 @@ fn deleting_a_task_removes_it_everywhere_and_undo_restores_it() {
 
 #[test]
 fn added_events_go_to_the_second_brain_calendar() {
-    use second_brain::gcal_admin::{NewEvent, When};
     let d = tempfile::tempdir().unwrap();
     let (prov, _m) = mock_provider();
     let b = setup(d.path(), prov);
     let fake = calendar::Backend::Fake(RefCell::new(calendar::FakeCal::default()));
     let today = b.today();
-    let at = |h| today.and_hms_opt(h, 0, 0).unwrap();
-    let ev = NewEvent { title: "Dentiste".into(), when: When::Timed(at(14), at(15)), location: None };
+    let ev = second_brain::gcal_admin::from_form(
+        &today.format("%d/%m/%Y").to_string(),
+        "14:00-15:30",
+        "Dentiste",
+        "",
+        today,
+    )
+    .unwrap();
     let id = second_brain::gcal_admin::create(&b, &fake, &ev).unwrap();
     // The dedicated calendar was created for it; the event is busy time there.
     assert_eq!(count(&b, "SELECT count(*) FROM kv WHERE key='gcal_agent_calendar'"), 1);
     assert_eq!(count(&b, &format!("SELECT count(*) FROM busy WHERE source='block:{id}' AND title='Dentiste'")), 1);
-    let ev =
-        NewEvent { title: "Trip".into(), when: When::Days(today, today + chrono::Duration::days(2)), location: None };
+    let ev = second_brain::gcal_admin::from_form(
+        &format!("{} → {}", today.format("%d/%m/%Y"), (today + chrono::Duration::days(2)).format("%d/%m/%Y")),
+        "",
+        "Trip",
+        "",
+        today,
+    )
+    .unwrap();
     let id = second_brain::gcal_admin::create(&b, &fake, &ev).unwrap();
     assert_eq!(count(&b, &format!("SELECT count(*) FROM busy WHERE source='block:{id}'")), 3);
 }
