@@ -20,3 +20,10 @@ secrets/
 .vscode/
 *.swp
 .DS_Store
+
+# Credentials that must never be published (OAuth client, tokens, keys)
+client_secret*.json
+google_client.json
+google_token.json
+*.pem
+*.key
