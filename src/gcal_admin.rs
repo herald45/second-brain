@@ -390,11 +390,13 @@ pub fn mentions_time(text: &str) -> bool {
             .any(|r| r.trim_start().starts_with(|c: char| c.is_ascii_digit()) && !r.trim_start().contains('/'))
 }
 
-/// Write the event to `calendar` ("primary" or the agent calendar id). Returns its id.
-pub fn create(brain: &Brain, be: &Backend, calendar: &str, ev: &NewEvent) -> Result<String> {
-    let g = google(be)?;
+/// Write the event to the dedicated Second Brain calendar (never the account's
+/// default one) and record it as busy time, so the dashboard shows it, the planner
+/// keeps it free, and deleting it here or in Google removes it. Returns its id.
+pub fn create(brain: &Brain, be: &Backend, ev: &NewEvent) -> Result<String> {
+    let cal = crate::calendar::agent_calendar(brain, be)?;
     let tz = &brain.cfg.timezone;
-    let mut body = json!({ "summary": ev.title, "description": "Ajouté par Second Brain (sb event)." });
+    let mut body = json!({ "summary": ev.title, "description": "Ajouté par Second Brain." });
     match &ev.when {
         When::Days(a, b) => {
             body["start"] = json!({"date": a.to_string()});
@@ -409,9 +411,38 @@ pub fn create(brain: &Brain, be: &Backend, calendar: &str, ev: &NewEvent) -> Res
     if let Some(l) = &ev.location {
         body["location"] = json!(l);
     }
-    let v = g.req("POST", url(&["calendars", calendar, "events"])?.as_str(), Some(body))?;
-    let id = v["id"].as_str().context("no event id")?.to_string();
-    actions::log(&brain.conn, "user", "calendar_event_added", &format!("{} ({calendar})", ev.describe()), None)?;
+    let id = match be {
+        Backend::Google(g) => {
+            let v = g.req("POST", url(&["calendars", &cal, "events"])?.as_str(), Some(body))?;
+            v["id"].as_str().context("no event id")?.to_string()
+        }
+        Backend::Fake(f) => {
+            let mut f = f.borrow_mut();
+            f.seq += 1;
+            format!("event{}", f.seq)
+        }
+    };
+    let local = |t: chrono::NaiveDateTime| {
+        use chrono::TimeZone;
+        brain.tz.from_local_datetime(&t).earliest().map(|t| t.with_timezone(&chrono::Utc))
+    };
+    let spans: Vec<(chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>)> = match &ev.when {
+        When::Days(a, b) => days(*a, *b, false)
+            .into_iter()
+            .map(|d| (brain.day_start(d), brain.day_start(d + Duration::days(1))))
+            .collect(),
+        When::Timed(a, b) => local(*a).zip(local(*b)).into_iter().collect(),
+    };
+    let tx = brain.conn.unchecked_transaction()?;
+    for (a, b) in spans {
+        tx.execute(
+            "INSERT INTO busy(source, start, end, title) VALUES (?1, ?2, ?3, ?4)",
+            params![format!("block:{id}"), ts(a), ts(b), ev.title],
+        )?;
+    }
+    let name = &brain.cfg.calendar.agent_calendar_name;
+    actions::log(&tx, "user", "calendar_event_added", &format!("{} ({name})", ev.describe()), None)?;
+    tx.commit()?;
     Ok(id)
 }
 

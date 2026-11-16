@@ -67,9 +67,6 @@ enum Cmd {
     /// Add an event from plain text with one small model call: sb event "hackathon le 20 et 21 nov"
     Event {
         text: Vec<String>,
-        /// Target calendar: "primary" (Mon agenda) or "sb" (Second Brain). Default: primary when allowed
-        #[arg(long)]
-        calendar: Option<String>,
         /// Show what would be added without writing it
         #[arg(long)]
         dry_run: bool,
@@ -490,7 +487,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Dash { preview: Some(v) } => {
             print!("{}", second_brain::dash::preview(&brain, command_list(), v, 140, 42)?)
         }
-        Cmd::Event { text, calendar: target, dry_run } => {
+        Cmd::Event { text, dry_run } => {
             let text = text.join(" ");
             anyhow::ensure!(!text.trim().is_empty(), "usage: sb event \"city hackathon on 20 and 21 nov 2026\"");
             let sp = Spinner::start("Understanding the date");
@@ -503,17 +500,8 @@ fn run(cli: Cli) -> Result<()> {
                 return Ok(());
             }
             let be = calendar::Backend::google(&brain)?.context("calendar not connected: `sb calendar auth`")?;
-            let (cal, label) = match target.as_deref() {
-                Some("sb") | Some("second-brain") => {
-                    (calendar::agent_calendar(&brain, &be)?, brain.cfg.calendar.agent_calendar_name.clone())
-                }
-                Some(other) if other != "primary" => (other.to_string(), other.to_string()),
-                Some(_) => ("primary".to_string(), "Mon agenda".to_string()),
-                None if brain.cfg.calendar.events_access => ("primary".to_string(), "Mon agenda".to_string()),
-                None => (calendar::agent_calendar(&brain, &be)?, brain.cfg.calendar.agent_calendar_name.clone()),
-            };
-            second_brain::gcal_admin::create(&brain, &be, &cal, &ev)?;
-            println!("added to '{label}'");
+            second_brain::gcal_admin::create(&brain, &be, &ev)?;
+            println!("added to '{}'", brain.cfg.calendar.agent_calendar_name);
         }
         Cmd::Unlink { a, b } => {
             let id = |n: &str| -> Result<i64> {
