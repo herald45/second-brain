@@ -733,7 +733,9 @@ enum Mode {
     Command(String),
     Search(String),
     AddTask(String),
-    AddEvent(String),
+    /// New event text; the second field is the date context chosen in the calendar
+    /// ("le 13/11/2026 "), kept out of the input and prepended on submit.
+    AddEvent(String, Option<String>),
     /// Title of a blocked period over the calendar range (weekdays only?).
     Block(String, bool),
     /// Editing one field (index in TASK_FIELDS) of the open task card.
@@ -1372,7 +1374,7 @@ fn normal_key(term: &mut DefaultTerminal, brain: &Brain, app: &mut App, k: KeyEv
         }
         KeyCode::Char('u') if !ctrl => open_undo(brain, app),
         KeyCode::Char('a') => app.mode = Mode::AddTask(String::new()),
-        KeyCode::Char('e') => app.mode = Mode::AddEvent(String::new()),
+        KeyCode::Char('e') => app.mode = Mode::AddEvent(String::new(), None),
         KeyCode::Char('S') => {
             app.status = tr("synchronisation Google…", "syncing Google…").into();
             term.draw(|f| draw(f, brain, app))?;
@@ -1589,7 +1591,7 @@ fn line_key(term: &mut DefaultTerminal, brain: &Brain, app: &mut App, k: KeyEven
         Mode::Command(b)
         | Mode::Search(b)
         | Mode::AddTask(b)
-        | Mode::AddEvent(b)
+        | Mode::AddEvent(b, _)
         | Mode::Block(b, _)
         | Mode::EditField(_, b) => b,
         Mode::Normal => return Ok(()),
@@ -1719,7 +1721,8 @@ fn line_key(term: &mut DefaultTerminal, brain: &Brain, app: &mut App, k: KeyEven
                     }
                     app.refresh(brain);
                 }
-                Mode::AddEvent(t) if !t.trim().is_empty() => {
+                Mode::AddEvent(t, day) if !t.trim().is_empty() => {
+                    let t = format!("{}{}", day.unwrap_or_default(), t.trim());
                     app.last_cmd = Some(format!("event \"{}\"", t.replace('"', "'")));
                     app.job = Some(spawn_sb(
                         brain,
@@ -1785,7 +1788,7 @@ fn run_command(term: &mut DefaultTerminal, brain: &Brain, app: &mut App, cmd: &s
     if given == 0 {
         match name.as_str() {
             "event" => {
-                app.mode = Mode::AddEvent(String::new());
+                app.mode = Mode::AddEvent(String::new(), None);
                 return Ok(());
             }
             "task add" => {
@@ -1920,7 +1923,7 @@ fn draw(f: &mut Frame, brain: &Brain, app: &mut App) {
     if app.date_picker.is_some() {
         draw_date_picker(f, brain, app);
     }
-    if matches!(app.mode, Mode::AddTask(_) | Mode::AddEvent(_) | Mode::Block(..) | Mode::EditField(..)) {
+    if matches!(app.mode, Mode::AddTask(_) | Mode::AddEvent(..) | Mode::Block(..) | Mode::EditField(..)) {
         draw_input(f, app);
     }
     if app.picker.is_some() {
@@ -2973,7 +2976,11 @@ fn draw_input(f: &mut Frame, app: &App) {
                 tr("ex : réviser l'examen by friday ~2h !!", "e.g. review exam notes by friday ~2h !!"),
             )
         }
-        Mode::AddEvent(b) => (
+        Mode::AddEvent(b, Some(day)) => {
+            block_title = trf!("nouvel événement · {}", "new event · {}", day.trim());
+            (block_title.as_str(), b, tr("ex : réunion avec Paul à 14h", "e.g. meeting with Paul at 2pm"))
+        }
+        Mode::AddEvent(b, None) => (
             tr("nouvel événement", "new event"),
             b,
             tr("ex : hackathon le 20 et 21 nov", "e.g. hackathon on nov 20 and 21"),
@@ -3684,7 +3691,7 @@ fn calendar_edit_key(brain: &Brain, app: &mut App, k: KeyEvent) -> Result<()> {
                 format!("du {} au {} ", a.format("%d/%m/%Y"), b.format("%d/%m/%Y"))
             };
             app.range = None;
-            app.mode = Mode::AddEvent(prefix);
+            app.mode = Mode::AddEvent(String::new(), Some(prefix));
         }
         (Panel::Calendar, KeyCode::Char('b' | 'B')) => {
             app.mode = Mode::Block(String::new(), k.code == KeyCode::Char('B'));
