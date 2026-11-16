@@ -516,11 +516,11 @@ fn finished_tasks(brain: &Brain) -> Result<Vec<TaskRow>> {
 }
 
 /// Events with titles from "Mon agenda" for [from, to] (events access only).
-fn fetch_remote(brain: &Brain, be: &Backend, from: NaiveDate, to: NaiveDate) -> Vec<(NaiveDate, DayItem)> {
+fn fetch_remote(brain: &Brain, be: &Backend, from: NaiveDate, to: NaiveDate) -> Result<Vec<(NaiveDate, DayItem)>> {
     if !brain.cfg.calendar.events_access {
-        return vec![];
+        return Ok(vec![]);
     }
-    let Ok(evs) = crate::gcal_admin::list(brain, be, "primary", from, to) else { return vec![] };
+    let evs = crate::gcal_admin::list(brain, be, "primary", from, to)?;
     let mut out = vec![];
     for e in evs {
         for (day, time, kind) in event_days(brain, &e.raw) {
@@ -530,7 +530,7 @@ fn fetch_remote(brain: &Brain, be: &Backend, from: NaiveDate, to: NaiveDate) -> 
             out.push((day, DayItem { time, title: e.title.clone(), kind, r: Ref::Remote(Box::new(e.clone())) }));
         }
     }
-    out
+    Ok(out)
 }
 
 /// Every day an event covers, with the time label for that day:
@@ -855,6 +855,8 @@ struct App {
     job: Option<Job>,
     status: String,
     google: Option<Backend>,
+    /// Last Google read failure (expired login…), shown instead of "google ok".
+    google_err: Option<String>,
     cmd_history: Vec<String>,
     hist_pos: Option<usize>,
     last_cmd: Option<String>,
@@ -912,6 +914,7 @@ impl App {
             job: None,
             status: tr("prêt", "ready").into(),
             google: Backend::google(brain).ok().flatten(),
+            google_err: None,
             cmd_history,
             hist_pos: None,
             last_cmd: None,
@@ -933,9 +936,28 @@ impl App {
         let last = add_months(first, 1) - Duration::days(1);
         let ev = match &self.google {
             Some(be) => fetch_remote(brain, be, first, last),
-            None => vec![],
+            None => Ok(vec![]),
         };
-        self.remote_month = (first, ev);
+        match ev {
+            Ok(ev) => {
+                self.google_err = None;
+                self.remote_month = (first, ev);
+            }
+            Err(e) => {
+                let e = format!("{e:#}");
+                self.status = if e.contains("invalid_grant") || e.contains("calendar auth") {
+                    tr(
+                        "connexion Google expirée : quitte et lance `sb calendar auth`",
+                        "Google login expired: quit and run `sb calendar auth`",
+                    )
+                    .into()
+                } else {
+                    trf!("Google indisponible : {e}", "Google unavailable: {e}")
+                };
+                self.google_err = Some(e);
+                self.remote_month = (first, vec![]);
+            }
+        }
     }
 
     fn refresh(&mut self, brain: &Brain) {
@@ -2065,13 +2087,17 @@ fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
             ),
         };
         let used: usize = spans.iter().map(|s| s.content.chars().count()).sum();
-        let google = if app.google.is_some() { "google ok " } else { "google - " };
-        let room = (area.width as usize).saturating_sub(used + google.len());
+        let (google, gcol) = match (&app.google, &app.google_err) {
+            (Some(_), None) => ("google ok ", OK()),
+            (Some(_), Some(_)) => (tr("  google ✗ reconnecter ", "  google ✗ reconnect "), DUE()),
+            (None, _) => ("google - ", FAINT()),
+        };
+        let room = (area.width as usize).saturating_sub(used + google.chars().count());
         let k: String = keys.chars().take(room).collect();
         let pad = room.saturating_sub(k.chars().count());
         spans.push(Span::styled(k, Style::new().fg(MUTED())));
         spans.push(Span::raw(" ".repeat(pad)));
-        spans.push(Span::styled(google, Style::new().fg(if app.google.is_some() { OK() } else { FAINT() })));
+        spans.push(Span::styled(google, Style::new().fg(gcol)));
         Line::from(spans)
     };
     f.render_widget(Paragraph::new(line), area);
