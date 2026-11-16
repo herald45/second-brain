@@ -89,6 +89,11 @@ change the OAuth client.
 > after 7 days. To avoid re-running `sb calendar auth` weekly, click *Publish app*
 > on the *Audience* page. For your own unverified app, Google then shows an
 > "unverified app" warning during sign-in that you can accept (*Advanced → Go to …*).
+>
+> Publishing asks for a home page and a privacy policy URL (*Branding* page). You
+> can use `https://github.com/jojorequiem/second-brain` and
+> `https://github.com/jojorequiem/second-brain/blob/main/PRIVACY.md`, with
+> `github.com` as authorized domain, or links to your own fork.
 
 Advanced: instead of the wizard you can set `calendar.client_id` in `config.toml`
 and `SB_GOOGLE_CLIENT_SECRET` in the environment. To pause calendar use, set
