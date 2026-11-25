@@ -25,6 +25,7 @@ pub struct Config {
     pub schedule: ScheduleConfig,
     pub calendar: CalendarConfig,
     pub autonomy: AutonomyConfig,
+    pub sync: SyncConfig,
 }
 
 impl Default for Config {
@@ -40,6 +41,7 @@ impl Default for Config {
             schedule: ScheduleConfig::default(),
             calendar: CalendarConfig::default(),
             autonomy: AutonomyConfig::default(),
+            sync: SyncConfig::default(),
         }
     }
 }
@@ -231,6 +233,26 @@ impl Default for AutonomyConfig {
     }
 }
 
+/// Git sync of `vault/journal` with a remote shared with the phone app.
+/// The remote itself lives in the journal repository (`sb sync init <url>`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SyncConfig {
+    /// Pause syncing without removing the repository.
+    pub enabled: bool,
+    /// Name of this device in commit messages.
+    pub device: String,
+    pub branch: String,
+    /// The daemon also syncs after every journal change.
+    pub interval_minutes: u64,
+}
+
+impl Default for SyncConfig {
+    fn default() -> Self {
+        SyncConfig { enabled: true, device: "pc".into(), branch: "main".into(), interval_minutes: 5 }
+    }
+}
+
 impl Config {
     pub fn load(path: &Path) -> Result<Config> {
         if !path.exists() {
@@ -396,6 +418,12 @@ synthesis_time = "21:30"
 maintenance_time = "03:00"
 calendar_sync_minutes = 15
 notify_command = []
+
+[sync]
+# Journal sync with the phone app: set up once with `sb sync init <git url>`.
+enabled = true
+device = "pc"
+interval_minutes = 5
 "#;
 
 #[cfg(test)]
