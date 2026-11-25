@@ -861,6 +861,8 @@ struct App {
     google: Option<Backend>,
     /// Last Google read failure (expired login…), shown instead of "google ok".
     google_err: Option<String>,
+    /// Journal sync with the phone, refreshed with the data.
+    sync: crate::sync::Status,
     cmd_history: Vec<String>,
     hist_pos: Option<usize>,
     last_cmd: Option<String>,
@@ -919,6 +921,7 @@ impl App {
             status: tr("prêt", "ready").into(),
             google: Backend::google(brain).ok().flatten(),
             google_err: None,
+            sync: crate::sync::Status::Off,
             cmd_history,
             hist_pos: None,
             last_cmd: None,
@@ -965,6 +968,7 @@ impl App {
     }
 
     fn refresh(&mut self, brain: &Brain) {
+        self.sync = crate::sync::status(brain);
         if let Err(e) = self.load(brain) {
             self.status = trf!("erreur : {e:#}", "error: {e:#}");
         }
@@ -2096,11 +2100,18 @@ fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
             (Some(_), Some(_)) => (tr("  google ✗ reconnecter ", "  google ✗ reconnect "), DUE()),
             (None, _) => ("google - ", FAINT()),
         };
-        let room = (area.width as usize).saturating_sub(used + google.chars().count());
+        let (sync, scol) = match &app.sync {
+            crate::sync::Status::Off => (String::new(), FAINT()),
+            crate::sync::Status::Ok { .. } => ("sync ok · ".to_string(), OK()),
+            crate::sync::Status::Review(f) => (trf!("sync ⚠ {} à relire · ", "sync ⚠ {} to check · ", f.len()), WARN()),
+            crate::sync::Status::Error(_) => (tr("sync ✗ hors ligne · ", "sync ✗ offline · ").to_string(), DUE()),
+        };
+        let room = (area.width as usize).saturating_sub(used + sync.chars().count() + google.chars().count());
         let k: String = keys.chars().take(room).collect();
         let pad = room.saturating_sub(k.chars().count());
         spans.push(Span::styled(k, Style::new().fg(MUTED())));
         spans.push(Span::raw(" ".repeat(pad)));
+        spans.push(Span::styled(sync, Style::new().fg(scol)));
         spans.push(Span::styled(google, Style::new().fg(gcol)));
         Line::from(spans)
     };

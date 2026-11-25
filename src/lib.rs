@@ -22,6 +22,7 @@ pub mod memory;
 pub mod notes;
 pub mod planner;
 pub mod retrieval;
+pub mod sync;
 pub mod synth;
 pub mod synth_page;
 pub mod tasks;

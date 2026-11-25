@@ -7,7 +7,7 @@ use crate::brain::Brain;
 use crate::config::parse_hhmm;
 use crate::db::{kv_get, kv_set};
 use crate::util::{parse_ts, sha256_hex, ts};
-use crate::{briefing, calendar, consolidate, ingest, planner};
+use crate::{briefing, calendar, consolidate, ingest, planner, sync};
 use anyhow::{Result, bail};
 use chrono::Duration;
 use notify::{RecursiveMode, Watcher};
@@ -144,8 +144,12 @@ pub fn run(brain: &Brain) -> Result<()> {
     });
     tracing::info!("daemon started (pid {}), watching {}", std::process::id(), journal_dir.display());
 
-    // Catch up on anything that changed while we were down (+ retry pending blocks).
+    // Receive what the phone wrote while we were down, then catch up (+ retry pending blocks).
     let mut out = Outcome::default();
+    let sync_on = sync::active(brain);
+    if sync_on {
+        sync_journal(brain, &mut out);
+    }
     after_ingest(brain, ingest::ingest_all(brain)?, &mut out);
     let mut last_poll = Instant::now();
     let mut last_hourly = Instant::now() - std::time::Duration::from_secs(3600);
@@ -153,6 +157,8 @@ pub fn run(brain: &Brain) -> Result<()> {
     let mut last_heartbeat = Instant::now();
     let mut dirty: BTreeSet<PathBuf> = BTreeSet::new();
     let mut last_event = Instant::now();
+    let mut last_sync = Instant::now();
+    let mut sync_due = false;
     let debounce = std::time::Duration::from_secs(brain.cfg.autonomy.debounce_secs);
 
     while !stop.load(Ordering::SeqCst) {
@@ -162,6 +168,7 @@ pub fn run(brain: &Brain) -> Result<()> {
             Ok(p) => {
                 if p.extension().is_some_and(|x| x == "md")
                     && !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'))
+                    && !p.components().any(|c| c.as_os_str() == ".git")
                 {
                     dirty.insert(p);
                     last_event = Instant::now();
@@ -180,6 +187,13 @@ pub fn run(brain: &Brain) -> Result<()> {
                 Ok(r) => after_ingest(brain, r, &mut out),
                 Err(e) => tracing::error!("ingest failed: {e:#}"),
             }
+            sync_due = true;
+        }
+        // Send journal edits right away, and pick up the phone's regularly.
+        if sync_on && (sync_due || last_sync.elapsed().as_secs() >= brain.cfg.sync.interval_minutes.max(1) * 60) {
+            sync_due = false;
+            last_sync = Instant::now();
+            sync_journal(brain, &mut out);
         }
         if watcher.is_none() && last_poll.elapsed().as_secs() >= 30 {
             last_poll = Instant::now();
@@ -279,6 +293,29 @@ pub fn run(brain: &Brain) -> Result<()> {
     kv_set(&brain.conn, "daemon_heartbeat", "1970-01-01T00:00:00Z")?;
     tracing::info!("daemon stopped cleanly");
     Ok(())
+}
+
+/// Sync the journal with the phone and ingest what it wrote.
+fn sync_journal(brain: &Brain, out: &mut Outcome) {
+    match sync::sync(brain) {
+        Ok(r) => {
+            if r.committed || r.pushed || !r.pulled.is_empty() {
+                tracing::info!("{}", r.summary());
+            }
+            let paths: Vec<PathBuf> =
+                r.pulled.into_iter().filter(|p| p.exists() && p.extension().is_some_and(|x| x == "md")).collect();
+            if !paths.is_empty() {
+                match ingest::ingest_paths(brain, &paths) {
+                    Ok(rep) => after_ingest(brain, rep, out),
+                    Err(e) => tracing::error!("ingest after sync failed: {e:#}"),
+                }
+            }
+            if !r.review.is_empty() {
+                out.messages.push(format!("Journal edited on both sides, both versions kept: {}", r.review.join(", ")));
+            }
+        }
+        Err(e) => tracing::warn!("journal sync failed (will retry): {e:#}"),
+    }
 }
 
 fn after_ingest(brain: &Brain, r: ingest::IngestReport, out: &mut Outcome) {

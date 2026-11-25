@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use clap::{CommandFactory, Parser, Subcommand};
 use second_brain::ui::Spinner;
 use second_brain::{
-    Brain, actions, briefing, calendar, connect, consolidate, daemon, graph, ingest, planner, retrieval, tasks,
+    Brain, actions, briefing, calendar, connect, consolidate, daemon, graph, ingest, planner, retrieval, sync, tasks,
 };
 use std::path::PathBuf;
 
@@ -20,11 +20,24 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+enum SyncCmd {
+    /// Make vault/journal a git repository synced with <url> (e.g. a private GitHub repo), then sync
+    Init { url: String },
+    /// Show the last sync result
+    Status,
+}
+
+#[derive(Subcommand)]
 enum Cmd {
     /// Create the vault layout, config and database
     Init,
     /// Print (and create from template) the journal file for today
     Journal,
+    /// Sync the journal with the phone app through git (commit, merge both sides, push)
+    Sync {
+        #[command(subcommand)]
+        cmd: Option<SyncCmd>,
+    },
     /// Process changed journals now (deterministic + batched model extraction)
     Ingest {
         /// Specific files (default: all journals; unchanged files are skipped)
@@ -366,6 +379,30 @@ fn run(cli: Cli) -> Result<()> {
             }
         }
         Cmd::Daemon => daemon::run(&brain)?,
+        Cmd::Sync { cmd } => {
+            let rep = match cmd {
+                Some(SyncCmd::Init { url }) => sync::init(&brain, &url)?,
+                Some(SyncCmd::Status) => {
+                    match sync::status(&brain) {
+                        sync::Status::Off => println!("journal sync: off (set up with `sb sync init <git url>`)"),
+                        sync::Status::Ok { at } => println!("journal sync: ok, last {}", at.unwrap_or("never".into())),
+                        sync::Status::Review(f) => {
+                            println!("journal sync: ok, merged on both sides, check: {}", f.join(", "))
+                        }
+                        sync::Status::Error(e) => println!("journal sync: failing: {e}"),
+                    }
+                    return Ok(());
+                }
+                None => sync::sync(&brain)?,
+            };
+            println!("{}", rep.summary());
+            if !rep.pulled.is_empty() {
+                let paths: Vec<PathBuf> =
+                    rep.pulled.into_iter().filter(|p| p.exists() && p.extension().is_some_and(|x| x == "md")).collect();
+                let r = ingest::ingest_paths(&brain, &paths)?;
+                println!("ingested {} changed file(s)", r.files_changed);
+            }
+        }
         Cmd::Synth { period, date, force, print } => {
             let p = second_brain::synth::Period::parse(&period)?;
             let d = parse_day(&brain, date.as_deref())?;

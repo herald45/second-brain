@@ -98,6 +98,7 @@ Full cheatsheet (French): [docs/CHEATSHEET.md](docs/CHEATSHEET.md).
 | `sb calendar auth` · `sb calendar sync` | Google Calendar & Tasks |
 | `sb graph` | Interactive knowledge graph in the browser |
 | `sb theme <name>` | Interface theme (dashboard + nvim) |
+| `sb sync init <url>` · `sb sync` | Share the journal with the phone app (git, three-way merge) |
 | `sb daemon` | Watch, sync and plan in the background |
 
 Every command: `sb help`, or page 4 of the dashboard. AI commands only run when you ask.
@@ -118,6 +119,7 @@ Every command: `sb help`, or page 4 of the dashboard. AI commands only run when 
 | :-- | :-- |
 | [Architecture & internals](docs/ARCHITECTURE.md) | memory model, guarantees, scheduler, providers, token costs, limitations |
 | [Google Calendar & Tasks](docs/GOOGLE_CALENDAR.md) | one-time OAuth setup |
+| [Journal sync](docs/SYNC.md) | PC ⇄ phone through git, how merges work |
 | [Security](SECURITY.md) | what is stored where, what reaches the model |
 | [Privacy](PRIVACY.md) | what the app does with Google data |
 | [Changelog](CHANGELOG.md) | release notes |
