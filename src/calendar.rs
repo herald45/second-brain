@@ -614,6 +614,51 @@ pub struct SyncReport {
     pub removed: usize,
 }
 
+/// Store the Second Brain calendar's own events (`sbcal:<id>` busy rows), except
+/// work sessions and periods already known locally (`block:<id>`). Replaces the
+/// previous rows, so moves and deletions in Google are followed. True if changed.
+pub fn refresh_agent_events(brain: &Brain, evs: &[crate::gcal_admin::Event]) -> Result<bool> {
+    let known = |sql: &str| -> Result<std::collections::HashSet<String>> {
+        let mut st = brain.conn.prepare(sql)?;
+        let v = st.query_map([], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    };
+    let sessions = known("SELECT gcal_id FROM sessions WHERE gcal_id IS NOT NULL")?;
+    let blocks = known("SELECT DISTINCT substr(source, 7) FROM busy WHERE source LIKE 'block:%'")?;
+    let mut rows: Vec<(String, String, String, String)> = vec![];
+    for e in evs {
+        let base = e.raw["recurringEventId"].as_str().unwrap_or(&e.id);
+        if sessions.contains(&e.id) || blocks.contains(&e.id) || blocks.contains(base) {
+            continue;
+        }
+        let date = |k: &str| e.raw[k]["date"].as_str().and_then(crate::util::parse_date);
+        let time = |k: &str| e.raw[k]["dateTime"].as_str().and_then(|s| parse_ts(s).ok());
+        let src = format!("sbcal:{}", e.id);
+        if let (Some(a), Some(b)) = (date("start"), date("end")) {
+            let mut d = a;
+            while d < b.max(a + Duration::days(1)) {
+                let next = d + Duration::days(1);
+                rows.push((src.clone(), ts(brain.day_start(d)), ts(brain.day_start(next)), e.title.clone()));
+                d = next;
+            }
+        } else if let (Some(a), Some(b)) = (time("start"), time("end")) {
+            rows.push((src, ts(a), ts(b), e.title.clone()));
+        }
+    }
+    let fp = sha256_hex(&rows.iter().map(|r| format!("{}|{}|{}|{}", r.0, r.1, r.2, r.3)).collect::<Vec<_>>().join(","));
+    if kv_get(&brain.conn, "gcal_sbcal_fp")?.as_deref() == Some(fp.as_str()) {
+        return Ok(false);
+    }
+    let tx = brain.conn.unchecked_transaction()?;
+    tx.execute("DELETE FROM busy WHERE source LIKE 'sbcal:%'", [])?;
+    for (src, a, b, title) in &rows {
+        tx.execute("INSERT INTO busy(source, start, end, title) VALUES (?1, ?2, ?3, ?4)", params![src, a, b, title])?;
+    }
+    kv_set(&tx, "gcal_sbcal_fp", &fp)?;
+    tx.commit()?;
+    Ok(true)
+}
+
 pub fn agent_calendar(brain: &Brain, be: &Backend) -> Result<String> {
     if let Some(id) = kv_get(&brain.conn, "gcal_agent_calendar")? {
         return Ok(id);
@@ -712,6 +757,17 @@ pub fn sync(brain: &Brain, be: &Backend, push: bool) -> Result<SyncReport> {
     }
     kv_set(&tx, "gcal_sync_token", &next)?;
     tx.commit()?;
+
+    // 3. Everything else in the Second Brain calendar (added in Google, on the
+    // phone…): busy time with its title, so it is shown and never planned over.
+    if matches!(be, Backend::Google(_)) {
+        crate::ui::status("Google Calendar · reading the Second Brain calendar");
+        let today = brain.today();
+        let evs = crate::gcal_admin::list(brain, be, &cal, today - Duration::days(62), horizon.date_naive())?;
+        if refresh_agent_events(brain, &evs)? {
+            rep.busy_changed = true;
+        }
+    }
 
     if !push {
         return Ok(rep);
