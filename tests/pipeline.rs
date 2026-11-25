@@ -1006,3 +1006,52 @@ fn added_events_go_to_the_second_brain_calendar() {
     let id = second_brain::gcal_admin::create(&b, &fake, &ev).unwrap();
     assert_eq!(count(&b, &format!("SELECT count(*) FROM busy WHERE source='block:{id}'")), 3);
 }
+
+#[test]
+fn second_brain_calendar_events_become_titled_busy_time() {
+    let d = tempfile::tempdir().unwrap();
+    let (prov, _m) = mock_provider();
+    let b = setup(d.path(), prov);
+    let ev = |id: &str, raw: serde_json::Value| second_brain::gcal_admin::Event {
+        id: id.into(),
+        calendar: "sb".into(),
+        title: raw["summary"].as_str().unwrap_or_default().into(),
+        when: String::new(),
+        raw,
+    };
+    // A period created by `sb` is already known locally: not duplicated.
+    b.conn
+        .execute(
+            "INSERT INTO busy(source, start, end, title) VALUES ('block:p1', '2026-11-02T23:00:00Z', '2026-11-03T23:00:00Z', 'Stage')",
+            [],
+        )
+        .unwrap();
+    let evs = vec![
+        ev(
+            "w1",
+            serde_json::json!({"summary": "Street Work'UT", "start": {"dateTime": "2026-11-19T18:30:00+01:00"}, "end": {"dateTime": "2026-11-19T20:00:00+01:00"}}),
+        ),
+        ev(
+            "c1",
+            serde_json::json!({"summary": "24h pour créer", "start": {"date": "2026-11-20"}, "end": {"date": "2026-11-22"}}),
+        ),
+        ev(
+            "p1_20261103",
+            serde_json::json!({"summary": "Stage", "recurringEventId": "p1", "start": {"date": "2026-11-03"}, "end": {"date": "2026-11-04"}}),
+        ),
+    ];
+    assert!(calendar::refresh_agent_events(&b, &evs).unwrap());
+    assert_eq!(
+        count(
+            &b,
+            "SELECT count(*) FROM busy WHERE source='sbcal:w1' AND title='Street Work''UT' AND start='2026-11-19T17:30:00Z'"
+        ),
+        1
+    );
+    assert_eq!(count(&b, "SELECT count(*) FROM busy WHERE source='sbcal:c1'"), 2);
+    assert_eq!(count(&b, "SELECT count(*) FROM busy WHERE source LIKE 'sbcal:p1%'"), 0);
+    // Unchanged: nothing to do. Removed in Google: removed here.
+    assert!(!calendar::refresh_agent_events(&b, &evs).unwrap());
+    assert!(calendar::refresh_agent_events(&b, &evs[1..]).unwrap());
+    assert_eq!(count(&b, "SELECT count(*) FROM busy WHERE source='sbcal:w1'"), 0);
+}

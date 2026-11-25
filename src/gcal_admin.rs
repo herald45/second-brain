@@ -73,7 +73,10 @@ fn when(brain: &Brain, v: &Value) -> String {
 /// Events of `calendar` overlapping [from, to] (inclusive days), recurring ones expanded.
 pub fn list(brain: &Brain, be: &Backend, calendar: &str, from: NaiveDate, to: NaiveDate) -> Result<Vec<Event>> {
     let g = google(be)?;
-    if !g.has_scope(EVENTS_SCOPE) {
+    // The Second Brain calendar is covered by `calendar.app.created`; other
+    // calendars need the optional events scope.
+    let own = crate::db::kv_get(&brain.conn, "gcal_agent_calendar")?.as_deref() == Some(calendar);
+    if !own && !g.has_scope(EVENTS_SCOPE) {
         bail!("access to your own events is not granted: run `sb calendar auth --events`");
     }
     let mut out = vec![];

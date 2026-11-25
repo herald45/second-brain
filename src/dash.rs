@@ -322,7 +322,11 @@ fn day_items(brain: &Brain, d: NaiveDate, remote: &[(NaiveDate, DayItem)], title
                 },
                 title: title.unwrap_or_else(|| tr("occupé", "busy").into()),
                 kind: if whole { 2 } else { 0 },
-                r: source.strip_prefix("block:").map(|id| Ref::Block(id.to_string())).unwrap_or(Ref::None),
+                r: source
+                    .strip_prefix("block:")
+                    .or_else(|| source.strip_prefix("sbcal:"))
+                    .map(|id| Ref::Block(id.to_string()))
+                    .unwrap_or(Ref::None),
             },
         ));
     }
@@ -3819,7 +3823,11 @@ fn describe_delete(items: &[DayItem]) -> String {
         [one] => match &one.r {
             Ref::Remote(_) => trf!("Supprimer « {} » de Mon agenda ?", "Delete “{}” from your calendar?", one.title),
             Ref::Block(_) => {
-                trf!("Supprimer la période « {} » (en entier) ?", "Delete the period “{}” (entirely)?", one.title)
+                trf!(
+                    "Supprimer « {} » du calendrier Second Brain ?",
+                    "Delete “{}” from the Second Brain calendar?",
+                    one.title
+                )
             }
             Ref::Session(_) => trf!("Retirer la session « {} » ?", "Remove the session “{}”?", one.title),
             Ref::Task(_) => trf!("Annuler la tâche « {} » ?", "Cancel the task “{}”?", one.title),
@@ -3907,7 +3915,10 @@ fn delete_items(brain: &Brain, app: &mut App, items: &[DayItem]) -> Result<Strin
                     let cal = crate::calendar::agent_calendar(brain, be)?;
                     be.delete_event(&cal, id)?;
                 }
-                brain.conn.execute("DELETE FROM busy WHERE source=?1", [format!("block:{id}")])?;
+                brain.conn.execute(
+                    "DELETE FROM busy WHERE source IN (?1, ?2)",
+                    [format!("block:{id}"), format!("sbcal:{id}")],
+                )?;
                 crate::actions::log(
                     &brain.conn,
                     "user",
