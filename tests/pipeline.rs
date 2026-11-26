@@ -1055,3 +1055,28 @@ fn second_brain_calendar_events_become_titled_busy_time() {
     assert!(calendar::refresh_agent_events(&b, &evs[1..]).unwrap());
     assert_eq!(count(&b, "SELECT count(*) FROM busy WHERE source='sbcal:w1'"), 0);
 }
+
+#[test]
+fn daemon_without_model_defers_what_needs_it() {
+    let d = tempfile::tempdir().unwrap();
+    let (prov, mock) = mock_provider();
+    let mut b = setup(d.path(), prov);
+    second_brain::daemon::without_model(&mut b);
+    write_journal(&b, "2026-11-07.md", EXAMPLE);
+
+    let r = ingest::ingest_all(&b).unwrap();
+    assert_eq!(r.llm_calls, 0);
+    assert_eq!(mock.calls.load(std::sync::atomic::Ordering::SeqCst), 0, "the model is never reached");
+    assert_eq!(r.deterministic_blocks, 1, "explicit syntax still read");
+    let pending = count(&b, "SELECT count(*) FROM blocks WHERE status='pending'");
+    assert!(pending > 0, "blocks that need the model wait instead of the heuristic fallback");
+
+    // Later, a manual `sb ingest` (model on) picks them up.
+    let (prov, mock) = mock_provider();
+    b.provider = prov;
+    b.llm_deferred = false;
+    let r = ingest::ingest_all(&b).unwrap();
+    assert_eq!(r.llm_calls, 1);
+    assert!(mock.calls.load(std::sync::atomic::Ordering::SeqCst) > 0);
+    assert_eq!(count(&b, "SELECT count(*) FROM blocks WHERE status='pending'"), 0);
+}

@@ -1,7 +1,8 @@
 //! Event-driven background process. One thread, blocking on filesystem events
 //! with a timeout; timers are checked on wake-up and persisted in SQLite so a
 //! restart neither repeats nor skips daily jobs. The model is only invoked by
-//! ingestion of *changed* journal blocks (and optional consolidation).
+//! ingestion of *changed* journal blocks (and optional consolidation), and never
+//! when `autonomy.daemon_llm = false`.
 
 use crate::brain::Brain;
 use crate::config::parse_hhmm;
@@ -103,7 +104,11 @@ fn due_today(brain: &Brain, key: &str, at: &str) -> Result<bool> {
 }
 
 /// Run until SIGINT/SIGTERM (installs the signal handler itself).
-pub fn run(brain: &Brain) -> Result<()> {
+pub fn run(brain: &mut Brain) -> Result<()> {
+    if !brain.cfg.autonomy.daemon_llm {
+        without_model(brain);
+    }
+    let brain: &Brain = brain;
     lease(brain)?;
     let journal_dir = brain.vault().join("journal");
     let (tx, rx) = mpsc::channel::<PathBuf>();
@@ -229,10 +234,12 @@ pub fn run(brain: &Brain) -> Result<()> {
 
         if last_hourly.elapsed().as_secs() >= 3600 {
             last_hourly = Instant::now();
-            // Syntheses: idempotent and free when nothing changed.
-            match crate::synth::scheduled(brain) {
-                Ok(paths) => out.messages.extend(paths.iter().map(|p| format!("Synthesis ready: {}", p.display()))),
-                Err(e) => tracing::warn!("synthesis failed: {e:#}"),
+            // Syntheses: idempotent and free when nothing changed (written by the model).
+            if !brain.llm_deferred {
+                match crate::synth::scheduled(brain) {
+                    Ok(paths) => out.messages.extend(paths.iter().map(|p| format!("Synthesis ready: {}", p.display()))),
+                    Err(e) => tracing::warn!("synthesis failed: {e:#}"),
+                }
             }
             // Missed sessions & new pending work trigger a replan; alerts are de-duplicated.
             if !planner::compute(brain)?.missed.is_empty() {
@@ -243,7 +250,7 @@ pub fn run(brain: &Brain) -> Result<()> {
                 brain
                     .conn
                     .query_row("SELECT count(*) FROM blocks WHERE status='pending' AND present=1", [], |r| r.get(0))?;
-            if pending > 0 {
+            if pending > 0 && !brain.llm_deferred {
                 let mut rep = ingest::IngestReport::default();
                 if ingest::process_pending(brain, &mut rep).is_ok() {
                     rep.notes_written = crate::notes::regenerate_dirty(brain).unwrap_or(0);
@@ -295,6 +302,14 @@ pub fn run(brain: &Brain) -> Result<()> {
     Ok(())
 }
 
+/// `autonomy.daemon_llm = false`: no provider at all, so no code path can reach the
+/// model; what needs it stays pending for a manual `sb ingest`.
+pub fn without_model(brain: &mut Brain) {
+    brain.provider = crate::inference::Provider::None;
+    brain.llm_deferred = true;
+    tracing::info!("model calls off (autonomy.daemon_llm = false): run `sb ingest` to process the rest");
+}
+
 /// Sync the journal with the phone and ingest what it wrote.
 fn sync_journal(brain: &Brain, out: &mut Outcome) {
     match sync::sync(brain) {
@@ -322,7 +337,7 @@ fn after_ingest(brain: &Brain, r: ingest::IngestReport, out: &mut Outcome) {
     if r.files_changed == 0 && r.llm_calls == 0 && r.stats.tasks_created == 0 {
         return;
     }
-    if brain.cfg.ingest.auto_connect && r.stats.entities_created > 0 {
+    if brain.cfg.ingest.auto_connect && r.stats.entities_created > 0 && !brain.llm_deferred {
         match crate::connect::run(brain, false) {
             Ok(c) if !c.skipped => {
                 tracing::info!("connected ideas: {} link(s), {} placed in themes", c.links, c.placed)

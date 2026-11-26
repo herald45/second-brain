@@ -378,7 +378,7 @@ fn run(cli: Cli) -> Result<()> {
                 google(&brain, true);
             }
         }
-        Cmd::Daemon => daemon::run(&brain)?,
+        Cmd::Daemon => daemon::run(&mut brain)?,
         Cmd::Sync { cmd } => {
             let rep = match cmd {
                 Some(SyncCmd::Init { url }) => sync::init(&brain, &url)?,
