@@ -325,6 +325,9 @@ pub fn process_pending(brain: &Brain, rep: &mut IngestReport) -> Result<()> {
     if pending.is_empty() {
         return Ok(());
     }
+    if brain.llm_deferred && brain.cfg.ingest.llm_extraction {
+        return Ok(()); // left pending for `sb ingest`
+    }
     let use_llm = brain.cfg.ingest.llm_extraction && brain.provider.available();
     if !use_llm {
         return heuristic_pass(brain, pending, rep);

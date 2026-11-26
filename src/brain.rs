@@ -16,6 +16,9 @@ pub struct Brain {
     pub tz: Tz,
     /// Fixed clock for tests/demos (also settable with env `SB_NOW`).
     pub fixed_now: Option<DateTime<Utc>>,
+    /// Model calls switched off for now (daemon without model): blocks that need the
+    /// model stay pending for a later `sb ingest` instead of the heuristic fallback.
+    pub llm_deferred: bool,
 }
 
 pub const VAULT_DIRS: &[&str] = &["journal", "knowledge", "projects", "summaries", "archive"];
@@ -50,7 +53,7 @@ impl Brain {
         let conn = crate::db::open(&home.join("data/brain.db"))?;
         let fixed_now =
             std::env::var("SB_NOW").ok().map(|s| crate::util::parse_ts(&s)).transpose().context("SB_NOW")?;
-        Ok(Brain { home: home.to_path_buf(), tz: cfg.tz()?, cfg, conn, provider, fixed_now })
+        Ok(Brain { home: home.to_path_buf(), tz: cfg.tz()?, cfg, conn, provider, fixed_now, llm_deferred: false })
     }
 
     /// In-memory brain rooted at `home` (tests).
@@ -60,7 +63,15 @@ impl Brain {
         }
         std::fs::create_dir_all(home.join("data"))?;
         let conn = crate::db::open(&home.join("data/brain.db"))?;
-        Ok(Brain { home: home.to_path_buf(), tz: cfg.tz()?, cfg, conn, provider, fixed_now: Some(now) })
+        Ok(Brain {
+            home: home.to_path_buf(),
+            tz: cfg.tz()?,
+            cfg,
+            conn,
+            provider,
+            fixed_now: Some(now),
+            llm_deferred: false,
+        })
     }
 
     pub fn vault(&self) -> PathBuf {

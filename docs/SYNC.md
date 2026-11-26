@@ -8,6 +8,7 @@ notes, offline or not; `sb` and the app sync them.
 gh repo create second-brain-journal --private     # or any empty git remote
 sb sync init git@github.com:<you>/second-brain-journal.git
 sb sync            # by hand; the daemon syncs after each journal change and every 5 min
+                   # (with autonomy.daemon_llm = false it syncs without any model call)
 sb sync status
 ```
 

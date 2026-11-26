@@ -214,6 +214,9 @@ pub struct AutonomyConfig {
     pub maintenance_time: String,
     pub calendar_sync_minutes: u64,
     pub debounce_secs: u64,
+    /// false: the daemon never calls the model. It still syncs the journal, Google and
+    /// tasks, and reads the explicit syntax; the rest waits for a manual `sb ingest`.
+    pub daemon_llm: bool,
     /// Optional argv for notifications, message appended as last arg,
     /// e.g. `["notify-send", "Second Brain"]`. Never run through a shell.
     pub notify_command: Vec<String>,
@@ -228,6 +231,7 @@ impl Default for AutonomyConfig {
             maintenance_time: "03:00".into(),
             calendar_sync_minutes: 15,
             debounce_secs: 3,
+            daemon_llm: true,
             notify_command: vec![],
         }
     }
@@ -417,6 +421,8 @@ briefing_time = "07:00"
 synthesis_time = "21:30"
 maintenance_time = "03:00"
 calendar_sync_minutes = 15
+# false: the daemon makes no model call (sync and explicit syntax only; `sb ingest` does the rest).
+daemon_llm = true
 notify_command = []
 
 [sync]

@@ -177,6 +177,12 @@ made while it was stopped, and stops cleanly on SIGINT/SIGTERM. Daily jobs
 SQLite so restarts don't repeat or skip them. Alerts go to the log and, optionally,
 `notify_command` (e.g. `["notify-send", "Second Brain"]`), each shown once per state.
 
+With `daemon_llm = false` under `[autonomy]`, the daemon makes no model call at
+all: it still syncs the journal with the phone, Google Calendar and Tasks, reads
+the explicit syntax (`- [ ]`, dates, `+Project`, ...) and writes the briefing
+without its model note. Blocks that need the model stay pending, and syntheses
+wait, until a manual `sb ingest` (or `sb sync`, which ingests what it pulled).
+
 ## Tests
 
 ```sh
