@@ -105,6 +105,7 @@ fn due_today(brain: &Brain, key: &str, at: &str) -> Result<bool> {
 
 /// Run until SIGINT/SIGTERM (installs the signal handler itself).
 pub fn run(brain: &mut Brain) -> Result<()> {
+    let _controller = crate::server::controller_lock(&brain.home)?;
     if !brain.cfg.autonomy.daemon_llm {
         without_model(brain);
     }

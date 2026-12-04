@@ -258,7 +258,9 @@ impl DayItem {
     }
 }
 
-struct Metric {
+#[derive(serde::Serialize)]
+pub(crate) struct Metric {
+    id: &'static str,
     name: &'static str,
     unit: &'static str,
     days: BTreeMap<NaiveDate, u64>,
@@ -395,7 +397,8 @@ fn per_day(conn: &rusqlite::Connection, sql: &str) -> Result<BTreeMap<NaiveDate,
     Ok(m)
 }
 
-fn metrics(conn: &rusqlite::Connection) -> Result<Vec<Metric>> {
+fn metrics(conn: &rusqlite::Connection, english: bool) -> Result<Vec<Metric>> {
+    let tr = |fr, en| if english { en } else { fr };
     let mut words = BTreeMap::new();
     let mut blocks = BTreeMap::new();
     let rows: Vec<(Option<String>, String)> = conn
@@ -441,14 +444,40 @@ fn metrics(conn: &rusqlite::Connection) -> Result<Vec<Metric>> {
         }
     }
     Ok(vec![
-        Metric { name: tr("Activité", "Activity"), unit: tr("contributions", "contributions"), days: activity },
-        Metric { name: tr("Mots écrits", "Words written"), unit: tr("mots", "words"), days: words },
-        Metric { name: tr("Connexions", "Connections"), unit: tr("liens", "links"), days: links },
-        Metric { name: tr("Idées & savoirs", "Ideas & knowledge"), unit: tr("éléments", "items"), days: knowledge },
-        Metric { name: tr("Tâches faites", "Tasks done"), unit: tr("tâches", "tasks"), days: done },
-        Metric { name: tr("Focus", "Focus"), unit: "min", days: focus },
-        Metric { name: tr("Appels IA", "AI calls"), unit: tr("appels", "calls"), days: calls },
+        Metric {
+            id: "activity",
+            name: tr("Activité", "Activity"),
+            unit: tr("contributions", "contributions"),
+            days: activity,
+        },
+        Metric { id: "words", name: tr("Mots écrits", "Words written"), unit: tr("mots", "words"), days: words },
+        Metric { id: "links", name: tr("Connexions", "Connections"), unit: tr("liens", "links"), days: links },
+        Metric {
+            id: "knowledge",
+            name: tr("Idées & savoirs", "Ideas & knowledge"),
+            unit: tr("éléments", "items"),
+            days: knowledge,
+        },
+        Metric { id: "done", name: tr("Tâches faites", "Tasks done"), unit: tr("tâches", "tasks"), days: done },
+        Metric { id: "focus", name: tr("Focus", "Focus"), unit: "min", days: focus },
+        Metric { id: "calls", name: tr("Appels IA", "AI calls"), unit: tr("appels", "calls"), days: calls },
     ])
+}
+
+fn cost_today(brain: &Brain) -> Result<f64> {
+    Ok(brain.conn.query_row(
+        "SELECT coalesce(sum(cost_usd), 0) FROM llm_calls WHERE ts >= ?1 AND provider != 'cache'",
+        [crate::util::ts(brain.day_start(brain.today()))],
+        |r| r.get(0),
+    )?)
+}
+
+pub(crate) fn activity(brain: &Brain) -> Result<serde_json::Value> {
+    Ok(serde_json::json!({
+        "today": brain.today(),
+        "metrics": metrics(&brain.conn, brain.ui_language() == "en")?,
+        "cost_today": cost_today(brain)?,
+    }))
 }
 
 fn tree(conn: &rusqlite::Connection) -> Result<Vec<TreeRow>> {
@@ -1021,7 +1050,7 @@ impl App {
             pool[(brain.today().num_days_from_ce() as usize).wrapping_mul(7919) % older].clone()
         });
         s.notes = recent_notes(brain, 40);
-        s.metrics = metrics(c)?;
+        s.metrics = metrics(c, en())?;
         s.tree = tree(c)?;
         s.month = month_marks(brain, month_start(self.selected_day), &self.remote_month.1)?;
         s.day = day_items(brain, self.selected_day, &self.remote_month.1, titled)?;
@@ -1029,11 +1058,7 @@ impl App {
         let today_titled = titled && month_start(today) == self.remote_month.0;
         s.today = day_items(brain, today, &self.remote_month.1, today_titled)?;
         s.upcoming = tasks::deadlines(brain, 30)?.into_iter().filter(|t| t.due.is_some_and(|d| d > today)).collect();
-        s.cost_today = c.query_row(
-            "SELECT coalesce(sum(cost_usd), 0) FROM llm_calls WHERE ts >= ?1 AND provider != 'cache'",
-            [crate::util::ts(brain.day_start(brain.today()))],
-            |r| r.get(0),
-        )?;
+        s.cost_today = cost_today(brain)?;
         Ok(())
     }
 
@@ -1049,6 +1074,13 @@ impl App {
         let Some(be) = &self.google else {
             self.status = tr("Google non connecté (:calendar auth)", "Google not connected (:calendar auth)").into();
             return;
+        };
+        let _operation = match crate::server::operation_lock(&brain.home) {
+            Ok(lock) => lock,
+            Err(error) => {
+                self.status = format!("{error:#}");
+                return;
+            }
         };
         let cal = crate::calendar::sync(brain, be, brain.cfg.autonomy.calendar_writes == "auto");
         self.status = match (cal, crate::daemon::sync_google(brain, be, changed)) {
@@ -1311,9 +1343,16 @@ fn undo_key(term: &mut DefaultTerminal, brain: &Brain, app: &mut App, k: KeyEven
                 return Ok(());
             };
             app.undo_list = None;
-            match crate::actions::undo(&brain.conn, id) {
-                Ok(s) => {
+            let undo = {
+                let _operation = crate::server::operation_lock(&brain.home)?;
+                let result = crate::actions::undo(&brain.conn, id);
+                if result.is_ok() {
                     let _ = crate::notes::regenerate_dirty(brain);
+                }
+                result
+            };
+            match undo {
+                Ok(s) => {
                     app.status = trf!("annulé : {s} · synchronisation Google…", "undone: {s} · syncing Google…");
                     term.draw(|f| draw(f, brain, app))?;
                     app.sync(brain, true);
@@ -1593,6 +1632,7 @@ fn board_key(term: &mut DefaultTerminal, brain: &Brain, app: &mut App, k: KeyEve
                 }
                 KeyCode::Char('x' | 'c' | '+' | '-') => {
                     let Some(t) = app.selected_task() else { return Ok(()) };
+                    let operation = crate::server::operation_lock(&brain.home)?;
                     let closed = t.status == "done" || t.status == "cancelled";
                     let r = match k.code {
                         KeyCode::Char('x' | 'c') if closed => tasks::set_status(brain, t.id, "open"),
@@ -1603,6 +1643,7 @@ fn board_key(term: &mut DefaultTerminal, brain: &Brain, app: &mut App, k: KeyEve
                         }
                         _ => tasks::edit(brain, t.id, None, None, None, Some((t.priority + 1).min(4)), None),
                     };
+                    drop(operation);
                     match r {
                         Ok(msg) => {
                             app.status = trf!("{msg} · synchronisation Google…", "{msg} · syncing Google…");
@@ -1772,6 +1813,7 @@ fn line_key(term: &mut DefaultTerminal, brain: &Brain, app: &mut App, k: KeyEven
                     }
                 }
                 Mode::Block(t, weekdays) if !t.trim().is_empty() => {
+                    let _operation = crate::server::operation_lock(&brain.home)?;
                     let (a, b) = app.range_bounds();
                     app.range = None;
                     match &app.google {
@@ -3912,6 +3954,7 @@ fn confirm_key(term: &mut DefaultTerminal, brain: &Brain, app: &mut App, k: KeyE
 }
 
 fn delete_items(brain: &Brain, app: &mut App, items: &[DayItem]) -> Result<String> {
+    let operation = crate::server::operation_lock(&brain.home)?;
     let mut remote = vec![];
     let mut done = 0;
     let mut notes = vec![];
@@ -3981,6 +4024,7 @@ fn delete_items(brain: &Brain, app: &mut App, items: &[DayItem]) -> Result<Strin
             done += remote.len();
         }
     }
+    drop(operation);
     // Push the change (removed sessions disappear from Google, cancelled tasks too).
     app.sync(brain, true);
     let mut msg = trf!("{done} élément(s) supprimé(s)", "{done} item(s) deleted");
@@ -4075,6 +4119,7 @@ fn parse_minutes(s: &str) -> Option<i64> {
 }
 
 fn apply_field(brain: &Brain, id: i64, field: &str, v: &str) -> Result<String> {
+    let _operation = crate::server::operation_lock(&brain.home)?;
     match field {
         "title" => {
             anyhow::ensure!(!v.is_empty(), "{}", tr("titre vide", "empty title"));
@@ -4158,7 +4203,10 @@ fn card_key(term: &mut DefaultTerminal, brain: &Brain, app: &mut App, k: KeyEven
         KeyCode::Char('x') => {
             if let Some(t) = card_task(brain, id) {
                 let closed = t.status == "done" || t.status == "cancelled";
-                let r = tasks::set_status(brain, id, if closed { "open" } else { "done" });
+                let r = {
+                    let _operation = crate::server::operation_lock(&brain.home)?;
+                    tasks::set_status(brain, id, if closed { "open" } else { "done" })
+                };
                 app.status = match r {
                     Ok(m) => m,
                     Err(e) => format!("{e:#}"),
@@ -4186,7 +4234,11 @@ fn edit_description(term: &mut DefaultTerminal, brain: &Brain, app: &mut App, id
     })?;
     let text = std::fs::read_to_string(&path).unwrap_or(current);
     let _ = std::fs::remove_file(&path);
-    match tasks::set_notes(brain, id, &text) {
+    let saved = {
+        let _operation = crate::server::operation_lock(&brain.home)?;
+        tasks::set_notes(brain, id, &text)
+    };
+    match saved {
         Ok(msg) => {
             app.status = trf!("{} · synchronisation Google…", "{} · syncing Google…", msg);
             term.draw(|f| draw(f, brain, app))?;
@@ -4298,6 +4350,7 @@ fn picker_rows(p: &ProjPicker) -> Vec<(String, Option<i64>)> {
 
 /// Add a task from the "new task" box into `project` (unless the text names one with +project).
 fn add_task_in(brain: &Brain, text: &str, project: &str) -> Result<()> {
+    let _operation = crate::server::operation_lock(&brain.home)?;
     let before: i64 = brain.conn.query_row("SELECT coalesce(max(id), 0) FROM tasks", [], |r| r.get(0))?;
     tasks::add(brain, text)?;
     let id: i64 = brain.conn.query_row("SELECT coalesce(max(id), 0) FROM tasks", [], |r| r.get(0))?;
@@ -4341,16 +4394,22 @@ fn proj_picker_key(term: &mut DefaultTerminal, brain: &Brain, app: &mut App, k: 
                     app.add_project = name;
                     app.mode = Mode::AddTask(text);
                 }
-                ProjTarget::Card(id) => match tasks::edit(brain, id, None, None, None, None, Some(name)) {
-                    Ok(msg) => {
-                        app.status = trf!("{} · synchronisation Google…", "{} · syncing Google…", msg);
-                        term.draw(|f| draw(f, brain, app))?;
-                        app.sync(brain, true);
-                        app.status = msg;
-                        app.refresh(brain);
+                ProjTarget::Card(id) => {
+                    let updated = {
+                        let _operation = crate::server::operation_lock(&brain.home)?;
+                        tasks::edit(brain, id, None, None, None, None, Some(name))
+                    };
+                    match updated {
+                        Ok(msg) => {
+                            app.status = trf!("{} · synchronisation Google…", "{} · syncing Google…", msg);
+                            term.draw(|f| draw(f, brain, app))?;
+                            app.sync(brain, true);
+                            app.status = msg;
+                            app.refresh(brain);
+                        }
+                        Err(e) => app.status = format!("{e:#}"),
                     }
-                    Err(e) => app.status = format!("{e:#}"),
-                },
+                }
             }
         }
         _ => {}
@@ -4439,7 +4498,11 @@ fn date_picker_key(term: &mut DefaultTerminal, brain: &Brain, app: &mut App, k: 
         _ => return Ok(()),
     };
     app.date_picker = None;
-    match tasks::edit(brain, id, None, Some(value), None, None, None) {
+    let saved = {
+        let _operation = crate::server::operation_lock(&brain.home)?;
+        tasks::edit(brain, id, None, Some(value), None, None, None)
+    };
+    match saved {
         Ok(msg) => {
             app.status = trf!("{} · synchronisation Google…", "{} · syncing Google…", msg);
             term.draw(|f| draw(f, brain, app))?;
@@ -4869,6 +4932,7 @@ fn event_form_key(term: &mut DefaultTerminal, brain: &Brain, app: &mut App, k: K
     app.status = tr("ajout de l'événement…", "adding the event…").into();
     term.draw(|f| draw(f, brain, app))?;
     let Some(be) = &app.google else { return Ok(()) };
+    let _operation = crate::server::operation_lock(&brain.home)?;
     match crate::gcal_admin::create(brain, be, &ev) {
         Ok(_) => {
             let label = &brain.cfg.calendar.agent_calendar_name;

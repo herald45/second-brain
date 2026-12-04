@@ -5,7 +5,7 @@
 **Write a daily Markdown journal. Get tasks, notes, a knowledge graph and a planned week.**
 _A local-first, token-efficient second brain in Rust, with a vim-like terminal dashboard and nvim integration._
 
-[![CI](https://img.shields.io/github/actions/workflow/status/jojorequiem/second-brain/ci.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=CI)](https://github.com/jojorequiem/second-brain/actions/workflows/ci.yml)
+[![CI](https://img.shields.io/github/actions/workflow/status/jonathan-is-working/second-brain/ci.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=CI)](https://github.com/jonathan-is-working/second-brain/actions/workflows/ci.yml)
 [![Rust](https://img.shields.io/badge/Rust-1.88%2B-dea584?style=for-the-badge&logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![License](https://img.shields.io/badge/License-MIT%20%2F%20Apache--2.0-blue?style=for-the-badge)](#-license)
 [![Platform](https://img.shields.io/badge/Platform-Linux%20%7C%20macOS-555?style=for-the-badge&logo=linux&logoColor=white)](#-quick-start)
@@ -49,7 +49,7 @@ _A local-first, token-efficient second brain in Rust, with a vim-like terminal d
 ## 🚀 Quick Start
 
 ```sh
-git clone https://github.com/jojorequiem/second-brain && cd second-brain
+git clone https://github.com/jonathan-is-working/second-brain && cd second-brain
 cargo install --path . --locked      # installs `sb`
 
 sb init                              # creates ~/second-brain (or $SB_HOME)
@@ -100,6 +100,7 @@ Full cheatsheet (French): [docs/CHEATSHEET.md](docs/CHEATSHEET.md).
 | `sb theme <name>` | Interface theme (dashboard + nvim) |
 | `sb sync init <url>` · `sb sync` | Share the journal with the phone app (git, three-way merge) |
 | `sb daemon` | Watch, sync and plan in the background |
+| `sb serve` | Serve the authenticated API for Android |
 
 Every command: `sb help`, or page 4 of the dashboard. AI commands only run when you ask.
 
@@ -119,7 +120,7 @@ Every command: `sb help`, or page 4 of the dashboard. AI commands only run when 
 | :-- | :-- |
 | [Architecture & internals](docs/ARCHITECTURE.md) | memory model, guarantees, scheduler, providers, token costs, limitations |
 | [Google Calendar & Tasks](docs/GOOGLE_CALENDAR.md) | one-time OAuth setup |
-| [Journal sync](docs/SYNC.md) | PC ⇄ phone through git, how merges work |
+| [Android setup and journal sync](docs/SYNC.md) | Connect the phone to your own service and sync the journal through Git |
 | [Security](SECURITY.md) | what is stored where, what reaches the model |
 | [Privacy](PRIVACY.md) | what the app does with Google data |
 | [Changelog](CHANGELOG.md) | release notes |

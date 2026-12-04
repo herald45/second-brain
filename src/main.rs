@@ -29,6 +29,13 @@ enum SyncCmd {
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// Serve the authenticated mobile API (set SB_API_TOKEN).
+    Serve {
+        #[arg(long, default_value = "127.0.0.1:8787")]
+        bind: String,
+        #[arg(long)]
+        allowed_origin: Vec<String>,
+    },
     /// Create the vault layout, config and database
     Init,
     /// Print (and create from template) the journal file for today
@@ -355,6 +362,30 @@ fn run(cli: Cli) -> Result<()> {
         return Ok(());
     }
     let mut brain = Brain::open(&home)?;
+    let _operation = if matches!(
+        cli.cmd,
+        Cmd::Ingest { .. }
+            | Cmd::Sync { .. }
+            | Cmd::Synth { .. }
+            | Cmd::Reset { .. }
+            | Cmd::Event { .. }
+            | Cmd::Unlink { .. }
+            | Cmd::Connect { .. }
+            | Cmd::Reprocess { .. }
+            | Cmd::Ask { .. }
+            | Cmd::Task(_)
+            | Cmd::Plan { apply: true }
+            | Cmd::Briefing { .. }
+            | Cmd::Session { .. }
+            | Cmd::Calendar(_)
+            | Cmd::Memory { retract: Some(_), .. }
+            | Cmd::Undo { .. }
+            | Cmd::Consolidate { .. }
+    ) {
+        Some(second_brain::server::operation_lock(&home)?)
+    } else {
+        None
+    };
     let today = brain.today();
     match cli.cmd {
         Cmd::Init => unreachable!(),
@@ -378,6 +409,7 @@ fn run(cli: Cli) -> Result<()> {
                 google(&brain, true);
             }
         }
+        Cmd::Serve { bind, allowed_origin } => second_brain::server::run(&brain.home, &bind, allowed_origin)?,
         Cmd::Daemon => daemon::run(&mut brain)?,
         Cmd::Sync { cmd } => {
             let rep = match cmd {
@@ -1035,55 +1067,40 @@ fn print_answer(answer: retrieval::Answer) {
 }
 
 fn stats(brain: &Brain) -> Result<()> {
-    let c = &brain.conn;
-    let q = |sql: &str| -> Result<i64> { Ok(c.query_row(sql, [], |r| r.get(0))?) };
+    let report = second_brain::api_reads::usage(brain)?;
     println!("Model usage (all time):");
-    let mut st = c.prepare(
-        "SELECT purpose, provider, count(*), sum(input_tokens), sum(output_tokens), sum(tokens_estimated), avg(context_tokens),
-           sum(cost_usd), sum(ok) FROM llm_calls GROUP BY purpose, provider ORDER BY purpose",
-    )?;
-    let rows = st.query_map([], |r| {
-        Ok((
-            r.get::<_, String>(0)?,
-            r.get::<_, String>(1)?,
-            r.get::<_, i64>(2)?,
-            r.get::<_, i64>(3)?,
-            r.get::<_, i64>(4)?,
-            r.get::<_, i64>(5)?,
-            r.get::<_, f64>(6)?,
-            r.get::<_, Option<f64>>(7)?,
-            r.get::<_, i64>(8)?,
-        ))
-    })?;
-    for r in rows {
-        let (purpose, provider, n, inp, out, est, ctx, cost, ok) = r?;
+    for row in report.usage {
+        let cost = row.cost_usd.map(|c| format!("${c:.4}")).unwrap_or("n/a (provider reports none)".into());
         println!(
-            "  {purpose:<12} {provider:<14} calls {n:>4} (ok {ok}) · in {inp:>7} · out {out:>6}{} · avg prompt ~{:.0} tok · API-equivalent {}",
-            if est > 0 { " (some estimated)" } else { "" },
-            ctx,
-            cost.map(|c| format!("${c:.4}")).unwrap_or("n/a (provider reports none)".into())
+            "  {:<12} {:<14} calls {:>4} (ok {}) · in {:>7} · out {:>6}{} · avg prompt ~{:.0} tok · API-equivalent {cost}",
+            row.purpose,
+            row.provider,
+            row.calls,
+            row.ok,
+            row.input_tokens,
+            row.output_tokens,
+            if row.estimated > 0 { " (some estimated)" } else { "" },
+            row.avg_context_tokens,
         );
     }
-    let files = q("SELECT count(*) FROM sources")?;
-    let calls = q("SELECT count(*) FROM llm_calls WHERE purpose='extract' AND provider!='cache'")?;
-    let blocks = q("SELECT count(*) FROM blocks")?;
-    let det = q("SELECT count(*) FROM blocks WHERE status IN ('deterministic','skipped')")?;
-    let cache = q("SELECT count(*) FROM llm_calls WHERE provider='cache'")?;
+    let e = report.efficiency;
     println!("Efficiency:");
     println!(
-        "  journals: {files} · blocks: {blocks} · handled without model: {det} ({:.0}%)",
-        if blocks > 0 { det as f64 * 100.0 / blocks as f64 } else { 0.0 }
+        "  journals: {} · blocks: {} · handled without model: {} ({:.0}%)",
+        e.journals,
+        e.blocks,
+        e.deterministic_blocks,
+        if e.blocks > 0 { e.deterministic_blocks as f64 * 100.0 / e.blocks as f64 } else { 0.0 }
     );
     println!(
-        "  extraction calls: {calls} · per journal: {:.2} · cache hits: {cache}",
-        if files > 0 { calls as f64 / files as f64 } else { 0.0 }
+        "  extraction calls: {} · per journal: {:.2} · cache hits: {}",
+        e.extraction_calls,
+        if e.journals > 0 { e.extraction_calls as f64 / e.journals as f64 } else { 0.0 },
+        e.cache_hits,
     );
     println!(
         "  memory: {} active memories, {} entities, {} open tasks, {} pending blocks",
-        q("SELECT count(*) FROM memories WHERE status='active'")?,
-        q("SELECT count(*) FROM entities")?,
-        q("SELECT count(*) FROM tasks WHERE status IN ('open','proposed')")?,
-        q("SELECT count(*) FROM blocks WHERE status='pending' AND present=1")?
+        e.active_memories, e.entities, e.open_tasks, e.pending_blocks,
     );
     println!("Note: costs are API-equivalent estimates reported by the CLI, not subscription charges.");
     Ok(())

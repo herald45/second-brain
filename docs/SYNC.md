@@ -28,3 +28,11 @@ sb sync status
 Every version stays in the git history (`git -C ~/second-brain/vault/journal log -p`).
 Offline, commits pile up locally and leave at the next sync. `[sync] enabled = false`
 pauses syncing.
+
+## Analysis and the dashboard on Android
+
+The Android app keeps its local Markdown editor and Git synchronization. **Terminer et analyser** sends the confirmed journal commit and blob to the Rust service. The service verifies the revision, runs the same extraction pipeline as the CLI, and updates the vault and SQLite. The app can follow the job while the service keeps running independently.
+
+On the machine that owns the vault, start `sb serve` with `SB_API_TOKEN` set to a random secret of at least 24 characters. Use a protected environment file or a service manager to supply it. The listener defaults to `127.0.0.1:8787`. Publish it over HTTPS on your private network, then enter that HTTPS address and token in **Réglages → Serveur Second Brain**. The app stores the token in Android Keystore. For a web development preview, pass `--allowed-origin` with the exact Vite origin if it differs from the default `http://localhost:5173`.
+
+`sb serve` and `sb daemon` are alternative background controllers for the same vault. Stop the daemon before starting the API. The service only analyzes the daily when it receives an ingestion request. It uses the configured provider and budget. For a first local check, `provider.kind = "none"` allows deterministic extraction without a paid request.
