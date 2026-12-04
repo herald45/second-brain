@@ -7,6 +7,18 @@ minor versions).
 
 ## [Unreleased]
 
+### Added
+
+- Three-way Git synchronization for Markdown journals, with merge review.
+- Authenticated Android API for journal analysis, graph, activity, tasks,
+  agenda, knowledge, and history. Analysis jobs survive service restarts.
+- Optional daemon mode that defers model calls while keeping journal sync and
+  deterministic extraction active.
+
+### Changed
+
+- The agenda includes events added to the Second Brain calendar in Google.
+
 ## [0.1.0] - 2026-11-09
 
 First public version.
@@ -28,5 +40,5 @@ First public version.
 - Optional nvim plugin (`contrib/nvim`).
 - Providers: Claude CLI, Codex CLI, Anthropic API, none.
 
-[Unreleased]: https://github.com/jojorequiem/second-brain/compare/v0.1.0...HEAD
-[0.1.0]: https://github.com/jojorequiem/second-brain/releases/tag/v0.1.0
+[Unreleased]: https://github.com/jonathan-is-working/second-brain/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/jonathan-is-working/second-brain/releases/tag/v0.1.0

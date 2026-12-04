@@ -2,6 +2,8 @@
 //! productivity system. See README.md for the architecture overview.
 
 pub mod actions;
+pub mod api_reads;
+pub(crate) mod api_workspace;
 pub mod brain;
 pub mod briefing;
 pub mod calendar;
@@ -22,6 +24,7 @@ pub mod memory;
 pub mod notes;
 pub mod planner;
 pub mod retrieval;
+pub mod server;
 pub mod sync;
 pub mod synth;
 pub mod synth_page;

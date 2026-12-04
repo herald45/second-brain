@@ -21,6 +21,9 @@ Everything lives in the brain directory (`~/second-brain` or `$SB_HOME`):
   default) and never written to disk. The Google client secret can also come from
   `SB_GOOGLE_CLIENT_SECRET`.
 - Secrets are never logged.
+- The optional mobile API (`sb serve`) binds to loopback by default and requires
+  a bearer secret from `SB_API_TOKEN`. Use HTTPS on a private network for phone
+  access. Rotate the secret and restart the service to revoke connected clients.
 - To disconnect Google, delete `data/secrets/google_token.json` and revoke access
   at <https://myaccount.google.com/permissions>.
 
