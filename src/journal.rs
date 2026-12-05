@@ -249,24 +249,36 @@ pub fn explicit(text: &str, today: NaiveDate) -> Option<Explicit> {
             return Some(Explicit::Task(parse_task(body, state, today)));
         }
     }
-    if lower.starts_with("todo:") {
-        return Some(Explicit::Task(parse_task(t[5..].trim(), CheckState::Open, today)));
+    for p in ["todo", "à faire", "a faire"] {
+        if let Some(body) = after_label(t, &lower, p) {
+            return Some(Explicit::Task(parse_task(body, CheckState::Open, today)));
+        }
     }
     for (p, f) in [
-        ("decision:", Explicit::Decision as fn(String) -> Explicit),
-        ("decided:", Explicit::Decision),
-        ("idea:", Explicit::Idea),
-        ("til:", Explicit::Knowledge),
-        ("learned:", Explicit::Knowledge),
+        ("decision", Explicit::Decision as fn(String) -> Explicit),
+        ("décision", Explicit::Decision),
+        ("decided", Explicit::Decision),
+        ("idea", Explicit::Idea),
+        ("idée", Explicit::Idea),
+        ("idee", Explicit::Idea),
+        ("til", Explicit::Knowledge),
+        ("learned", Explicit::Knowledge),
+        ("appris", Explicit::Knowledge),
     ] {
-        if lower.starts_with(p) {
-            let body = t[p.len()..].trim();
-            if !body.is_empty() {
-                return Some(f(body.to_string()));
-            }
+        if let Some(body) = after_label(t, &lower, p).filter(|b| !b.is_empty()) {
+            return Some(f(body.to_string()));
         }
     }
     None
+}
+
+/// Text after "Label:" or the French "Label :" (a space, even non-breaking,
+/// before the colon). `lower` is `t` lowercased.
+fn after_label<'a>(t: &'a str, lower: &str, label: &str) -> Option<&'a str> {
+    let rest = lower.strip_prefix(label)?;
+    let colon = rest.trim_start_matches([' ', '\u{a0}', '\u{202f}']).strip_prefix(':')?;
+    // The label, spaces and colon keep their byte length when lowercased.
+    t.get(lower.len() - colon.len()..).map(str::trim)
 }
 
 pub fn parse_task(body: &str, state: CheckState, today: NaiveDate) -> TaskSpec {
@@ -395,20 +407,28 @@ const COMMIT_CUES: &[&str] = &[
     "i have got to ",
     "remember to ",
     "don't forget to ",
+    "je dois ",
+    "je devrais ",
+    "il faut que je ",
+    "il faudrait que je ",
+    "faut que je ",
+    "penser à ",
+    "ne pas oublier de ",
+    "n'oublie pas de ",
 ];
 
 /// Returns (title, due) for sentences like "I need to finish X by Sunday".
 pub fn heuristic_tasks(text: &str, today: NaiveDate) -> Vec<(String, Option<NaiveDate>)> {
     let mut out = vec![];
     for sentence in text.split(['.', '!', '?', '\n']) {
-        let s = strip_marker(sentence).trim();
+        let s = strip_marker(sentence).trim().replace('’', "'");
         let lower = s.to_lowercase();
         let Some((cue_pos, cue)) = COMMIT_CUES.iter().filter_map(|c| lower.find(c).map(|p| (p, *c))).min() else {
             continue;
         };
         let body = &s[cue_pos + cue.len()..];
         // split "revise maths before Thursday and finish the prototype by Sunday"
-        for part in body.split(" and ") {
+        for part in body.split(" and ").flat_map(|p| p.split(" et ")) {
             let spec = parse_task(part, CheckState::Open, today);
             if crate::journal::word_count(&spec.title) >= 1 {
                 out.push((spec.title, spec.due));
@@ -519,5 +539,45 @@ mod tests {
         assert_eq!(t.len(), 2);
         assert_eq!(t[0].0, "Revise mathematics");
         assert_eq!(t[1].1, NaiveDate::from_ymd_opt(2026, 11, 8));
+    }
+
+    #[test]
+    fn prefixes_francais() {
+        assert_eq!(explicit("Décision : passer à SQLite", today()), Some(Explicit::Decision("passer à SQLite".into())));
+        assert_eq!(explicit("Idée: un club de lecture", today()), Some(Explicit::Idea("un club de lecture".into())));
+        assert_eq!(explicit("IDÉE\u{a0}: ranger le bureau", today()), Some(Explicit::Idea("ranger le bureau".into())));
+        assert_eq!(
+            explicit("Appris : le passé composé", today()),
+            Some(Explicit::Knowledge("le passé composé".into()))
+        );
+        assert_eq!(explicit("Idéalement je dormirais plus", today()), None);
+        let Some(Explicit::Task(t)) = explicit("À faire : réviser le chapitre 3 d'ici vendredi ~1h", today()) else {
+            panic!("task attendue")
+        };
+        assert_eq!(t.title, "Réviser le chapitre 3");
+        assert_eq!(t.due, NaiveDate::from_ymd_opt(2026, 11, 13));
+        assert_eq!(t.estimate_min, Some(60));
+    }
+
+    #[test]
+    fn tache_francaise() {
+        let Some(Explicit::Task(t)) = explicit("- [ ] Rendre le dossier jeudi prochain ~2h !! +Cours", today()) else {
+            panic!("task attendue")
+        };
+        assert_eq!(t.title, "Rendre le dossier");
+        assert_eq!(t.due, NaiveDate::from_ymd_opt(2026, 11, 12));
+        assert_eq!(t.priority, Some(2));
+        assert_eq!(t.new_projects, vec!["Cours".to_string()]);
+    }
+
+    #[test]
+    fn heuristiques_francaises() {
+        let t = heuristic_tasks("Je dois réviser les maths avant jeudi et finir la fiche dimanche.", today());
+        assert_eq!(t.len(), 2);
+        assert_eq!(t[0].0, "Réviser les maths");
+        assert_eq!(t[0].1, NaiveDate::from_ymd_opt(2026, 11, 11));
+        assert_eq!(t[1].1, NaiveDate::from_ymd_opt(2026, 11, 8));
+        let t = heuristic_tasks("N’oublie pas de payer le loyer demain", today());
+        assert_eq!(t, vec![("Payer le loyer".to_string(), NaiveDate::from_ymd_opt(2026, 11, 8))]);
     }
 }

@@ -10,10 +10,10 @@ choses sont traitées **directement par le programme**, et ça a trois avantages
 Utilise ces syntaxes quand tu veux un résultat **garanti**. Pour tout le reste, écris
 librement.
 
-> ⚠️ La reconnaissance des **dates relatives** et des **questions** se fait en
-> **anglais** (« next Thursday », « what are my deadlines »). En français, c'est l'IA
-> qui s'en charge, ce qui marche mais coûte un appel et peut se tromper. Une date
-> complète `2026-11-12` marche dans toutes les langues.
+> Les **dates relatives**, les **préfixes** et les **questions** sont reconnus en
+> **français et en anglais** (« jeudi prochain », « quelles sont mes échéances »,
+> « next Thursday »), sans appel à l'IA. Une date complète `2026-11-12` marche
+> toujours.
 
 ---
 
@@ -85,17 +85,19 @@ En début de ligne (ou après `- `), insensibles à la casse :
 
 | Préfixe | Devient |
 |---|---|
-| `TODO:` | tâche (mêmes règles de durée, date, priorité qu'une case) |
-| `Decision:` / `Decided:` | décision (visible dans la note du projet et dans les synthèses) |
-| `Idea:` | idée (note dans `knowledge/`) |
-| `TIL:` / `Learned:` | connaissance ; le concept est le premier `[[lien]]` de la ligne, sinon les 4 premiers mots |
+| `TODO:` / `À faire :` | tâche (mêmes règles de durée, date, priorité qu'une case) |
+| `Décision :` / `Decision:` / `Decided:` | décision (visible dans la note du projet et dans les synthèses) |
+| `Idée :` / `Idea:` | idée (note dans `knowledge/`) |
+| `Appris :` / `TIL:` / `Learned:` | connaissance ; le concept est le premier `[[lien]]` de la ligne, sinon les 4 premiers mots |
+
+L'espace avant les deux-points est facultative (`Idée:` et `Idée :` marchent).
 
 Ces lignes ne passent **pas** par l'IA : elles ne reçoivent donc pas de thème
 automatiquement. L'agent `sb connect` les rangera ensuite dans l'arbre.
 
 ---
 
-## 4. Dates reconnues par le programme (anglais)
+## 4. Dates reconnues par le programme (français et anglais)
 
 Toutes les dates relatives se calculent **par rapport à la date du journal** (nom du
 fichier `2026-11-07.md` ou `date:` dans le frontmatter), pas par rapport au jour où
@@ -116,11 +118,29 @@ le programme tourne.
 | `in 3 days`, `in two weeks`, `in a couple of days` | J+3, J+14, J+2 |
 | `Nov 20`, `November 20th`, `20 November`, `3rd of January`, `Nov 20 2027` | date du calendrier ; une date passée de plus de 2 mois → l'année suivante |
 
+En français (mêmes règles) :
+
+| Tu écris | Signifie |
+|---|---|
+| `aujourd'hui`, `ce soir` | le jour du journal |
+| `demain` / `après-demain` / `hier` / `avant-hier` | J+1 / J+2 / J−1 / J−2 |
+| `jeudi`, `pour jeudi`, `d'ici jeudi`, `jusqu'à jeudi`, `jeudi prochain` | le **prochain** jeudi (jamais le jour même) |
+| `ce samedi` (écrit un samedi) | aujourd'hui |
+| `avant dimanche`, `avant le 20 novembre` | **la veille** |
+| `samedi dernier` | le samedi précédent |
+| `la semaine prochaine` | lundi prochain |
+| `ce week-end` | samedi |
+| `fin de semaine`, `d'ici la fin de la semaine` | dimanche |
+| `dans 3 jours`, `dans deux semaines`, `dans quinze jours` | J+3, J+14, J+15 |
+| `le 12 janvier`, `1er mars`, `15 août 2027`, `lundi 12 janvier` | date du calendrier (accents facultatifs : `fevrier`, `aout`) |
+
+Le format `12/01` n'est pas reconnu (ambigu) : écris `12 janvier` ou `2027-01-12`.
+
 Les abréviations (`Mon`, `Tue`, `Wed`, `Thu`, `Fri`, `Sat`, `Sun`) ne comptent que si
 elles ont une **majuscule** ou un mot comme `by`/`on`/`before` devant. Sinon « I sat
 down » serait lu comme samedi.
 
-Les dates en anglais trouvées dans ton texte libre sont **aussi données à l'IA comme
+Les dates trouvées dans ton texte libre sont **aussi données à l'IA comme
 indices déjà calculés**, ce qui évite qu'elle se trompe de jour.
 
 ---
@@ -160,12 +180,14 @@ ou « déjà lue ».
 
 ## 6. Sans IA (`sb ingest --offline`, ou IA indisponible)
 
-Le programme détecte quand même les engagements écrits en **anglais** :
+Le programme détecte quand même les engagements écrits en français ou en anglais :
 
-- `I need to`, `I have to`, `I must`, `I should`, `I've got to`, `remember to`,
-  `don't forget to` → tâche, avec la date relative si elle est présente.
-- `… and …` sépare plusieurs tâches : « I need to revise maths before Thursday **and**
-  finish the prototype by Sunday » → 2 tâches.
+- `je dois`, `je devrais`, `il faut que je`, `il faudrait que je`, `penser à`,
+  `ne pas oublier de`, `n'oublie pas de`, `I need to`, `I have to`, `I must`,
+  `I should`, `I've got to`, `remember to`, `don't forget to` → tâche, avec la date
+  relative si elle est présente.
+- `… et …` / `… and …` sépare plusieurs tâches : « Je dois réviser les maths avant
+  jeudi **et** finir la fiche dimanche » → 2 tâches.
 - Avec `maybe`, `might`, `perhaps`, `should`, `could`, `someday` dans le paragraphe →
   tâche **proposée** (à confirmer : `sb task confirm <id>`), pas un engagement.
 
@@ -176,15 +198,15 @@ restent **en attente** et sont traités plus tard. Rien n'est perdu.
 
 ## 7. Les questions sans IA (`sb ask`)
 
-Si ta question contient ces mots (en anglais), la réponse vient **directement de la
-base**, avec 0 appel :
+Si ta question contient ces mots, la réponse vient **directement de la base**, avec
+0 appel :
 
 | Mots | Réponse |
 |---|---|
-| `overdue`, `late`, `missed` | tâches en retard |
-| `deadline`, `due`, `exam` (sauf « what is », « explain », « how ») | échéances des 30 prochains jours |
-| `today`, `tomorrow`, `schedule`, `plan for`, `agenda`, `free time`, `available` (sauf « why », « explain ») | agenda du jour ou du lendemain |
-| `my tasks`, `todo`, `to do`, `what should i do`, `what's next`, `next task` | tes 10 tâches prioritaires |
+| `en retard`, `manqué`, `overdue`, `late`, `missed` | tâches en retard |
+| `échéance`, `date limite`, `examen`, `partiel`, `à rendre`, `deadline`, `due`, `exam` (sauf « c'est quoi », « qu'est-ce », « explique », « comment », « what is », « explain », « how ») | échéances des 30 prochains jours |
+| `aujourd'hui`, `demain`, `après-demain`, `agenda`, `planning`, `emploi du temps`, `temps libre`, `disponible`, `today`, `tomorrow`, `schedule`, `plan for`, `free time`, `available` (sauf « pourquoi », « explique », « why », « explain ») | agenda du jour, du lendemain ou du surlendemain |
+| `mes tâches`, `à faire`, `quoi faire`, `je fais quoi`, `que dois-je faire`, `prochaine tâche`, `my tasks`, `todo`, `to do`, `what should i do`, `what's next`, `next task` | tes 10 tâches prioritaires |
 
 Toute autre question part à l'IA, avec un contexte limité : profil, tâches et
 souvenirs pertinents.
@@ -260,7 +282,7 @@ et annulable (`sb log`, puis `sb undo <id>`).
    tu modifies et ça donne des sources plus précises.
 2. **Les engagements en cases à cocher** avec durée et date :
    `- [ ] … 2026-11-14 ~2h !!`. Résultat garanti, gratuit, et le planning est juste.
-3. **Une date complète** (`2026-11-14`) quand tu écris en français.
+3. **Une date claire** : `jeudi prochain`, `le 14 novembre` ou `2026-11-14`.
 4. **`+Projet`** sur les tâches pour qu'elles apparaissent dans la note du projet.
 5. **Les listes en un bloc** : numérotation qui se suit, ou puces collées, avec une
    ligne d'intro qui finit par `:`. Une liste = une idée complète.
