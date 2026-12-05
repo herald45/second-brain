@@ -302,7 +302,7 @@ pub struct MailConfig {
     pub max_calls_per_pass: u32,
     /// Daemon: minutes between two syncs (no model call).
     pub sync_minutes: u64,
-    /// Sender domain or address -> project, e.g. `"utc.fr" = "UTC"`.
+    /// Sender domain or address -> project, e.g. `"example.edu" = "School"`.
     pub projects: BTreeMap<String, String>,
 }
 
