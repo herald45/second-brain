@@ -339,17 +339,25 @@ pub fn no_long_dashes(s: &str) -> String {
     s.replace(['\u{2014}', '\u{2013}', '\u{2012}', '\u{2015}'], "-")
 }
 
+/// Purposes whose answers are never cached (they may quote watched mail).
+pub const NO_CACHE_PURPOSES: &[&str] = &["mail-watch"];
+
 pub fn call(ctx: &CallCtx, req: &Request) -> Result<Response, LlmError> {
     if !ctx.provider.available() {
         return Err(LlmError::Unavailable);
     }
+    // Watched mail (e.g. an employer's) is never kept in the response cache.
+    let cacheable = !NO_CACHE_PURPOSES.contains(&req.purpose);
     let cache_key =
         sha256_hex(&format!("{}\0{}\0{}\0{}", ctx.provider.name(), ctx.provider.model(), req.system, req.prompt));
-    let cached: Option<String> = ctx
-        .conn
-        .query_row("SELECT response FROM llm_cache WHERE key = ?1", [&cache_key], |r| r.get(0))
-        .optional()
-        .map_err(|e| LlmError::Failed(e.to_string()))?;
+    let cached: Option<String> = if cacheable {
+        ctx.conn
+            .query_row("SELECT response FROM llm_cache WHERE key = ?1", [&cache_key], |r| r.get(0))
+            .optional()
+            .map_err(|e| LlmError::Failed(e.to_string()))?
+    } else {
+        None
+    };
     let context_tokens = (est_tokens(&req.system) + est_tokens(&req.prompt)) as i64;
     if let Some(text) = cached {
         log_call(ctx, req, "cache", 0, 0, true, context_tokens, None, 0, None);
@@ -400,13 +408,19 @@ pub fn call(ctx: &CallCtx, req: &Request) -> Result<Response, LlmError> {
                     err.as_deref(),
                 );
                 if json_ok {
-                    let _ = ctx.conn.execute(
-                        "INSERT OR REPLACE INTO llm_cache(key, response, created_at) VALUES (?1, ?2, ?3)",
-                        params![cache_key, r.text, ts(Utc::now())],
-                    );
+                    if cacheable {
+                        let _ = ctx.conn.execute(
+                            "INSERT OR REPLACE INTO llm_cache(key, response, created_at) VALUES (?1, ?2, ?3)",
+                            params![cache_key, r.text, ts(Utc::now())],
+                        );
+                    }
                     return Ok(r);
                 }
-                last_err = format!("malformed JSON: {}", truncate_chars(&r.text, 200));
+                last_err = if cacheable {
+                    format!("malformed JSON: {}", truncate_chars(&r.text, 200))
+                } else {
+                    "malformed JSON".to_string()
+                };
             }
             Err(e) => {
                 if matches!(e.downcast_ref::<LlmError>(), Some(LlmError::Unavailable)) {
