@@ -337,6 +337,36 @@ fn offline_heuristics_without_provider() {
 }
 
 #[test]
+fn offline_heuristics_in_french() {
+    let d = tempfile::tempdir().unwrap();
+    let b = setup(d.path(), Provider::None);
+    write_journal(
+        &b,
+        "2026-11-07.md",
+        "Je dois réviser les maths avant jeudi et finir la fiche d'ici dimanche.\n\n- [ ] Rendre le dossier le 12 janvier ~2h +Cours\n",
+    );
+    let r = ingest::ingest_all(&b).unwrap();
+    assert_eq!(r.llm_calls, 0);
+    let mut rows: Vec<(String, String)> = b
+        .conn
+        .prepare("SELECT title, due FROM tasks")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect();
+    rows.sort();
+    assert_eq!(
+        rows,
+        vec![
+            ("Finir la fiche".into(), "2026-11-08".into()),
+            ("Rendre le dossier".into(), "2027-01-12".into()),
+            ("Réviser les maths".into(), "2026-11-11".into()),
+        ]
+    );
+}
+
+#[test]
 fn deterministic_questions_use_no_model_and_context_is_bounded() {
     let d = tempfile::tempdir().unwrap();
     let (prov, mock) = mock_provider();
@@ -345,6 +375,16 @@ fn deterministic_questions_use_no_model_and_context_is_bounded() {
     ingest::ingest_all(&b).unwrap();
     let base = mock.calls.load(Ordering::SeqCst);
     for q in ["What are my deadlines?", "What's overdue?", "What is my plan for today?", "show my tasks"] {
+        assert!(matches!(retrieval::ask(&b, q).unwrap(), retrieval::Answer::Deterministic(_)), "{q}");
+    }
+    for q in [
+        "Quelles sont mes échéances ?",
+        "Qu'est-ce qui est en retard ?",
+        "Mon planning d'aujourd'hui",
+        "Qu'est-ce que j'ai demain ?",
+        "Montre mes tâches",
+        "Je fais quoi maintenant ?",
+    ] {
         assert!(matches!(retrieval::ask(&b, q).unwrap(), retrieval::Answer::Deterministic(_)), "{q}");
     }
     assert_eq!(mock.calls.load(Ordering::SeqCst), base);

@@ -172,8 +172,11 @@ pub fn ask(brain: &Brain, question: &str) -> Result<Answer> {
 }
 
 fn deterministic_answer(brain: &Brain, q: &str) -> Result<Option<String>> {
-    let l = q.to_lowercase();
+    // English and French questions; answers in the configured language.
+    let l = q.to_lowercase().replace('’', "'");
     let today = brain.today();
+    let fr = brain.cfg.language == "fr";
+    let msg = |en: &'static str, fr_text: &'static str| if fr { fr_text } else { en };
     let has = |w: &[&str]| w.iter().any(|x| l.contains(x));
     let list = |rows: Vec<tasks::TaskRow>, empty: &str| -> String {
         if rows.is_empty() {
@@ -182,20 +185,75 @@ fn deterministic_answer(brain: &Brain, q: &str) -> Result<Option<String>> {
             rows.iter().map(|t| tasks::fmt_row(t, today)).collect::<Vec<_>>().join("\n")
         }
     };
-    if has(&["overdue", "late", "missed"]) {
-        return Ok(Some(list(tasks::overdue(brain)?, "Nothing overdue.")));
+    if has(&["overdue", "late", "missed", "en retard", "manqué"]) {
+        return Ok(Some(list(tasks::overdue(brain)?, msg("Nothing overdue.", "Rien en retard."))));
     }
-    if has(&["deadline", "due ", "due?", "exam"]) && !has(&["what is", "explain", "how "]) {
-        return Ok(Some(list(tasks::deadlines(brain, 30)?, "No deadlines in the next 30 days.")));
-    }
-    if has(&["today", "tomorrow", "schedule", "plan for", "agenda", "free time", "available"])
-        && !has(&["why", "explain"])
+    if has(&[
+        "deadline",
+        "due ",
+        "due?",
+        "exam",
+        "échéance",
+        "echeance",
+        "date limite",
+        "dates limites",
+        "partiel",
+        "à rendre",
+        "a rendre",
+    ]) && !has(&["what is", "explain", "how ", "c'est quoi", "qu'est-ce", "explique", "comment "])
     {
-        let date = if l.contains("tomorrow") { today.succ_opt().unwrap() } else { today };
-        return Ok(Some(crate::planner::agenda_text(brain, date)?));
+        return Ok(Some(list(
+            tasks::deadlines(brain, 30)?,
+            msg("No deadlines in the next 30 days.", "Aucune échéance dans les 30 prochains jours."),
+        )));
     }
-    if has(&["my tasks", "todo", "to do", "what should i do", "what's next", "next task"]) {
-        return Ok(Some(list(tasks::ranked(brain)?.into_iter().take(10).collect(), "No open tasks.")));
+    if has(&[
+        "today",
+        "tomorrow",
+        "schedule",
+        "plan for",
+        "agenda",
+        "free time",
+        "available",
+        "aujourd'hui",
+        "demain",
+        "planning",
+        "emploi du temps",
+        "temps libre",
+        "disponible",
+        "dispo ",
+        "dispo?",
+    ]) && !has(&["why", "explain", "pourquoi", "explique"])
+    {
+        let days = if has(&["après-demain", "après demain", "apres-demain", "apres demain"]) {
+            2
+        } else if has(&["tomorrow", "demain"]) {
+            1
+        } else {
+            0
+        };
+        return Ok(Some(crate::planner::agenda_text(brain, today + chrono::Duration::days(days))?));
+    }
+    if has(&[
+        "my tasks",
+        "todo",
+        "to do",
+        "what should i do",
+        "what's next",
+        "next task",
+        "mes tâches",
+        "mes taches",
+        "à faire",
+        "a faire",
+        "quoi faire",
+        "je fais quoi",
+        "que dois-je faire",
+        "prochaine tâche",
+    ]) {
+        return Ok(Some(list(
+            tasks::ranked(brain)?.into_iter().take(10).collect(),
+            msg("No open tasks.", "Aucune tâche ouverte."),
+        )));
     }
     Ok(None)
 }
