@@ -447,6 +447,7 @@ fn settle_local_watch(brain: &Brain) -> Result<()> {
 pub fn process_pending<'a>(brain: &Brain, api_for: &MailboxFor<'a>) -> Result<ProcessReport> {
     let mut rep = ProcessReport::default();
     settle_local_watch(brain)?;
+    expire_suggestions(brain)?;
     let count_left = |b: &Brain| -> Result<usize> {
         Ok(b.conn.query_row("SELECT count(*) FROM messages WHERE status='pending'", [], |r| r.get(0))?)
     };
@@ -626,6 +627,10 @@ fn apply_answer(
             rep.rejected.push("no suggestion from a private category".into());
             continue;
         }
+        if item_date(it).is_some_and(|d| d < brain.today()) {
+            rep.rejected.push("date already past".into());
+            continue;
+        }
         tx.execute(
             "INSERT INTO mail_suggestions(message_id, item, created_at) VALUES (?1, ?2, ?3)",
             params![batch[b - 1].0.id, serde_json::to_string(it)?, ts(Utc::now())],
@@ -635,6 +640,30 @@ fn apply_answer(
     tx.commit()?;
     rep.processed += batch.len();
     Ok(())
+}
+
+/// Due date of a task, date of an event.
+fn item_date(it: &Item) -> Option<chrono::NaiveDate> {
+    let d = match it {
+        Item::Task { due, .. } => due.as_deref(),
+        Item::Deadline { date, .. } => Some(date.as_str()),
+        _ => None,
+    }?;
+    crate::util::parse_date(d)
+}
+
+/// Pending suggestions whose date has passed are useless: removed from the queue.
+pub fn expire_suggestions(brain: &Brain) -> Result<usize> {
+    let today = brain.today();
+    let stale: Vec<i64> = suggestions(brain)?
+        .into_iter()
+        .filter(|s| item_date(&s.item).is_some_and(|d| d < today))
+        .map(|s| s.id)
+        .collect();
+    for id in &stale {
+        brain.conn.execute("DELETE FROM mail_suggestions WHERE id=?1 AND status='pending'", [id])?;
+    }
+    Ok(stale.len())
 }
 
 fn fail(brain: &Brain, batch: &[(Pending, String)]) -> Result<()> {

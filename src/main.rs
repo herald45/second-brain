@@ -1301,6 +1301,7 @@ fn mail_cmd(brain: &Brain, c: MailCmd) -> Result<()> {
             }
         }
         MailCmd::Review => {
+            mail::expire_suggestions(brain)?;
             let doubts = mail::list(
                 brain,
                 chrono::DateTime::<chrono::Utc>::MIN_UTC,

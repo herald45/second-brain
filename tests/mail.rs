@@ -84,6 +84,9 @@ fn provider(log: Log) -> Provider {
                 if head.contains("Maybe") {
                     a["imp"] = "doubt".into();
                 }
+                if head.contains("Old news") {
+                    items.push(serde_json::json!({"t":"deadline","b":n,"title":"Past event","date":"2026-11-20"}));
+                }
                 if head.contains("Checkup") {
                     a["cat"] = "private".into();
                     items.push(
@@ -119,6 +122,7 @@ fn mailbox() -> FakeMail {
     );
     f.push(meta("a8", "Club <info@club.example>", "Maybe interesting", &["INBOX"]), "club news");
     f.push(meta("a9", "Clinic <desk@clinic.example>", "Checkup", &["INBOX"]), "appointment details");
+    f.push(meta("a10", "Club <events@club.example>", "Old news", &["INBOX"]), "the event took place");
     f
 }
 
@@ -137,7 +141,7 @@ fn sync_sorts_without_the_model() {
     let brain = brain_with(d.path(), "local", log.clone());
     let mb = mailbox();
     let r = mail::sync_account(&brain, "perso", &mb).unwrap();
-    assert_eq!((r.fetched, r.ignored, r.alerts, r.bootstrap), (7, 2, 1, true));
+    assert_eq!((r.fetched, r.ignored, r.alerts, r.bootstrap), (8, 2, 1, true));
     // Ignored mail (sender and subject rules): not stored at all.
     assert_eq!(one::<i64>(&brain, "SELECT count(*) FROM messages WHERE ext_id IN ('a2','a3')"), 0);
     let row = |id: &str| -> (String, Option<String>, String, i64, Option<String>) {
@@ -176,8 +180,8 @@ fn processing_sorts_and_only_suggests() {
     let mb = mailbox();
     mail::sync_account(&brain, "perso", &mb).unwrap();
     let r = mail::process_pending(&brain, &|_| Some(&mb as &dyn MailApi)).unwrap();
-    assert_eq!((r.processed, r.llm_calls, r.pending_left, r.doubts), (4, 1, 0, 1));
-    assert_eq!(r.suggestions, 2, "interview: one event and one task; private: none");
+    assert_eq!((r.processed, r.llm_calls, r.pending_left, r.doubts), (5, 1, 0, 1));
+    assert_eq!(r.suggestions, 2, "interview: one event and one task; private and past: none");
 
     // Local mode: the watched mail never reached the model; neither did ignored or bulk mail.
     let calls = log.lock().unwrap().clone();
@@ -201,6 +205,16 @@ fn processing_sorts_and_only_suggests() {
     assert_eq!(one::<String>(&brain, "SELECT status FROM tasks WHERE title='Confirm interview slot'"), "open");
     assert_eq!(one::<i64>(&brain, "SELECT count(*) FROM tasks"), 1);
     assert!(mail::accept(&brain, event.id).is_err(), "a rejected suggestion cannot be accepted");
+
+    // A suggestion whose date passes leaves the queue.
+    brain
+        .conn
+        .execute(
+            "INSERT INTO mail_suggestions(message_id, item, created_at) SELECT id, ?1, 'x' FROM messages WHERE ext_id='a7'",
+            [r#"{"t":"deadline","b":1,"title":"Gone","date":"2026-12-01"}"#],
+        )
+        .unwrap();
+    assert_eq!(mail::expire_suggestions(&brain).unwrap(), 1);
 
     // Category, action and due date stored; private category: short generic summary only.
     let (cat, act, due): (String, String, String) = brain
@@ -313,7 +327,7 @@ fn reclassify_applies_new_rules_to_stored_mail() {
         c.mail.watch.clear();
         let brain = Brain::open_with(d.path(), c, provider(log.clone()), now()).unwrap();
         mail::sync_account(&brain, "perso", &mb).unwrap();
-        assert_eq!(one::<i64>(&brain, "SELECT count(*) FROM messages"), 9);
+        assert_eq!(one::<i64>(&brain, "SELECT count(*) FROM messages"), 10);
     }
     // Rules added afterwards: offline re-sort (no network).
     let brain = brain_with(d.path(), "local", log.clone());
