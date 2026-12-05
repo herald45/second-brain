@@ -233,6 +233,34 @@ CREATE TABLE gtasks(
 -- Free-text description of a task (Markdown), synced with Google Tasks notes.
 ALTER TABLE tasks ADD COLUMN notes TEXT;
 "#,
+    r#"
+-- Messages from connected accounts (mail first). Never the body: metadata and a summary.
+-- status: pending (waits for the model) | done | skipped (newsletters…) | sensitive | failed
+CREATE TABLE messages(
+  id INTEGER PRIMARY KEY,
+  account TEXT NOT NULL,
+  source TEXT NOT NULL,
+  ext_id TEXT NOT NULL,
+  thread_id TEXT,
+  direction TEXT NOT NULL DEFAULT 'in',
+  sender TEXT NOT NULL DEFAULT '',
+  recipients TEXT NOT NULL DEFAULT '',
+  subject TEXT NOT NULL DEFAULT '',
+  received_at TEXT NOT NULL,
+  labels TEXT NOT NULL DEFAULT '',
+  snippet TEXT,
+  status TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  summary TEXT,
+  project TEXT,
+  sensitive INTEGER NOT NULL DEFAULT 0,
+  fetched_at TEXT NOT NULL,
+  processed_at TEXT,
+  UNIQUE(account, source, ext_id)
+);
+CREATE INDEX messages_received ON messages(received_at);
+CREATE INDEX messages_status ON messages(status);
+"#,
 ];
 
 pub fn open(path: &Path) -> Result<Connection> {

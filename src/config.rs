@@ -4,6 +4,7 @@
 use anyhow::{Context, Result, bail};
 use chrono::{NaiveTime, Weekday};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -26,6 +27,9 @@ pub struct Config {
     pub calendar: CalendarConfig,
     pub autonomy: AutonomyConfig,
     pub sync: SyncConfig,
+    pub mail: MailConfig,
+    /// Connected accounts (`[[accounts]]`): Google today, other services later.
+    pub accounts: Vec<AccountConfig>,
 }
 
 impl Default for Config {
@@ -42,6 +46,8 @@ impl Default for Config {
             calendar: CalendarConfig::default(),
             autonomy: AutonomyConfig::default(),
             sync: SyncConfig::default(),
+            mail: MailConfig::default(),
+            accounts: vec![],
         }
     }
 }
@@ -257,6 +263,92 @@ impl Default for SyncConfig {
     }
 }
 
+/// One connected account, e.g. `id = "perso"`, `kind = "google"`, `services = ["mail"]`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct AccountConfig {
+    /// Short name used in commands and storage (letters, digits, `-`, `_`).
+    pub id: String,
+    /// Provider: `google` (others to come).
+    pub kind: String,
+    /// What to use from it: `mail` (read only), `calendar` (busy times).
+    pub services: Vec<String>,
+    /// Free description shown in listings.
+    pub label: String,
+}
+
+impl Default for AccountConfig {
+    fn default() -> Self {
+        AccountConfig { id: String::new(), kind: "google".into(), services: vec!["mail".into()], label: String::new() }
+    }
+}
+
+/// Mail reading (`sb mail …`). Bodies are never stored, only metadata and a summary.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MailConfig {
+    pub enabled: bool,
+    /// How far back the first sync of an account reads; afterwards only new mail.
+    pub bootstrap_days: i64,
+    /// Sender domains or addresses never stored nor sent to the model.
+    pub exclude: Vec<String>,
+    /// Sender domains or addresses kept as metadata only (never sent to the model).
+    pub sensitive: Vec<String>,
+    /// Gmail categories stored as metadata only (newsletters, social networks…).
+    pub skip_categories: Vec<String>,
+    /// Characters of each body sent to the model (quoted replies removed first).
+    pub body_chars: usize,
+    /// Model calls per processing pass; the rest waits for the next pass.
+    pub max_calls_per_pass: u32,
+    /// Daemon: minutes between two syncs (no model call).
+    pub sync_minutes: u64,
+    /// Sender domain or address -> project, e.g. `"utc.fr" = "UTC"`.
+    pub projects: BTreeMap<String, String>,
+}
+
+impl Default for MailConfig {
+    fn default() -> Self {
+        MailConfig {
+            enabled: true,
+            bootstrap_days: 60,
+            exclude: vec![],
+            sensitive: vec![],
+            skip_categories: vec!["CATEGORY_PROMOTIONS".into(), "CATEGORY_SOCIAL".into(), "CATEGORY_FORUMS".into()],
+            body_chars: 1500,
+            max_calls_per_pass: 6,
+            sync_minutes: 30,
+            projects: BTreeMap::new(),
+        }
+    }
+}
+
+pub const ACCOUNT_KINDS: &[&str] = &["google"];
+pub const GOOGLE_SERVICES: &[&str] = &["mail", "calendar"];
+
+impl AccountConfig {
+    pub fn validate(&self) -> Result<()> {
+        let ok = !self.id.is_empty()
+            && self.id.len() <= 32
+            && self.id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+        if !ok {
+            bail!("account id '{}' must be 1-32 letters, digits, '-' or '_'", self.id);
+        }
+        if !ACCOUNT_KINDS.contains(&self.kind.as_str()) {
+            bail!("account '{}': unknown kind '{}' (supported: {})", self.id, self.kind, ACCOUNT_KINDS.join(", "));
+        }
+        for s in &self.services {
+            if !GOOGLE_SERVICES.contains(&s.as_str()) {
+                bail!("account '{}': unknown service '{s}' (supported: {})", self.id, GOOGLE_SERVICES.join(", "));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn uses(&self, service: &str) -> bool {
+        self.services.iter().any(|s| s == service)
+    }
+}
+
 impl Config {
     pub fn load(path: &Path) -> Result<Config> {
         if !path.exists() {
@@ -283,7 +375,21 @@ impl Config {
         if s.min_block_minutes <= 0 || s.max_block_minutes < s.min_block_minutes {
             bail!("schedule: need 0 < min_block_minutes <= max_block_minutes");
         }
+        let mut ids = std::collections::HashSet::new();
+        for a in &self.accounts {
+            a.validate()?;
+            if !ids.insert(a.id.as_str()) {
+                bail!("account '{}' is listed twice", a.id);
+            }
+        }
+        if self.mail.bootstrap_days < 1 {
+            bail!("mail.bootstrap_days must be at least 1");
+        }
         Ok(())
+    }
+
+    pub fn account(&self, id: &str) -> Option<&AccountConfig> {
+        self.accounts.iter().find(|a| a.id == id)
     }
 
     pub fn tz(&self) -> Result<chrono_tz::Tz> {
@@ -430,6 +536,27 @@ notify_command = []
 enabled = true
 device = "pc"
 interval_minutes = 5
+
+[mail]
+# Read-only mail. Only metadata and a short summary are stored, never the body.
+enabled = true
+# First sync of an account reads this many days back, then only new mail.
+bootstrap_days = 60
+# Sender domains or addresses never stored nor sent to the model, e.g. ["example.com"].
+exclude = []
+# Sender domains or addresses kept as metadata only, never sent to the model.
+sensitive = []
+max_calls_per_pass = 6
+
+# Sender domain or address -> project.
+[mail.projects]
+# "example.edu" = "School"
+
+# Connected accounts: add one with `sb account add <id>`, connect it with `sb account auth <id>`.
+# [[accounts]]
+# id = "perso"
+# kind = "google"
+# services = ["mail"]
 "#;
 
 #[cfg(test)]
@@ -451,5 +578,24 @@ mod tests {
         let c: Config = toml::from_str(DEFAULT_CONFIG).unwrap();
         c.validate().unwrap();
         assert_eq!(c.windows(true).len(), 8);
+        assert_eq!(c.mail.bootstrap_days, 60);
+    }
+
+    #[test]
+    fn parses_and_checks_accounts() {
+        let c: Config = toml::from_str(
+            "[[accounts]]\nid = \"perso\"\nservices = [\"mail\", \"calendar\"]\n\n[[accounts]]\nid = \"work\"\n",
+        )
+        .unwrap();
+        c.validate().unwrap();
+        assert_eq!(c.accounts.len(), 2);
+        assert!(c.account("perso").unwrap().uses("calendar"));
+        assert_eq!(c.account("work").unwrap().kind, "google");
+        let bad: Config = toml::from_str("[[accounts]]\nid = \"a b\"\n").unwrap();
+        assert!(bad.validate().is_err());
+        let twice: Config = toml::from_str("[[accounts]]\nid = \"a\"\n[[accounts]]\nid = \"a\"\n").unwrap();
+        assert!(twice.validate().is_err());
+        let svc: Config = toml::from_str("[[accounts]]\nid = \"a\"\nservices = [\"fax\"]\n").unwrap();
+        assert!(svc.validate().is_err());
     }
 }

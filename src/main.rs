@@ -2,7 +2,8 @@ use anyhow::{Context, Result};
 use clap::{CommandFactory, Parser, Subcommand};
 use second_brain::ui::Spinner;
 use second_brain::{
-    Brain, actions, briefing, calendar, connect, consolidate, daemon, graph, ingest, planner, retrieval, sync, tasks,
+    Brain, accounts, actions, briefing, calendar, connect, consolidate, daemon, graph, ingest, mail, planner,
+    retrieval, sync, tasks,
 };
 use std::path::PathBuf;
 
@@ -123,6 +124,12 @@ enum Cmd {
     /// Task commands
     #[command(subcommand)]
     Task(TaskCmd),
+    /// Connected accounts (Google…): list, add, connect
+    #[command(subcommand)]
+    Account(AccountCmd),
+    /// Mail (read only): sync, read with the model, list, mark sensitive
+    #[command(subcommand)]
+    Mail(MailCmd),
     /// Show the agenda for today (or --date / tomorrow)
     Today {
         #[arg(long)]
@@ -224,6 +231,59 @@ enum TaskCmd {
     Show { id: i64 },
     /// Delete task <id> for good (also from Google); `sb undo` brings it back
     Delete { id: i64 },
+}
+
+#[derive(Subcommand)]
+enum AccountCmd {
+    /// List accounts, their services and whether they are connected
+    List,
+    /// Add an account to config.toml (then connect it with `sb account auth <id>`)
+    Add {
+        /// Short name: perso, pro, junior…
+        id: String,
+        /// Provider
+        #[arg(long, default_value = "google")]
+        kind: String,
+        /// Services, comma separated: mail, calendar
+        #[arg(long, default_value = "mail", value_delimiter = ',')]
+        services: Vec<String>,
+        /// Free description
+        #[arg(long, default_value = "")]
+        label: String,
+    },
+    /// Connect an account in the browser (read-only access for its services)
+    Auth { id: String },
+}
+
+#[derive(Subcommand)]
+enum MailCmd {
+    /// Fetch new mail of connected accounts (no model call)
+    Sync {
+        /// Only this account
+        #[arg(long)]
+        account: Option<String>,
+    },
+    /// Summarize pending mail and extract tasks with the model (batched)
+    Process,
+    /// List mail of the last days
+    List {
+        #[arg(long, default_value_t = 2)]
+        days: i64,
+        #[arg(long)]
+        account: Option<String>,
+        /// pending | done | skipped | sensitive | failed
+        #[arg(long)]
+        status: Option<String>,
+    },
+    /// Mark mail <id> sensitive: details erased, never sent to the model
+    Sensitive {
+        id: i64,
+        /// Also every past and future mail from the same sender
+        #[arg(long)]
+        sender: bool,
+    },
+    /// Accounts, last sync and counts
+    Status,
 }
 
 #[derive(Subcommand)]
@@ -378,6 +438,8 @@ fn run(cli: Cli) -> Result<()> {
             | Cmd::Briefing { .. }
             | Cmd::Session { .. }
             | Cmd::Calendar(_)
+            | Cmd::Account(_)
+            | Cmd::Mail(_)
             | Cmd::Memory { retract: Some(_), .. }
             | Cmd::Undo { .. }
             | Cmd::Consolidate { .. }
@@ -404,8 +466,9 @@ fn run(cli: Cli) -> Result<()> {
             let r = if paths.is_empty() { ingest::ingest_all(&brain)? } else { ingest::ingest_paths(&brain, &paths)? };
             sp.done(&format!("Ingested ({} model call(s))", r.llm_calls));
             print_ingest(&r);
+            let m = mail_pass(&brain);
             auto_connect(&brain, r.stats.entities_created);
-            if r.stats.tasks_created + r.stats.tasks_updated > 0 {
+            if r.stats.tasks_created + r.stats.tasks_updated + m > 0 {
                 google(&brain, true);
             }
         }
@@ -742,6 +805,8 @@ fn run(cli: Cli) -> Result<()> {
             println!("{md}\nwritten to {}", p.display());
         }
         Cmd::Session { id, status } => println!("{}", planner::mark_session(&brain, id, &status)?),
+        Cmd::Account(c) => account_cmd(&brain, c)?,
+        Cmd::Mail(c) => mail_cmd(&brain, c)?,
         Cmd::Calendar(c) => match c {
             CalCmd::Auth { reset, events } => {
                 if events && !brain.cfg.calendar.events_access {
@@ -1012,6 +1077,178 @@ fn set_config_flag(brain: &Brain, section: &str, key: &str, value: &str) -> Resu
 
 /// Sync with Google (Tasks two-way, calendar sessions in auto mode) when connected.
 /// Never fails the command: problems are shown as a warning.
+fn account_cmd(brain: &Brain, c: AccountCmd) -> Result<()> {
+    match c {
+        AccountCmd::List => {
+            if brain.cfg.accounts.is_empty() {
+                println!("No account yet. Add one: sb account add perso --services mail");
+            }
+            for a in &brain.cfg.accounts {
+                let state = if accounts::is_connected(brain, &a.id) { "connected" } else { "not connected" };
+                let label = if a.label.is_empty() { String::new() } else { format!(" · {}", a.label) };
+                println!("{:<12} {:<7} {:<22} {state}{label}", a.id, a.kind, a.services.join(","));
+            }
+        }
+        AccountCmd::Add { id, kind, services, label } => {
+            let acct = second_brain::config::AccountConfig { id: id.clone(), kind, services, label };
+            accounts::add(brain, &acct)?;
+            println!(
+                "Account '{id}' added to config.toml ({}).\nNext: sb account auth {id}",
+                accounts::describe(&acct)
+            );
+        }
+        AccountCmd::Auth { id } => {
+            accounts::authorize(brain, &id)?;
+            if brain.cfg.account(&id).is_some_and(|a| a.uses("mail")) {
+                println!(
+                    "Next: sb mail sync --account {id}  (first sync reads {} days)",
+                    brain.cfg.mail.bootstrap_days
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn print_mail_sync(results: Vec<(String, Result<mail::SyncReport>)>) {
+    for (id, r) in results {
+        match r {
+            Ok(r) => {
+                let kind = if r.bootstrap {
+                    " (first sync)"
+                } else if r.resumed {
+                    " (resumed after a long pause)"
+                } else {
+                    ""
+                };
+                println!(
+                    "{id}{kind}: {} new · {} to read · {} newsletters · {} sensitive · {} excluded",
+                    r.fetched, r.pending, r.skipped, r.sensitive, r.excluded
+                );
+            }
+            Err(e) => eprintln!("{id}: mail sync failed: {e:#}"),
+        }
+    }
+}
+
+fn print_mail_process(r: &mail::ProcessReport) {
+    println!(
+        "mail: {} read · {} model call(s) · {} task(s) proposed · {} still pending",
+        r.processed, r.llm_calls, r.stats.tasks_created, r.pending_left
+    );
+    for w in &r.warnings {
+        eprintln!("warning: {w}");
+    }
+    if !r.rejected.is_empty() {
+        eprintln!("{} item(s) rejected by validation", r.rejected.len());
+    }
+}
+
+fn run_mail_process(
+    brain: &Brain,
+    apis: &std::collections::HashMap<String, mail::gmail::Gmail>,
+) -> Result<mail::ProcessReport> {
+    let sp = Spinner::start("Reading mail");
+    let r = mail::process_pending(brain, &|id| apis.get(id).map(|g| g as &dyn mail::gmail::MailApi))?;
+    drop(sp);
+    Ok(r)
+}
+
+/// Mail part of `sb ingest`: sync then read pending mail. Never fails the ingest.
+/// Returns the number of tasks created or updated.
+fn mail_pass(brain: &Brain) -> usize {
+    if mail::mail_accounts(brain).is_empty() || !brain.cfg.mail.enabled {
+        return 0;
+    }
+    let res = (|| -> Result<usize> {
+        let apis = mail::connect_all(brain)?;
+        if !apis.is_empty() {
+            let sp = Spinner::start("Fetching mail");
+            let results = mail::sync_all(brain, &apis);
+            drop(sp);
+            print_mail_sync(results);
+        }
+        let r = run_mail_process(brain, &apis)?;
+        print_mail_process(&r);
+        Ok(r.stats.tasks_created + r.stats.tasks_updated)
+    })();
+    res.unwrap_or_else(|e| {
+        eprintln!("warning: mail: {e:#}");
+        0
+    })
+}
+
+fn mail_cmd(brain: &Brain, c: MailCmd) -> Result<()> {
+    match c {
+        MailCmd::Sync { account } => {
+            let mut apis = mail::connect_all(brain)?;
+            if let Some(a) = &account {
+                anyhow::ensure!(
+                    apis.contains_key(a),
+                    "account '{a}' is not a connected mail account (sb account list)"
+                );
+                apis.retain(|k, _| k == a);
+            }
+            anyhow::ensure!(
+                !apis.is_empty(),
+                "no connected mail account: sb account add perso, then sb account auth perso"
+            );
+            let sp = Spinner::start("Fetching mail");
+            let results = mail::sync_all(brain, &apis);
+            drop(sp);
+            print_mail_sync(results);
+        }
+        MailCmd::Process => {
+            let apis = mail::connect_all(brain)?;
+            let r = run_mail_process(brain, &apis)?;
+            print_mail_process(&r);
+            if r.stats.tasks_created + r.stats.tasks_updated > 0 {
+                google(brain, true);
+            }
+        }
+        MailCmd::List { days, account, status } => {
+            let since = brain.now() - chrono::Duration::days(days.max(1));
+            let rows = mail::list(brain, since, account.as_deref(), status.as_deref())?;
+            if rows.is_empty() {
+                println!("No mail in the last {days} day(s).");
+            }
+            for m in rows {
+                let when = brain.local(m.received_at).format("%d/%m %H:%M");
+                let who = if m.direction == "out" { format!("→ {}", m.recipients) } else { m.sender.clone() };
+                let who = second_brain::util::truncate_chars(&who, 32);
+                let text = if m.sensitive {
+                    "(sensitive)".to_string()
+                } else {
+                    m.summary.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| m.subject.clone())
+                };
+                let proj = m.project.map(|p| format!(" +{p}")).unwrap_or_default();
+                println!("#{:<5} {when} [{}] {:<32} {} ({}){proj}", m.id, m.account, who, text, m.status);
+            }
+        }
+        MailCmd::Sensitive { id, sender } => {
+            let n = mail::mark_sensitive(brain, id, sender)?;
+            println!("{n} mail(s) marked sensitive: details erased, never sent to the model.");
+        }
+        MailCmd::Status => {
+            let st = mail::status(brain)?;
+            if st.is_empty() {
+                println!("No mail account. Add one: sb account add perso --services mail");
+            }
+            for a in st {
+                let c: Vec<String> = a.counts.iter().map(|(s, n)| format!("{n} {s}")).collect();
+                println!(
+                    "{}: {} · last sync {} · {}",
+                    a.id,
+                    if a.connected { "connected" } else { "not connected (sb account auth)" },
+                    a.last_sync.unwrap_or_else(|| "never".into()),
+                    if c.is_empty() { "no mail yet".into() } else { c.join(", ") }
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 fn google(brain: &Brain, changed: bool) {
     let be = match calendar::Backend::google(brain) {
         Ok(Some(be)) => be,

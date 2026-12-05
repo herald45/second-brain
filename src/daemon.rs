@@ -2,7 +2,8 @@
 //! with a timeout; timers are checked on wake-up and persisted in SQLite so a
 //! restart neither repeats nor skips daily jobs. The model is only invoked by
 //! ingestion of *changed* journal blocks (and optional consolidation), and never
-//! when `autonomy.daemon_llm = false`.
+//! when `autonomy.daemon_llm = false`. Mail is fetched every `mail.sync_minutes`
+//! without the model; `sb ingest` reads it.
 
 use crate::brain::Brain;
 use crate::config::parse_hhmm;
@@ -160,6 +161,7 @@ pub fn run(brain: &mut Brain) -> Result<()> {
     let mut last_poll = Instant::now();
     let mut last_hourly = Instant::now() - std::time::Duration::from_secs(3600);
     let mut last_cal = Instant::now() - std::time::Duration::from_secs(86_400);
+    let mut last_mail = Instant::now() - std::time::Duration::from_secs(86_400);
     let mut last_heartbeat = Instant::now();
     let mut dirty: BTreeSet<PathBuf> = BTreeSet::new();
     let mut last_event = Instant::now();
@@ -230,6 +232,26 @@ pub fn run(brain: &mut Brain) -> Result<()> {
                     Ok(_) => {}
                     Err(e) => tracing::warn!("Google Tasks sync failed (will retry): {e:#}"),
                 }
+            }
+        }
+
+        // Mail: fetch only (no model). Reading with the model happens at ingestion time.
+        if brain.cfg.mail.enabled
+            && !crate::mail::mail_accounts(brain).is_empty()
+            && last_mail.elapsed().as_secs() >= brain.cfg.mail.sync_minutes.max(5) * 60
+        {
+            last_mail = Instant::now();
+            match crate::mail::connect_all(brain) {
+                Ok(apis) => {
+                    for (id, r) in crate::mail::sync_all(brain, &apis) {
+                        match r {
+                            Ok(r) if r.fetched > 0 => tracing::info!("mail {id}: {} new", r.fetched),
+                            Ok(_) => {}
+                            Err(e) => tracing::warn!("mail sync {id} failed (will retry): {e:#}"),
+                        }
+                    }
+                }
+                Err(e) => tracing::warn!("mail accounts unavailable: {e:#}"),
             }
         }
 
