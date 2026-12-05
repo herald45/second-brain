@@ -79,7 +79,7 @@ Write freely. This syntax is understood **without any model call**:
 | `- [x] Write report` | marked done |
 | `Decision: …` · `Idea: …` · `TIL: …` | decision · idea · knowledge |
 | `[[Name]]` | link to a project or concept |
-| `tomorrow`, `next Thursday`, `in 3 days`, `2026-11-20` | resolved dates |
+| `tomorrow`, `next Thursday`, `in 3 days`, `2026-11-20`, `jeudi prochain`, `le 12 janvier` | resolved dates (English and French) |
 
 Full cheatsheet (French): [docs/CHEATSHEET.md](docs/CHEATSHEET.md).
 

@@ -207,7 +207,8 @@ adapter through a fake executable. CI runs the same checks on Linux and macOS.
   consent screen is in *Testing*, Google expires the login after 7 days.
 - With the minimal `freebusy` scope the agenda shows external events as "busy" without titles.
 - `anthropic-api` provider is implemented but was not live-tested (no API key).
-- Date parsing and heuristics are English-only.
+- Date parsing, labels, commitment heuristics and deterministic questions cover
+  English and French only.
 - Entity matching is lexical (normalized names, "X project" → "X"); no aliases or
   renames yet. Semantic (embedding) search is deliberately not implemented: FTS5 is
   the baseline until retrieval evaluation shows a need.
