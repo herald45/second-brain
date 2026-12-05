@@ -39,13 +39,13 @@ pub struct RemoteEvent {
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
-struct Token {
+pub(crate) struct Token {
     access_token: String,
     refresh_token: Option<String>,
     expires_at: i64,
     /// Granted scopes (space separated); absent in tokens from older versions.
     #[serde(default)]
-    scope: Option<String>,
+    pub(crate) scope: Option<String>,
 }
 
 pub struct Google {
@@ -54,6 +54,8 @@ pub struct Google {
     token_path: PathBuf,
     client_id: String,
     client_secret: String,
+    /// Command to suggest when the authorization is gone (`sb calendar auth`, `sb account auth x`).
+    reauth: String,
 }
 
 #[derive(Default)]
@@ -76,7 +78,7 @@ pub enum Backend {
 
 /// OAuth client credentials: config/env first, else `data/secrets/google_client.json`
 /// (written by the `sb calendar auth` setup wizard).
-fn client_creds(brain: &Brain) -> Option<(String, String)> {
+pub(crate) fn client_creds(brain: &Brain) -> Option<(String, String)> {
     let c = &brain.cfg.calendar;
     if !c.client_id.is_empty() {
         let secret = std::env::var("SB_GOOGLE_CLIENT_SECRET").unwrap_or_else(|_| c.client_secret.clone());
@@ -125,7 +127,7 @@ fn prompt(msg: &str) -> Result<String> {
 }
 
 /// One-time wizard: create the OAuth client in Google Cloud and store it.
-fn setup_client(brain: &Brain) -> Result<(String, String)> {
+pub(crate) fn setup_client(brain: &Brain) -> Result<(String, String)> {
     println!("\n== One-time Google setup (~3 min) ==");
     println!("Google requires every app to have its own OAuth client. Create yours once:\n");
     let steps = [
@@ -213,7 +215,7 @@ fn token_path(brain: &Brain) -> PathBuf {
     brain.secrets_dir().join("google_token.json")
 }
 
-fn write_secret(path: &std::path::Path, content: &str) -> Result<()> {
+pub(crate) fn write_secret(path: &std::path::Path, content: &str) -> Result<()> {
     crate::util::atomic_write(path, content)?;
     #[cfg(unix)]
     {
@@ -229,20 +231,10 @@ fn write_secret(path: &std::path::Path, content: &str) -> Result<()> {
 impl Backend {
     /// Connected Google backend, or None when calendar is disabled / not authorized.
     pub fn google(brain: &Brain) -> Result<Option<Backend>> {
-        let p = token_path(brain);
-        if !brain.cfg.calendar.enabled || !p.exists() {
+        if !brain.cfg.calendar.enabled {
             return Ok(None);
         }
-        let Some((client_id, client_secret)) = client_creds(brain) else { return Ok(None) };
-        let token: Token = serde_json::from_str(&std::fs::read_to_string(&p)?)
-            .context("token file corrupt; re-run `sb calendar auth`")?;
-        Ok(Some(Backend::Google(Google {
-            http: reqwest::blocking::Client::builder().timeout(std::time::Duration::from_secs(30)).build()?,
-            token: RefCell::new(token),
-            token_path: p,
-            client_id,
-            client_secret,
-        })))
+        Ok(Google::open(brain, token_path(brain), "sb calendar auth")?.map(Backend::Google))
     }
 
     pub fn create_calendar(&self, name: &str, tz: &str) -> Result<String> {
@@ -420,6 +412,24 @@ fn events_url(cal: &str, event: Option<&str>) -> Result<String> {
 }
 
 impl Google {
+    /// Client for the token stored at `path`; None when not authorized yet.
+    pub(crate) fn open(brain: &Brain, path: PathBuf, reauth: &str) -> Result<Option<Google>> {
+        if !path.exists() {
+            return Ok(None);
+        }
+        let Some((client_id, client_secret)) = client_creds(brain) else { return Ok(None) };
+        let token: Token = serde_json::from_str(&std::fs::read_to_string(&path)?)
+            .with_context(|| format!("token file corrupt; re-run `{reauth}`"))?;
+        Ok(Some(Google {
+            http: reqwest::blocking::Client::builder().timeout(std::time::Duration::from_secs(30)).build()?,
+            token: RefCell::new(token),
+            token_path: path,
+            client_id,
+            client_secret,
+            reauth: reauth.to_string(),
+        }))
+    }
+
     fn access_token(&self) -> Result<String> {
         if self.token.borrow().expires_at > Utc::now().timestamp() + 60 {
             return Ok(self.token.borrow().access_token.clone());
@@ -428,7 +438,12 @@ impl Google {
     }
 
     fn refresh(&self) -> Result<String> {
-        let refresh = self.token.borrow().refresh_token.clone().context("no refresh token; run `sb calendar auth`")?;
+        let refresh = self
+            .token
+            .borrow()
+            .refresh_token
+            .clone()
+            .with_context(|| format!("no refresh token; run `{}`", self.reauth))?;
         let resp = self
             .http
             .post("https://oauth2.googleapis.com/token")
@@ -445,8 +460,9 @@ impl Google {
         if !status.is_success() {
             // Never log token material; error code only.
             bail!(
-                "token refresh failed ({status}): {} - run `sb calendar auth`",
-                v["error"].as_str().unwrap_or("unknown")
+                "token refresh failed ({status}): {} - run `{}`",
+                v["error"].as_str().unwrap_or("unknown"),
+                self.reauth
             );
         }
         let mut t = self.token.borrow_mut();
@@ -491,7 +507,7 @@ impl Google {
             }
             return Ok(if text.trim().is_empty() { Value::Null } else { serde_json::from_str(&text)? });
         }
-        bail!("calendar API unauthorized after token refresh")
+        bail!("Google API unauthorized after token refresh")
     }
 }
 
@@ -515,6 +531,26 @@ pub fn authorize(brain: &Brain, reset: bool) -> Result<()> {
     // The broad "all your events" scope is opt-in (`sb calendar auth --events`).
     let scopes =
         if c.events_access { format!("{SCOPES} {}", crate::gcal_admin::EVENTS_SCOPE) } else { SCOPES.to_string() };
+    let token = oauth_token(brain, &client_id, &secret, &scopes, "sb calendar auth --reset")?;
+    write_secret(&token_path(brain), &serde_json::to_string(&token)?)?;
+    enable_in_config(brain)?;
+    actions::log(&brain.conn, "user", "calendar_auth", "Google Calendar authorized", None)?;
+    if !token.scope.as_deref().unwrap_or(SCOPES).contains(TASKS_SCOPE) {
+        println!("note: Google Tasks access was not granted (tick it on the consent screen to sync tasks).");
+    }
+    println!("Connected to Google Calendar. Token stored in {} (mode 600).", token_path(brain).display());
+    Ok(())
+}
+
+/// Browser consent for `scopes` (loopback redirect + PKCE); returns the new token.
+pub(crate) fn oauth_token(
+    brain: &Brain,
+    client_id: &str,
+    secret: &str,
+    scopes: &str,
+    reset_hint: &str,
+) -> Result<Token> {
+    let c = &brain.cfg.calendar;
     let verifier = random_b64(48)?;
     let challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(hex::decode(sha256_hex(&verifier))?);
     let state = random_b64(16)?;
@@ -522,10 +558,10 @@ pub fn authorize(brain: &Brain, reset: bool) -> Result<()> {
     let url = reqwest::Url::parse_with_params(
         "https://accounts.google.com/o/oauth2/v2/auth",
         &[
-            ("client_id", client_id.as_str()),
+            ("client_id", client_id),
             ("redirect_uri", redirect.as_str()),
             ("response_type", "code"),
-            ("scope", scopes.as_str()),
+            ("scope", scopes),
             ("code_challenge", challenge.as_str()),
             ("code_challenge_method", "S256"),
             ("state", state.as_str()),
@@ -570,8 +606,8 @@ pub fn authorize(brain: &Brain, reset: bool) -> Result<()> {
         .post("https://oauth2.googleapis.com/token")
         .form(&[
             ("code", q["code"].as_str()),
-            ("client_id", client_id.as_str()),
-            ("client_secret", secret.as_str()),
+            ("client_id", client_id),
+            ("client_secret", secret),
             ("redirect_uri", redirect.as_str()),
             ("grant_type", "authorization_code"),
             ("code_verifier", verifier.as_str()),
@@ -581,24 +617,16 @@ pub fn authorize(brain: &Brain, reset: bool) -> Result<()> {
     let v: Value = resp.json()?;
     if !status.is_success() {
         bail!(
-            "token exchange failed ({status}): {} - if the client is wrong, run `sb calendar auth --reset`",
+            "token exchange failed ({status}): {} - if the client is wrong, run `{reset_hint}`",
             v["error"].as_str().unwrap_or("unknown")
         );
     }
-    let token = Token {
+    Ok(Token {
         access_token: v["access_token"].as_str().context("no access_token")?.into(),
         refresh_token: v["refresh_token"].as_str().map(String::from),
         expires_at: Utc::now().timestamp() + v["expires_in"].as_i64().unwrap_or(3600),
         scope: v["scope"].as_str().map(String::from),
-    };
-    write_secret(&token_path(brain), &serde_json::to_string(&token)?)?;
-    enable_in_config(brain)?;
-    actions::log(&brain.conn, "user", "calendar_auth", "Google Calendar authorized", None)?;
-    if !token.scope.as_deref().unwrap_or(SCOPES).contains(TASKS_SCOPE) {
-        println!("note: Google Tasks access was not granted (tick it on the consent screen to sync tasks).");
-    }
-    println!("Connected to Google Calendar. Token stored in {} (mode 600).", token_path(brain).display());
-    Ok(())
+    })
 }
 
 // ---------------------------------------------------------------------------
