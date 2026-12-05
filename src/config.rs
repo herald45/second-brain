@@ -290,8 +290,11 @@ pub struct MailConfig {
     pub enabled: bool,
     /// How far back the first sync of an account reads; afterwards only new mail.
     pub bootstrap_days: i64,
-    /// Sender domains or addresses never stored nor sent to the model.
-    pub exclude: Vec<String>,
+    /// Sender domains or addresses ignored completely: never stored, summarized nor sent to the model.
+    #[serde(alias = "exclude")]
+    pub ignore: Vec<String>,
+    /// Subject fragments (case and accents ignored) of mail ignored completely.
+    pub ignore_subjects: Vec<String>,
     /// Sender domains or addresses kept as metadata only (never sent to the model).
     pub sensitive: Vec<String>,
     /// Gmail categories stored as metadata only (newsletters, social networks…).
@@ -304,6 +307,126 @@ pub struct MailConfig {
     pub sync_minutes: u64,
     /// Sender domain or address -> project, e.g. `"example.edu" = "School"`.
     pub projects: BTreeMap<String, String>,
+    /// Categories the model may use (`[[mail.categories]]`), besides the built-in ones.
+    pub categories: Vec<MailCategory>,
+    /// Deterministic rules (`[[mail.rules]]`): matched before any model call.
+    pub rules: Vec<MailRule>,
+    /// Watched senders (`[[mail.watch]]`): every incoming mail raises an alert.
+    pub watch: Vec<MailWatch>,
+}
+
+/// Built-in categories: low-importance bulk mail, and anything else.
+pub const MAIL_NEWSLETTER: &str = "newsletter";
+pub const MAIL_OTHER: &str = "other";
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(default)]
+pub struct MailCategory {
+    /// Short id (letters, digits, `-`, `_`), e.g. "school-courses".
+    pub id: String,
+    /// What belongs here, in plain words (sent to the model).
+    pub description: String,
+    /// Private matters: one generic summary line, no detail, no suggestion text.
+    pub minimal: bool,
+}
+
+/// A deterministic rule: any listed criterion that matches gives the category.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(default)]
+pub struct MailRule {
+    pub category: String,
+    /// Sender domains or addresses.
+    pub from: Vec<String>,
+    /// Recipient (To/Cc) domains or addresses.
+    pub to: Vec<String>,
+    /// Domains or addresses in `Delivered-To` / `X-Original-To` (mail forwarded from another box).
+    pub delivered_to: Vec<String>,
+    /// Subject starts (case ignored, after "Re:"/"Fwd:"), e.g. "[news]".
+    pub subject_prefix: Vec<String>,
+    /// Fragments of the `List-Id` header.
+    pub list_id: Vec<String>,
+    /// "low": stored as unimportant, never sent to the model.
+    pub importance: String,
+}
+
+/// Watched senders, e.g. an employer: alert in the briefing, never silently dropped.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct MailWatch {
+    /// Short id, also used as the category of these mails.
+    pub name: String,
+    /// Sender domains or addresses.
+    pub from: Vec<String>,
+    /// Sender or subject fragments that are NOT alerts (e.g. a works council): low importance.
+    pub except: Vec<String>,
+    /// "local": alert with sender, subject and date only, nothing sent to the model.
+    /// "model": the model writes the summary, expected action and due date.
+    pub summary_mode: String,
+}
+
+impl Default for MailWatch {
+    fn default() -> Self {
+        MailWatch { name: String::new(), from: vec![], except: vec![], summary_mode: "local".into() }
+    }
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 32 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+impl MailConfig {
+    /// Every category id usable on a mail.
+    pub fn category_ids(&self) -> Vec<String> {
+        let mut ids: Vec<String> = self.categories.iter().map(|c| c.id.clone()).collect();
+        ids.extend(self.watch.iter().map(|w| w.name.clone()));
+        ids.extend([MAIL_NEWSLETTER.to_string(), MAIL_OTHER.to_string()]);
+        ids
+    }
+
+    pub fn is_minimal(&self, category: &str) -> bool {
+        self.categories.iter().any(|c| c.id == category && c.minimal)
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        if self.bootstrap_days < 1 {
+            bail!("mail.bootstrap_days must be at least 1");
+        }
+        let mut seen = std::collections::HashSet::new();
+        for id in self.categories.iter().map(|c| &c.id).chain(self.watch.iter().map(|w| &w.name)) {
+            if !valid_id(id) {
+                bail!("mail category/watch id '{id}' must be 1-32 letters, digits, '-' or '_'");
+            }
+            if id == MAIL_NEWSLETTER || id == MAIL_OTHER || !seen.insert(id.clone()) {
+                bail!("mail category '{id}' is defined twice (or is built in)");
+            }
+        }
+        let ids = self.category_ids();
+        for r in &self.rules {
+            if !ids.contains(&r.category) {
+                bail!("mail rule: unknown category '{}' (define it in [[mail.categories]])", r.category);
+            }
+            if !["", "low", "normal"].contains(&r.importance.as_str()) {
+                bail!("mail rule importance must be \"low\" or \"normal\"");
+            }
+            if r.from.is_empty()
+                && r.to.is_empty()
+                && r.delivered_to.is_empty()
+                && r.subject_prefix.is_empty()
+                && r.list_id.is_empty()
+            {
+                bail!("mail rule for '{}' has no criterion", r.category);
+            }
+        }
+        for w in &self.watch {
+            if !["local", "model"].contains(&w.summary_mode.as_str()) {
+                bail!("mail.watch '{}': summary_mode must be \"local\" or \"model\"", w.name);
+            }
+            if w.from.is_empty() {
+                bail!("mail.watch '{}' needs at least one sender in `from`", w.name);
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Default for MailConfig {
@@ -311,13 +434,17 @@ impl Default for MailConfig {
         MailConfig {
             enabled: true,
             bootstrap_days: 60,
-            exclude: vec![],
+            ignore: vec![],
+            ignore_subjects: vec![],
             sensitive: vec![],
             skip_categories: vec!["CATEGORY_PROMOTIONS".into(), "CATEGORY_SOCIAL".into(), "CATEGORY_FORUMS".into()],
             body_chars: 1500,
             max_calls_per_pass: 6,
             sync_minutes: 30,
             projects: BTreeMap::new(),
+            categories: vec![],
+            rules: vec![],
+            watch: vec![],
         }
     }
 }
@@ -382,9 +509,7 @@ impl Config {
                 bail!("account '{}' is listed twice", a.id);
             }
         }
-        if self.mail.bootstrap_days < 1 {
-            bail!("mail.bootstrap_days must be at least 1");
-        }
+        self.mail.validate()?;
         Ok(())
     }
 
@@ -542,8 +667,9 @@ interval_minutes = 5
 enabled = true
 # First sync of an account reads this many days back, then only new mail.
 bootstrap_days = 60
-# Sender domains or addresses never stored nor sent to the model, e.g. ["example.com"].
-exclude = []
+# Ignored completely (never stored): sender domains or addresses, and subject fragments.
+ignore = []
+ignore_subjects = []
 # Sender domains or addresses kept as metadata only, never sent to the model.
 sensitive = []
 max_calls_per_pass = 6
@@ -551,6 +677,26 @@ max_calls_per_pass = 6
 # Sender domain or address -> project.
 [mail.projects]
 # "example.edu" = "School"
+
+# Categories the model may choose (besides "newsletter" and "other"):
+# [[mail.categories]]
+# id = "school"
+# description = "school news, campus, events"
+# minimal = false          # true: generic one-line summary only (health, family)
+
+# Deterministic rules, checked before any model call (any criterion matches):
+# [[mail.rules]]
+# category = "school"
+# delivered_to = ["example.edu"]
+# subject_prefix = ["[news]"]
+# importance = "low"       # optional: unimportant, never sent to the model
+
+# Watched senders: every incoming mail raises an alert in the briefing.
+# [[mail.watch]]
+# name = "employer"
+# from = ["example.com"]
+# except = ["[works council]"]
+# summary_mode = "local"   # "model": summary + expected action by the model
 
 # Connected accounts: add one with `sb account add <id>`, connect it with `sb account auth <id>`.
 # [[accounts]]
@@ -597,5 +743,34 @@ mod tests {
         assert!(twice.validate().is_err());
         let svc: Config = toml::from_str("[[accounts]]\nid = \"a\"\nservices = [\"fax\"]\n").unwrap();
         assert!(svc.validate().is_err());
+    }
+
+    #[test]
+    fn checks_mail_categories_rules_and_watch() {
+        let ok: Config = toml::from_str(
+            r#"
+[mail]
+exclude = ["old.example"]
+[[mail.categories]]
+id = "school"
+description = "school"
+[[mail.rules]]
+category = "school"
+subject_prefix = ["[news]"]
+[[mail.watch]]
+name = "employer"
+from = ["corp.example"]
+"#,
+        )
+        .unwrap();
+        ok.validate().unwrap();
+        assert_eq!(ok.mail.ignore, vec!["old.example"], "old key still read");
+        assert_eq!(ok.mail.watch[0].summary_mode, "local", "safe default");
+        assert!(ok.mail.category_ids().contains(&"employer".to_string()));
+        let bad = |t: &str| toml::from_str::<Config>(t).unwrap().validate().is_err();
+        assert!(bad("[[mail.rules]]\ncategory = \"nope\"\nfrom = [\"x.org\"]\n"));
+        assert!(bad("[[mail.rules]]\ncategory = \"other\"\n"));
+        assert!(bad("[[mail.watch]]\nname = \"w\"\nfrom = [\"x.org\"]\nsummary_mode = \"cloud\"\n"));
+        assert!(bad("[[mail.categories]]\nid = \"newsletter\"\n"));
     }
 }

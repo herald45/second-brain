@@ -189,6 +189,8 @@ pub fn generate(brain: &Brain, date: NaiveDate, use_llm: bool) -> Result<(PathBu
             Err(e) => tracing::info!("briefing without model note: {e}"),
         }
     }
+    // Added after the model note on purpose: watched mail never reaches the model here.
+    md.push_str(&mail_section(brain)?);
     md.push_str(&format!(
         "\n---\n_Generated {} · {} est. tokens · model calls: {}_\n",
         brain.local(brain.now()).format("%H:%M"),
@@ -201,6 +203,28 @@ pub fn generate(brain: &Brain, date: NaiveDate, use_llm: bool) -> Result<(PathBu
     kv_set(&brain.conn, "last_briefing_at", &ts(brain.now()))?;
     kv_set(&brain.conn, "last_briefing_date", &date.to_string())?;
     Ok((path, md))
+}
+
+/// Mail alerts (watched senders, last 48 h) and the number of answers awaited.
+pub fn mail_section(brain: &Brain) -> Result<String> {
+    let mut out = String::new();
+    let alerts = crate::mail::alert_lines(brain, brain.now() - chrono::Duration::hours(48))?;
+    if !alerts.is_empty() {
+        out.push_str("\n## Mail alerts\n");
+        for a in alerts {
+            out.push_str(&format!("- {a}\n"));
+        }
+    }
+    let doubts: i64 =
+        brain.conn.query_row("SELECT count(*) FROM messages WHERE importance='doubt'", [], |r| r.get(0))?;
+    let sugg: i64 =
+        brain.conn.query_row("SELECT count(*) FROM mail_suggestions WHERE status='pending'", [], |r| r.get(0))?;
+    if doubts + sugg > 0 {
+        out.push_str(&format!(
+            "\n## Mail to confirm\n- {doubts} mail(s) maybe unimportant, {sugg} suggestion(s) · `sb mail review`\n"
+        ));
+    }
+    Ok(out)
 }
 
 pub fn recently_presented(brain: &Brain, key: &str, days: i64) -> Result<bool> {

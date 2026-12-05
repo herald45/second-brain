@@ -22,9 +22,26 @@ pub struct Meta {
     pub internal_ms: i64,
     pub labels: Vec<String>,
     pub snippet: String,
-    /// Mailing list or newsletter (`List-Unsubscribe` / `List-Id` header).
+    pub cc: String,
+    /// `Delivered-To` and `X-Original-To` values (shows mail forwarded from another box).
+    pub delivered_to: Vec<String>,
+    pub list_id: String,
+    /// Marketing or bulk mail: `List-Unsubscribe`, `Precedence: bulk`, mailing-tool headers.
     pub bulk: bool,
 }
+
+/// Headers set by mass-mailing tools (marketing campaigns).
+const MARKETING_HEADERS: &[&str] = &[
+    "x-mailin-campaign",
+    "x-sfmc-stack",
+    "x-marketoid",
+    "x-mktmaildkim",
+    "x-sib-id",
+    "x-campaign",
+    "x-mailgun-tag",
+    "x-mc-user",
+    "x-csa-complaints",
+];
 
 /// What `history` returns: ids of added messages and the new checkpoint.
 #[derive(Debug, Default)]
@@ -110,14 +127,8 @@ impl MailApi for Gmail {
     }
 
     fn metadata(&self, id: &str) -> Result<Meta> {
-        let p = [
-            ("format", "metadata"),
-            ("metadataHeaders", "From"),
-            ("metadataHeaders", "To"),
-            ("metadataHeaders", "Subject"),
-            ("metadataHeaders", "List-Unsubscribe"),
-            ("metadataHeaders", "List-Id"),
-        ];
+        // Every header: the sorting rules need routing and mailing-tool headers.
+        let p = [("format", "metadata")];
         Ok(parse_meta(&self.google.req("GET", &url(&format!("/messages/{}", seg(id)?), &p)?, None)?))
     }
 
@@ -151,16 +162,23 @@ pub fn parse_history(v: &Value, h: &mut History) {
 }
 
 pub fn parse_meta(v: &Value) -> Meta {
-    let header = |name: &str| -> String {
-        v["payload"]["headers"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|h| h["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name)))
-            .and_then(|h| h["value"].as_str())
-            .unwrap_or_default()
-            .to_string()
+    let headers: Vec<(String, String)> = v["payload"]["headers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|h| Some((h["name"].as_str()?.to_ascii_lowercase(), h["value"].as_str()?.to_string())))
+        .collect();
+    let all = |name: &str| -> Vec<String> {
+        headers.iter().filter(|(n, _)| n == &name.to_ascii_lowercase()).map(|(_, v)| v.clone()).collect()
     };
+    let header = |name: &str| -> String { all(name).into_iter().next().unwrap_or_default() };
+    let precedence = header("Precedence").to_ascii_lowercase();
+    let bulk = !header("List-Unsubscribe").is_empty()
+        || precedence == "bulk"
+        || precedence == "list"
+        || headers.iter().any(|(n, _)| MARKETING_HEADERS.contains(&n.as_str()));
+    let mut delivered_to = all("Delivered-To");
+    delivered_to.extend(all("X-Original-To"));
     Meta {
         id: v["id"].as_str().unwrap_or_default().to_string(),
         thread_id: v["threadId"].as_str().unwrap_or_default().to_string(),
@@ -170,7 +188,10 @@ pub fn parse_meta(v: &Value) -> Meta {
         internal_ms: v["internalDate"].as_str().and_then(|s| s.parse().ok()).unwrap_or(0),
         labels: v["labelIds"].as_array().into_iter().flatten().filter_map(|l| l.as_str().map(String::from)).collect(),
         snippet: v["snippet"].as_str().unwrap_or_default().to_string(),
-        bulk: !header("List-Unsubscribe").is_empty() || !header("List-Id").is_empty(),
+        cc: header("Cc"),
+        delivered_to,
+        list_id: header("List-Id"),
+        bulk,
     }
 }
 
@@ -344,15 +365,28 @@ mod tests {
             "payload": {"headers": [
                 {"name": "From", "value": "Alice <alice@example.org>"},
                 {"name": "subject", "value": "Réunion"},
-                {"name": "List-Unsubscribe", "value": "<mailto:x@example.org>"}
+                {"name": "List-Unsubscribe", "value": "<mailto:x@example.org>"},
+                {"name": "Delivered-To", "value": "me@example.com"},
+                {"name": "Delivered-To", "value": "me@relay.example.edu"},
+                {"name": "List-Id", "value": "<course.lists.example.edu>"}
             ]}
         });
         let m = parse_meta(&v);
+        assert_eq!(m.delivered_to, vec!["me@example.com", "me@relay.example.edu"]);
+        assert_eq!(m.list_id, "<course.lists.example.edu>");
         assert_eq!(m.from, "Alice <alice@example.org>");
         assert_eq!(m.subject, "Réunion");
         assert_eq!(m.internal_ms, 1_764_900_000_000);
         assert!(m.bulk);
         assert_eq!(m.labels.len(), 2);
+    }
+
+    #[test]
+    fn detects_marketing_without_unsubscribe_header() {
+        let v = json!({"payload": {"headers": [{"name": "X-Mailin-Campaign", "value": "12"}]}});
+        assert!(parse_meta(&v).bulk);
+        let v = json!({"payload": {"headers": [{"name": "List-Id", "value": "<l.example.org>"}]}});
+        assert!(!parse_meta(&v).bulk, "a mailing list alone is not marketing");
     }
 
     #[test]

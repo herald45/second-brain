@@ -263,7 +263,7 @@ enum MailCmd {
         #[arg(long)]
         account: Option<String>,
     },
-    /// Summarize pending mail and extract tasks with the model (batched)
+    /// Sort pending mail with the model: category, importance, summary, suggestions (batched)
     Process,
     /// List mail of the last days
     List {
@@ -274,6 +274,52 @@ enum MailCmd {
         /// pending | done | skipped | sensitive | failed
         #[arg(long)]
         status: Option<String>,
+        #[arg(long)]
+        category: Option<String>,
+        /// normal | low | doubt
+        #[arg(long)]
+        importance: Option<String>,
+    },
+    /// What waits for your answer: maybe-unimportant mail and suggested tasks/events
+    Review,
+    /// Accept suggestions <id>... (the task or dated event is created)
+    Accept { ids: Vec<i64> },
+    /// Reject suggestions <id>...
+    Reject { ids: Vec<i64> },
+    /// Mail <id> is unimportant; --sender / --pattern make it a lasting rule
+    Low {
+        id: i64,
+        #[arg(long)]
+        sender: bool,
+        #[arg(long)]
+        pattern: Option<String>,
+    },
+    /// Mail <id> matters; --sender / --pattern make it a lasting rule
+    Keep {
+        id: i64,
+        #[arg(long)]
+        sender: bool,
+        #[arg(long)]
+        pattern: Option<String>,
+    },
+    /// Put mail <id> in <category>; --sender / --pattern make it a lasting rule
+    Move {
+        id: i64,
+        category: String,
+        #[arg(long)]
+        sender: bool,
+        #[arg(long)]
+        pattern: Option<String>,
+    },
+    /// Alerts from watched senders
+    Alerts {
+        #[arg(long, default_value_t = 7)]
+        days: i64,
+    },
+    /// Sort stored mail again with the current rules (--refetch: re-read headers, no body)
+    Reclassify {
+        #[arg(long)]
+        refetch: bool,
     },
     /// Mark mail <id> sensitive: details erased, never sent to the model
     Sensitive {
@@ -1122,8 +1168,8 @@ fn print_mail_sync(results: Vec<(String, Result<mail::SyncReport>)>) {
                     ""
                 };
                 println!(
-                    "{id}{kind}: {} new · {} to read · {} newsletters · {} sensitive · {} excluded",
-                    r.fetched, r.pending, r.skipped, r.sensitive, r.excluded
+                    "{id}{kind}: {} new · {} to read · {} low importance · {} sensitive · {} ignored · {} alert(s)",
+                    r.fetched, r.pending, r.skipped, r.sensitive, r.ignored, r.alerts
                 );
             }
             Err(e) => eprintln!("{id}: mail sync failed: {e:#}"),
@@ -1133,14 +1179,17 @@ fn print_mail_sync(results: Vec<(String, Result<mail::SyncReport>)>) {
 
 fn print_mail_process(r: &mail::ProcessReport) {
     println!(
-        "mail: {} read · {} model call(s) · {} task(s) proposed · {} still pending",
-        r.processed, r.llm_calls, r.stats.tasks_created, r.pending_left
+        "mail: {} sorted · {} model call(s) · {} suggestion(s) · {} to confirm · {} still pending",
+        r.processed, r.llm_calls, r.suggestions, r.doubts, r.pending_left
     );
     for w in &r.warnings {
         eprintln!("warning: {w}");
     }
     if !r.rejected.is_empty() {
         eprintln!("{} item(s) rejected by validation", r.rejected.len());
+    }
+    if r.suggestions + r.doubts > 0 {
+        println!("Answer with: sb mail review");
     }
 }
 
@@ -1154,13 +1203,13 @@ fn run_mail_process(
     Ok(r)
 }
 
-/// Mail part of `sb ingest`: sync then read pending mail. Never fails the ingest.
-/// Returns the number of tasks created or updated.
+/// Mail part of `sb ingest`: sync then sort pending mail. Never fails the ingest.
+/// Nothing reaches the tasks before `sb mail accept`, so it returns no change count.
 fn mail_pass(brain: &Brain) -> usize {
     if mail::mail_accounts(brain).is_empty() || !brain.cfg.mail.enabled {
         return 0;
     }
-    let res = (|| -> Result<usize> {
+    let res = (|| -> Result<()> {
         let apis = mail::connect_all(brain)?;
         if !apis.is_empty() {
             let sp = Spinner::start("Fetching mail");
@@ -1170,12 +1219,28 @@ fn mail_pass(brain: &Brain) -> usize {
         }
         let r = run_mail_process(brain, &apis)?;
         print_mail_process(&r);
-        Ok(r.stats.tasks_created + r.stats.tasks_updated)
+        Ok(())
     })();
-    res.unwrap_or_else(|e| {
+    if let Err(e) = res {
         eprintln!("warning: mail: {e:#}");
-        0
+    }
+    0
+}
+
+fn scope(sender: bool, pattern: Option<String>) -> Result<mail::Scope> {
+    Ok(match (sender, pattern) {
+        (true, Some(_)) => anyhow::bail!("choose --sender or --pattern, not both"),
+        (true, None) => mail::Scope::Sender,
+        (false, Some(p)) => mail::Scope::Subject(p),
+        (false, None) => mail::Scope::Mail,
     })
+}
+
+fn print_mail_answer(n: usize, s: &mail::Scope) {
+    match s {
+        mail::Scope::Mail => println!("{n} mail updated."),
+        _ => println!("Rule saved · {n} stored mail(s) updated · applies to future mail too."),
+    }
 }
 
 fn mail_cmd(brain: &Brain, c: MailCmd) -> Result<()> {
@@ -1202,13 +1267,16 @@ fn mail_cmd(brain: &Brain, c: MailCmd) -> Result<()> {
             let apis = mail::connect_all(brain)?;
             let r = run_mail_process(brain, &apis)?;
             print_mail_process(&r);
-            if r.stats.tasks_created + r.stats.tasks_updated > 0 {
-                google(brain, true);
-            }
         }
-        MailCmd::List { days, account, status } => {
+        MailCmd::List { days, account, status, category, importance } => {
             let since = brain.now() - chrono::Duration::days(days.max(1));
-            let rows = mail::list(brain, since, account.as_deref(), status.as_deref())?;
+            let f = mail::ListFilter {
+                account: account.as_deref(),
+                status: status.as_deref(),
+                category: category.as_deref(),
+                importance: importance.as_deref(),
+            };
+            let rows = mail::list(brain, since, &f)?;
             if rows.is_empty() {
                 println!("No mail in the last {days} day(s).");
             }
@@ -1221,8 +1289,99 @@ fn mail_cmd(brain: &Brain, c: MailCmd) -> Result<()> {
                 } else {
                     m.summary.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| m.subject.clone())
                 };
+                let mark = match (m.alert, m.importance.as_str()) {
+                    (true, _) => "⚠ ",
+                    (_, "doubt") => "? ",
+                    (_, "low") => "· ",
+                    _ => "  ",
+                };
+                let cat = m.category.as_deref().unwrap_or("-");
                 let proj = m.project.map(|p| format!(" +{p}")).unwrap_or_default();
-                println!("#{:<5} {when} [{}] {:<32} {} ({}){proj}", m.id, m.account, who, text, m.status);
+                println!("{mark}#{:<5} {when} [{}/{cat}] {:<32} {text} ({}){proj}", m.id, m.account, who, m.status);
+            }
+        }
+        MailCmd::Review => {
+            let doubts = mail::list(
+                brain,
+                chrono::DateTime::<chrono::Utc>::MIN_UTC,
+                &mail::ListFilter { importance: Some("doubt"), ..Default::default() },
+            )?;
+            let sugg = mail::suggestions(brain)?;
+            if doubts.is_empty() && sugg.is_empty() {
+                println!("Nothing to confirm.");
+            }
+            if !doubts.is_empty() {
+                println!("Maybe unimportant (answer: sb mail low|keep <id> [--sender | --pattern \"...\"]):");
+                for m in doubts {
+                    let text = m.summary.clone().unwrap_or_else(|| m.subject.clone());
+                    println!(
+                        "  #{:<5} [{}/{}] {} · {}",
+                        m.id,
+                        m.account,
+                        m.category.as_deref().unwrap_or("-"),
+                        second_brain::util::truncate_chars(&m.sender, 40),
+                        text
+                    );
+                }
+            }
+            if !sugg.is_empty() {
+                println!("Suggestions (answer: sb mail accept|reject <id>...):");
+                for s in sugg {
+                    println!(
+                        "  s{:<4} {} · from mail #{} ({})",
+                        s.id,
+                        s.describe(),
+                        s.message_id,
+                        second_brain::util::truncate_chars(&s.mail_subject, 60)
+                    );
+                }
+            }
+        }
+        MailCmd::Accept { ids } => {
+            for id in ids {
+                println!("accepted s{id}: {}", mail::accept(brain, id)?);
+            }
+            google(brain, true);
+        }
+        MailCmd::Reject { ids } => {
+            for id in ids {
+                mail::reject(brain, id)?;
+                println!("rejected s{id}");
+            }
+        }
+        MailCmd::Low { id, sender, pattern } => {
+            let s = scope(sender, pattern)?;
+            print_mail_answer(mail::answer(brain, id, Some("low"), None, s.clone())?, &s);
+        }
+        MailCmd::Keep { id, sender, pattern } => {
+            let s = scope(sender, pattern)?;
+            print_mail_answer(mail::answer(brain, id, Some("normal"), None, s.clone())?, &s);
+        }
+        MailCmd::Move { id, category, sender, pattern } => {
+            let s = scope(sender, pattern)?;
+            print_mail_answer(mail::answer(brain, id, None, Some(&category), s.clone())?, &s);
+        }
+        MailCmd::Alerts { days } => {
+            let lines = mail::alert_lines(brain, brain.now() - chrono::Duration::days(days.max(1)))?;
+            if lines.is_empty() {
+                println!("No alert in the last {days} day(s).");
+            }
+            for l in lines {
+                println!("⚠ {l}");
+            }
+        }
+        MailCmd::Reclassify { refetch } => {
+            let apis = if refetch { mail::connect_all(brain)? } else { Default::default() };
+            let sp = Spinner::start("Sorting mail");
+            let lookup = |id: &str| apis.get(id).map(|g| g as &dyn mail::gmail::MailApi);
+            let r = mail::reclassify(brain, if refetch { Some(&lookup) } else { None })?;
+            drop(sp);
+            println!(
+                "{} mail(s) checked · {} changed · {} removed (ignored) · {} headers re-read · {} failed",
+                r.checked, r.changed, r.removed, r.refetched, r.failed
+            );
+            for (cat, n) in mail::category_counts(brain, chrono::DateTime::<chrono::Utc>::MIN_UTC)? {
+                println!("  {cat:<16} {n}");
             }
         }
         MailCmd::Sensitive { id, sender } => {

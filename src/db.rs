@@ -261,6 +261,38 @@ CREATE TABLE messages(
 CREATE INDEX messages_received ON messages(received_at);
 CREATE INDEX messages_status ON messages(status);
 "#,
+    r#"
+-- Mail sorting. importance: normal | low | doubt (waits for the user's answer).
+-- watch: name of the watched group (alert = 1 for incoming mail of that group).
+-- routing: Delivered-To / X-Original-To and List-Id, kept to re-sort without the network.
+ALTER TABLE messages ADD COLUMN category TEXT;
+ALTER TABLE messages ADD COLUMN importance TEXT NOT NULL DEFAULT 'normal';
+ALTER TABLE messages ADD COLUMN watch TEXT;
+ALTER TABLE messages ADD COLUMN alert INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE messages ADD COLUMN routing TEXT NOT NULL DEFAULT '';
+ALTER TABLE messages ADD COLUMN action TEXT;
+ALTER TABLE messages ADD COLUMN action_due TEXT;
+CREATE INDEX messages_alert ON messages(alert, received_at);
+-- Rules learned from the user's answers (sender address or subject fragment).
+CREATE TABLE mail_rules(
+  id INTEGER PRIMARY KEY,
+  kind TEXT NOT NULL CHECK(kind IN ('sender','subject')),
+  value TEXT NOT NULL,
+  importance TEXT,
+  category TEXT,
+  created_at TEXT NOT NULL,
+  UNIQUE(kind, value)
+);
+-- Tasks and dated events read in mail: nothing is created before the user accepts.
+CREATE TABLE mail_suggestions(
+  id INTEGER PRIMARY KEY,
+  message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  item TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','accepted','rejected')),
+  created_at TEXT NOT NULL,
+  decided_at TEXT
+);
+"#,
 ];
 
 pub fn open(path: &Path) -> Result<Connection> {
