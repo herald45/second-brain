@@ -87,3 +87,14 @@ session_calendars = { "Side project" = "work/Projects" } # per project
   calendar: the new time is kept, a deleted block stays free.
 - They are never counted as someone else's busy time, nor reported as calendar
   changes.
+
+A prefix can mark work sessions placed at given hours (e.g. where you work then):
+
+```toml
+[schedule]
+session_prefix = "LIB: "
+session_prefix_hours = ["daily 10:00-21:00"]   # empty: every session
+```
+
+A session entirely within those hours is titled "LIB: <task>". Events already
+written are renamed at the next push (also when the task is renamed).
