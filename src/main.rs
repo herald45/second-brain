@@ -255,6 +255,18 @@ enum AgendaCmd {
         #[arg(long, default_value_t = 7)]
         days: i64,
     },
+    /// Add, move or cancel events by saying it (one small model call):
+    /// sb agenda add "atelier jeudi 18h-20h" · "le cours de maths de lundi passe à mardi 10h"
+    Add {
+        #[arg(required = true)]
+        text: Vec<String>,
+        /// Calendar of new events: account/name (else the editable calendar of their kind)
+        #[arg(long)]
+        cal: Option<String>,
+        /// Apply at once (still logged and undoable)
+        #[arg(long)]
+        yes: bool,
+    },
     /// Calendar changes waiting for you (from mail, requests, the planner)
     Review,
     /// Apply proposals <id>... in Google (only calendars with edit = true)
@@ -1319,6 +1331,44 @@ fn agenda_cmd(brain: &Brain, c: AgendaCmd) -> Result<()> {
             }
             if evs.is_empty() {
                 println!("No event stored for these days (run `sb agenda sync`).");
+            }
+        }
+        AgendaCmd::Add { text, cal, yes } => {
+            let sp = Spinner::start("Understanding");
+            let r = agendas::propose::understand(brain, &text.join(" "));
+            drop(sp);
+            let (drafts, errors) = r?;
+            for e in &errors {
+                eprintln!("not understood: {e}");
+            }
+            let ids = agendas::propose::queue_request(brain, &drafts, cal.as_deref())?;
+            if ids.is_empty() {
+                println!("Nothing to add.");
+                return Ok(());
+            }
+            let apis = if yes { agendas::connect_all(brain)? } else { Default::default() };
+            let api_for = |id: &str| apis.get(id).map(|a| a as &dyn agendas::AgendaApi);
+            let mut applied = 0;
+            for id in &ids {
+                let Some(p) = agendas::propose::get(brain, *id)? else { continue };
+                println!("  c{:<4} {}", id, agendas::propose::describe(brain, &p));
+                if yes && p.note.is_none() {
+                    match agendas::propose::accept(brain, *id, &api_for) {
+                        Ok(s) => {
+                            println!("        applied {s}");
+                            applied += 1;
+                        }
+                        Err(e) => eprintln!("        c{id}: {e:#}"),
+                    }
+                }
+            }
+            if applied > 0 {
+                agendas::sync(brain, &api_for)?;
+            } else if !yes {
+                println!(
+                    "Apply with: sb agenda accept {}",
+                    ids.iter().map(|i| format!("c{i}")).collect::<Vec<_>>().join(" ")
+                );
             }
         }
         AgendaCmd::Review => {

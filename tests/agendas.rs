@@ -380,3 +380,54 @@ fn mail_proposes_calendar_changes_only_after_acceptance() {
     assert_eq!(p.mail_subject.as_deref(), Some("Maths class moved"));
     assert_eq!(start_of(&school, "c-courses", "m1").as_deref(), Some("08 07:00"), "never written by itself");
 }
+
+#[test]
+fn a_request_becomes_proposals() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = edit_cfg();
+    c.calendars.push(CalendarSource { edit: true, ..cal("work", "Side project", "startup", true) });
+    c.accounts[1].services = vec!["calendar".into()];
+    let seen = Arc::new(std::sync::Mutex::new(String::new()));
+    let log = seen.clone();
+    let provider = Provider::Mock(Arc::new(move |req: &Request| {
+        *log.lock().unwrap() = req.prompt.clone();
+        Ok(serde_json::json!({"items": [
+            {"op":"create","title":"Projet","kind":"startup","start":"2026-12-10T18:00","end":"2026-12-10T20:00"},
+            {"op":"move","title":"maths","old":"2026-12-08","start":"2026-12-09T10:00"},
+            {"op":"create","title":"Bad"}
+        ]})
+        .to_string())
+    }));
+    let (brain, school, work) = synced(d.path(), c, provider);
+    let (drafts, errors) =
+        propose::understand(&brain, "projet jeudi 18h-20h, et maths de demain passe à mercredi 10h").unwrap();
+    assert_eq!(drafts.len(), 2);
+    assert_eq!(errors.len(), 1);
+    let prompt = seen.lock().unwrap().clone();
+    assert!(prompt.contains("\"demain\"=2026-12-08"), "{prompt}");
+    assert!(prompt.contains("<kinds>course, startup</kinds>"), "only editable kinds: {prompt}");
+
+    let ids = propose::queue_request(&brain, &drafts, None).unwrap();
+    let ps: Vec<_> = ids.iter().map(|i| propose::get(&brain, *i).unwrap().unwrap()).collect();
+    assert_eq!(ps[0].calendar.as_deref(), Some("Side project"));
+    assert_eq!(ps[1].event_id.as_deref(), Some("m1"));
+    let api_for = |a: &str| match a {
+        "school" => Some(&school as &dyn AgendaApi),
+        "work" => Some(&work as &dyn AgendaApi),
+        _ => None,
+    };
+    // The work account in the fake has no "Side project" calendar: reported, nothing else touched.
+    assert!(propose::accept(&brain, ids[0], &api_for).unwrap_err().to_string().contains("no calendar named"));
+    propose::accept(&brain, ids[1], &api_for).unwrap();
+    assert_eq!(start_of(&school, "c-courses", "m1").as_deref(), Some("09 09:00"));
+
+    // Forced calendar, and the model inventing a time absent from the text.
+    let ids = propose::queue_request(&brain, &drafts[..1], Some("school/courses")).unwrap();
+    assert_eq!(propose::get(&brain, ids[0]).unwrap().unwrap().calendar.as_deref(), Some("Courses"));
+    assert!(
+        propose::queue_request(&brain, &drafts, Some("school/Exams")).unwrap_err().to_string().contains("read only")
+    );
+    let (drafts, errors) = propose::understand(&brain, "projet jeudi").unwrap();
+    assert_eq!(drafts.iter().filter(|d| d.op != propose::Op::Cancel).count(), 0);
+    assert!(errors.iter().any(|e| e.contains("no time")));
+}
