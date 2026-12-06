@@ -42,6 +42,12 @@ const KINDS: &[&str] = &[
     "calendar_restore",
     "reset",
     "ui_language",
+    "mail_accept",
+    "mail_reject",
+    "mail_answer",
+    "agenda_accept",
+    "agenda_reject",
+    "agenda_add",
 ];
 
 /// Held until dropped, including when a process exits unexpectedly.
@@ -139,7 +145,14 @@ fn enqueue(brain: &Brain, req: &JobRequest) -> Result<Job> {
 
 /// Start behind an HTTPS reverse proxy or an encrypted private network endpoint.
 /// SB_API_TOKEN supplies a revocable credential; changing it and restarting revokes old clients.
-pub fn run(home: &Path, bind: &str, origins: Vec<String>) -> Result<()> {
+pub fn run(home: &Path, bind: &str, origins: Vec<String>, with_daemon: bool, web: Option<PathBuf>) -> Result<()> {
+    let web = match web {
+        Some(d) => Some(d.canonicalize().with_context(|| format!("web folder {}", d.display()))?),
+        None => home.join("web").canonicalize().ok(),
+    };
+    if let Some(d) = &web {
+        tracing::info!("serving the web app from {}", d.display());
+    }
     let _controller = controller_lock(home)?;
     let secret =
         std::env::var("SB_API_TOKEN").context("set SB_API_TOKEN to a random secret (at least 24 characters)")?;
@@ -152,9 +165,20 @@ pub fn run(home: &Path, bind: &str, origins: Vec<String>) -> Result<()> {
     let http = tiny_http::Server::http(bind).map_err(|e| anyhow::anyhow!("HTTP listener: {e}"))?;
     let stop = Arc::new(AtomicBool::new(false));
     let signal = stop.clone();
+    // The daemon's schedule (evening pass, mail, calendars, briefing) runs here too.
+    let (dtx, drx) = mpsc::channel::<PathBuf>();
+    let wake_daemon = dtx.clone();
     ctrlc::set_handler(move || {
         signal.store(true, Ordering::SeqCst);
+        let _ = wake_daemon.send(PathBuf::new());
     })?;
+    let daemon = with_daemon.then(|| {
+        let (home, stop) = (home.to_path_buf(), stop.clone());
+        std::thread::spawn(move || -> Result<()> {
+            let mut b = Brain::open(&home)?;
+            crate::daemon::run_loop(&mut b, stop, dtx, drx)
+        })
+    });
     let (tx, rx) = mpsc::channel();
     let worker_home = home.to_path_buf();
     let worker_stop = stop.clone();
@@ -162,11 +186,20 @@ pub fn run(home: &Path, bind: &str, origins: Vec<String>) -> Result<()> {
     tracing::info!(%bind, "Second Brain API ready");
     while !stop.load(Ordering::SeqCst) {
         if let Some(req) = http.recv_timeout(Duration::from_millis(250))? {
+            if let Some(dir) = web.as_deref()
+                && !req.url().starts_with("/v1/")
+            {
+                serve_static(req, dir);
+                continue;
+            }
             handle(req, &brain, &secret, &origins, &tx);
         }
     }
     drop(tx);
     worker.join().map_err(|_| anyhow::anyhow!("worker panicked"))??;
+    if let Some(d) = daemon {
+        d.join().map_err(|_| anyhow::anyhow!("daemon panicked"))??;
+    }
     Ok(())
 }
 fn worker_loop(home: &Path, wake: mpsc::Receiver<()>, stop: Arc<AtomicBool>) -> Result<()> {
@@ -206,6 +239,53 @@ fn worker_loop(home: &Path, wake: mpsc::Receiver<()>, stop: Arc<AtomicBool>) -> 
     }
     Ok(())
 }
+/// The web app's files (no secret in them: the API still needs the token).
+/// Unknown paths without an extension get index.html (client-side routes).
+fn serve_static(req: Request, dir: &Path) {
+    let raw = req.url().split(['?', '#']).next().unwrap_or("/").to_string();
+    let rel = raw.trim_start_matches('/');
+    let safe = Path::new(rel).components().all(|c| matches!(c, Component::Normal(_)));
+    let mut file = if rel.is_empty() || !safe { dir.join("index.html") } else { dir.join(rel) };
+    if safe && !file.is_file() && Path::new(rel).extension().is_none() {
+        file = dir.join("index.html");
+    }
+    let inside = file.canonicalize().ok().filter(|f| f.starts_with(dir) && f.is_file());
+    let (status, body, path) = match inside.and_then(|f| std::fs::read(&f).ok().map(|b| (b, f))) {
+        Some((b, f)) => (200, b, f),
+        None => (404, b"not found".to_vec(), PathBuf::from("x.txt")),
+    };
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    let mime = match ext {
+        "html" => "text/html; charset=utf-8",
+        "js" | "mjs" => "text/javascript; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "json" => "application/json",
+        "webmanifest" => "application/manifest+json",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "ico" => "image/x-icon",
+        "woff2" => "font/woff2",
+        _ => "text/plain; charset=utf-8",
+    };
+    // Hashed build assets never change; the rest (index, service worker) is checked each time.
+    let cache = if raw.starts_with("/assets/") { "public, max-age=31536000, immutable" } else { "no-cache" };
+    let mut res = Response::from_data(body).with_status_code(StatusCode(status));
+    for (name, value) in [
+        ("Content-Type", mime),
+        ("Cache-Control", cache),
+        ("X-Content-Type-Options", "nosniff"),
+        ("Referrer-Policy", "no-referrer"),
+        ("X-Frame-Options", "DENY"),
+        (
+            "Content-Security-Policy",
+            "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'",
+        ),
+    ] {
+        res.add_header(Header::from_bytes(name, value).unwrap());
+    }
+    let _ = req.respond(res);
+}
+
 fn authorized(actual: &str, secret: &str) -> bool {
     let expected = format!("Bearer {secret}");
     actual.len() == expected.len() && actual.bytes().zip(expected.bytes()).fold(0u8, |diff, (a, b)| diff | (a ^ b)) == 0
@@ -253,7 +333,18 @@ fn handle(mut req: Request, brain: &Brain, secret: &str, extra_origins: &[String
                 let _ = wake.send(());
                 Ok((202, serde_json::to_value(job(brain, id)?.context("job missing")?)?))
             }
-            (Method::Get, p) => Ok((200, crate::api_reads::read(brain, p, &query)?)),
+            (Method::Post, "capture") => {
+                let mut body = Vec::new();
+                std::io::Read::take(req.as_reader(), (crate::api_web::MAX_CAPTURE + 1) as u64)
+                    .read_to_end(&mut body)?;
+                let note = crate::api_web::parse_capture(&body)?;
+                let (path, new) = crate::api_web::capture(brain, &note)?;
+                Ok((if new { 201 } else { 200 }, json!({"path": path, "new": new})))
+            }
+            (Method::Get, p) => match crate::api_web::read(brain, p, &query)? {
+                Some(v) => Ok((200, v)),
+                None => Ok((200, crate::api_reads::read(brain, p, &query)?)),
+            },
             _ => Ok((404, json!({"error":"Route not found"}))),
         }
     })();
@@ -428,6 +519,18 @@ fn execute(mut brain: Brain, kind: &str, p: &Value) -> Result<Value> {
                         }
                     }
                 }
+                // Blocks bound for your own calendars (sport, work sessions).
+                if !crate::agendas::agenda_accounts(&brain).is_empty() {
+                    let apis = crate::agendas::connect_all(&brain)?;
+                    let r = crate::agendas::push::push(&brain, &|a| {
+                        apis.get(a).map(|x| x as &dyn crate::agendas::AgendaApi)
+                    })?;
+                    messages.push(format!(
+                        "Vos agendas : {} ajouté(s), {} renommé(s), {} retiré(s)",
+                        r.created, r.renamed, r.removed
+                    ));
+                    messages.extend(r.errors);
+                }
             }
             json!({"text":preview,"version":version,"applied":flag(p,"apply")})
         }
@@ -517,6 +620,72 @@ fn execute(mut brain: Brain, kind: &str, p: &Value) -> Result<Value> {
                 messages.push(format!("Titres des événements indisponibles : {error}"));
             }
             json!({"pushed":r.pushed,"removed":r.removed})
+        }
+        "mail_accept" | "mail_reject" => {
+            let ids: Vec<i64> = p
+                .get("ids")
+                .and_then(Value::as_array)
+                .context("missing ids")?
+                .iter()
+                .filter_map(Value::as_i64)
+                .collect();
+            ensure!(!ids.is_empty(), "missing ids");
+            for i in &ids {
+                if kind == "mail_accept" {
+                    messages.push(crate::mail::accept(&brain, *i)?);
+                } else {
+                    crate::mail::reject(&brain, *i)?;
+                }
+            }
+            json!({"done": ids.len()})
+        }
+        "mail_answer" => {
+            let scope = match optional(p, "scope").as_deref() {
+                None | Some("mail") => crate::mail::Scope::Mail,
+                Some("sender") => crate::mail::Scope::Sender,
+                Some("subject") => crate::mail::Scope::Subject(text(p, "pattern")?.to_string()),
+                Some(other) => bail!("unknown scope {other}"),
+            };
+            let n = crate::mail::answer(
+                &brain,
+                id(p)?,
+                optional(p, "importance").as_deref(),
+                optional(p, "category").as_deref(),
+                scope,
+            )?;
+            json!({"updated": n})
+        }
+        "agenda_accept" | "agenda_reject" | "agenda_add" => {
+            let apis = crate::agendas::connect_all(&brain)?;
+            let api_for = |a: &str| apis.get(a).map(|x| x as &dyn crate::agendas::AgendaApi);
+            let mut ids: Vec<i64> =
+                p.get("ids").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_i64).collect();
+            if kind == "agenda_add" {
+                let (drafts, errors) = crate::agendas::propose::understand(&brain, text(p, "text")?)?;
+                messages.extend(errors.into_iter().map(|e| format!("non compris : {e}")));
+                ids = crate::agendas::propose::queue_request(&brain, &drafts, optional(p, "calendar").as_deref())?;
+                if !flag(p, "apply") {
+                    return Ok(json!({"proposals": ids, "messages": messages}));
+                }
+            }
+            let mut applied = 0;
+            for i in &ids {
+                if kind == "agenda_reject" {
+                    crate::agendas::propose::reject(&brain, *i)?;
+                    continue;
+                }
+                match crate::agendas::propose::accept(&brain, *i, &api_for) {
+                    Ok(m) => {
+                        messages.push(m);
+                        applied += 1;
+                    }
+                    Err(e) => messages.push(format!("c{i} : {e:#}")),
+                }
+            }
+            if applied > 0 {
+                crate::agendas::sync(&brain, &api_for)?;
+            }
+            json!({"applied": applied, "proposals": ids})
         }
         "event" => {
             let be = calendar::Backend::google(&brain)?.context("Connect Google Calendar on the server first")?;

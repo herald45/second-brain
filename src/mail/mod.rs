@@ -602,6 +602,7 @@ fn apply_answer(
     let items = mail_items(&serde_json::json!({ "items": other }), batch.len(), brain, rep);
     let tx = brain.conn.unchecked_transaction()?;
     let mut minimal = vec![false; batch.len() + 1];
+    let mut categories = vec![String::new(); batch.len() + 1];
     for (i, (p, _)) in batch.iter().enumerate() {
         let a = answers.remove(&(i + 1)).unwrap_or(Answer {
             cat: None,
@@ -614,6 +615,7 @@ fn apply_answer(
         let category = p.category.clone().or(a.cat).unwrap_or_else(|| MAIL_OTHER.into());
         let private = cfg.is_minimal(&category);
         minimal[i + 1] = private;
+        categories[i + 1] = category.clone();
         // Alerts are never downgraded.
         let importance = match (p.watch.is_some(), a.imp.as_str()) {
             (true, _) => "normal",
@@ -660,8 +662,9 @@ fn apply_answer(
             rep.rejected.push("no suggestion from a private category".into());
             continue;
         }
-        if item_date(it).is_some_and(|d| d < brain.today()) {
-            rep.rejected.push("date already past".into());
+        let p = &batch[b - 1].0;
+        if let Some(why) = skip_reason(brain, it, &categories[b], parse_ts(&p.received_at).ok())? {
+            rep.rejected.push(why.into());
             continue;
         }
         tx.execute(
@@ -685,18 +688,64 @@ fn item_date(it: &Item) -> Option<chrono::NaiveDate> {
     crate::util::parse_date(d)
 }
 
-/// Pending suggestions whose date has passed are useless: removed from the queue.
-pub fn expire_suggestions(brain: &Brain) -> Result<usize> {
+/// Why a suggestion should not wait for the user (None: keep it).
+/// `category` and `received` describe the mail it comes from.
+pub fn skip_reason(
+    brain: &Brain,
+    it: &Item,
+    category: &str,
+    received: Option<DateTime<Utc>>,
+) -> Result<Option<&'static str>> {
+    let cfg = &brain.cfg.mail;
     let today = brain.today();
-    let stale: Vec<i64> = suggestions(brain)?
-        .into_iter()
-        .filter(|s| item_date(&s.item).is_some_and(|d| d < today))
-        .map(|s| s.id)
-        .collect();
-    for id in &stale {
-        brain.conn.execute("DELETE FROM mail_suggestions WHERE id=?1 AND status='pending'", [id])?;
+    let date = item_date(it);
+    if date.is_some_and(|d| d < today) {
+        return Ok(Some("date already past"));
     }
-    Ok(stale.len())
+    if !cfg.suggests(category) {
+        return Ok(Some("no suggestion from this category"));
+    }
+    let (title, proj, deadline) = match it {
+        Item::Task { title, proj, .. } => (title.as_str(), proj.as_deref(), false),
+        Item::Deadline { title, proj, .. } => (title.as_str(), proj.as_deref(), true),
+        _ => return Ok(None),
+    };
+    let text = crate::gcal_admin::fold(&format!("{title} {}", proj.unwrap_or("")));
+    if cfg.skip_suggestions.iter().any(|p| !p.trim().is_empty() && text.contains(&crate::gcal_admin::fold(p.trim()))) {
+        return Ok(Some("topic set aside (mail.skip_suggestions)"));
+    }
+    if date.is_none() && received.is_some_and(|r| brain.now() - r > Duration::days(cfg.suggestion_days.max(1))) {
+        return Ok(Some("too old"));
+    }
+    if let Some(d) = date
+        && (deadline || crate::agendas::dedup::event_like(title))
+        && crate::agendas::dedup::covering_event(brain, title, d)?.is_some()
+    {
+        return Ok(Some("already in your calendar"));
+    }
+    Ok(None)
+}
+
+/// Pending suggestions that no longer need an answer (past, too old, already in
+/// your calendar, topic set aside) leave the queue (marked rejected, kept as history).
+pub fn expire_suggestions(brain: &Brain) -> Result<usize> {
+    let mut st = brain.conn.prepare(
+        "SELECT s.id, s.item, COALESCE(m.category, 'other'), m.received_at FROM mail_suggestions s
+         JOIN messages m ON m.id = s.message_id WHERE s.status='pending'",
+    )?;
+    let rows: Vec<(i64, String, String, String)> =
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<rusqlite::Result<_>>()?;
+    let mut n = 0;
+    for (id, item, category, received) in rows {
+        let Ok(it) = serde_json::from_str::<Item>(&item) else { continue };
+        if skip_reason(brain, &it, &category, parse_ts(&received).ok())?.is_some() {
+            n += brain.conn.execute(
+                "UPDATE mail_suggestions SET status='rejected', decided_at=?2 WHERE id=?1 AND status='pending'",
+                params![id, ts(brain.now())],
+            )?;
+        }
+    }
+    Ok(n)
 }
 
 fn fail(brain: &Brain, batch: &[(Pending, String)]) -> Result<()> {

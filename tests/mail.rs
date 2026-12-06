@@ -35,9 +35,14 @@ fn cfg(mode: &str) -> Config {
     m.ignore = vec!["attendance.example".into()];
     m.ignore_subjects = vec!["émargement".into()];
     m.categories = vec![
-        MailCategory { id: "courses".into(), description: "my courses".into(), minimal: false },
-        MailCategory { id: "jobs".into(), description: "internship applications".into(), minimal: false },
-        MailCategory { id: "private".into(), description: "health, family".into(), minimal: true },
+        MailCategory { id: "courses".into(), description: "my courses".into(), minimal: false, suggest: true },
+        MailCategory {
+            id: "jobs".into(),
+            description: "internship applications".into(),
+            minimal: false,
+            suggest: true,
+        },
+        MailCategory { id: "private".into(), description: "health, family".into(), minimal: true, suggest: true },
     ];
     m.rules =
         vec![MailRule { category: "courses".into(), subject_prefix: vec!["[ab12]".into()], ..Default::default() }];

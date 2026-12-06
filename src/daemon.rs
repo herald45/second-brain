@@ -125,12 +125,6 @@ fn due_today(brain: &Brain, key: &str, at: &str) -> Result<bool> {
 /// Run until SIGINT/SIGTERM (installs the signal handler itself).
 pub fn run(brain: &mut Brain) -> Result<()> {
     let _controller = crate::server::controller_lock(&brain.home)?;
-    if !brain.cfg.autonomy.daemon_llm {
-        without_model(brain);
-    }
-    let brain: &Brain = brain;
-    lease(brain)?;
-    let journal_dir = brain.vault().join("journal");
     let (tx, rx) = mpsc::channel::<PathBuf>();
     let stop = Arc::new(AtomicBool::new(false));
     {
@@ -141,6 +135,24 @@ pub fn run(brain: &mut Brain) -> Result<()> {
             let _ = wake.send(PathBuf::new());
         })?;
     }
+    run_loop(brain, stop, tx, rx)
+}
+
+/// The daemon's work without its lock and signal handler, so that `sb serve`
+/// can run it next to the API. An empty path sent on `tx` wakes the loop
+/// (to stop it, set `stop` first).
+pub fn run_loop(
+    brain: &mut Brain,
+    stop: Arc<AtomicBool>,
+    tx: mpsc::Sender<PathBuf>,
+    rx: mpsc::Receiver<PathBuf>,
+) -> Result<()> {
+    if !brain.cfg.autonomy.daemon_llm {
+        without_model(brain);
+    }
+    let brain: &Brain = brain;
+    lease(brain)?;
+    let journal_dir = brain.vault().join("journal");
     let watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
         if let Ok(ev) = res
             && matches!(ev.kind, notify::EventKind::Create(_) | notify::EventKind::Modify(_))
@@ -172,10 +184,13 @@ pub fn run(brain: &mut Brain) -> Result<()> {
     // Receive what the phone wrote while we were down, then catch up (+ retry pending blocks).
     let mut out = Outcome::default();
     let sync_on = sync::active(brain);
-    if sync_on {
-        sync_journal(brain, &mut out);
+    {
+        let _operation = crate::server::operation_lock(&brain.home)?;
+        if sync_on {
+            sync_journal(brain, &mut out);
+        }
+        after_ingest(brain, ingest::ingest_all(brain)?, &mut out);
     }
-    after_ingest(brain, ingest::ingest_all(brain)?, &mut out);
     let mut last_poll = Instant::now();
     let mut last_hourly = Instant::now() - std::time::Duration::from_secs(3600);
     let mut last_cal = Instant::now() - std::time::Duration::from_secs(86_400);
@@ -207,6 +222,8 @@ pub fn run(brain: &mut Brain) -> Result<()> {
                 watcher = None;
             }
         }
+        // One operation at a time with the CLI and the API's jobs (same process with `sb serve`).
+        let _operation = crate::server::operation_lock(&brain.home)?;
 
         if !dirty.is_empty() && last_event.elapsed() >= debounce {
             let paths: Vec<PathBuf> = std::mem::take(&mut dirty).into_iter().filter(|p| p.exists()).collect();
@@ -270,6 +287,7 @@ pub fn run(brain: &mut Brain) -> Result<()> {
                         for c in &r.changes {
                             out.messages.push(format!("Calendar: {}", crate::agendas::change_line(brain, c)));
                         }
+                        out.messages.extend(r.tidied.iter().map(|l| format!("Calendar: {l}")));
                         if r.busy_changed {
                             out.replan = true;
                         }
@@ -428,6 +446,11 @@ fn after_ingest(brain: &Brain, r: ingest::IngestReport, out: &mut Outcome) {
     }
     if r.stats.tasks_created + r.stats.tasks_updated > 0 {
         out.replan = true;
+        // A task for an event already in your calendars is cancelled at once.
+        match crate::agendas::dedup::tidy(brain) {
+            Ok(lines) => out.messages.extend(lines.into_iter().map(|l| format!("Calendar: {l}"))),
+            Err(e) => tracing::warn!("duplicate check failed: {e:#}"),
+        }
     }
     out.messages.extend(r.stats.ignored.iter().map(|s| format!("Note: {s}")));
 }

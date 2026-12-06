@@ -109,3 +109,17 @@ sb undo <action id>         # puts the event back as it was (shown after accept)
 - Proposals about a day already past are dropped.
 - The app's own writes are copied locally, so they are not reported as changes
   at the next read.
+
+## No task for an event already in your calendars
+
+A task whose title describes an event (it starts with *interview, meeting,
+defence, workshop, session, visio…*, in French or English) or a dated deadline,
+on a day where one of your calendars already has the matching event, is a
+duplicate. After each calendar read and each ingestion, such open tasks are
+cancelled (`sb undo` restores them) and such mail suggestions are dropped.
+
+The match is made by code: same local day, a shared title word (accents and
+endings forgiven: "entretien" ~ "entretient", not "entre"), and the same hour
+when the title gives one ("19h"). When only the event word is shared, exactly
+one event of that day must have it. A task *about* the event ("Prepare my
+answers for the interview") is never touched.

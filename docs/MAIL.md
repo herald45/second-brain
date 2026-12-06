@@ -128,6 +128,8 @@ skip_categories = ["CATEGORY_PROMOTIONS", "CATEGORY_SOCIAL", "CATEGORY_FORUMS"]
 body_chars = 1500
 max_calls_per_pass = 6
 sync_minutes = 30
+skip_suggestions = ["trade fair"]   # suggestions about these topics are dropped
+suggestion_days = 21                 # undated suggestions leave the queue after 21 days
 
 [mail.projects]              # sender domain or address -> project
 "example.edu" = "School"
@@ -135,6 +137,11 @@ sync_minutes = 30
 [[mail.categories]]
 id = "school"
 description = "school news, campus, events"
+
+[[mail.categories]]
+id = "lists"
+description = "mass mailing lists of the school"
+suggest = false              # summaries only, never a task suggestion
 
 [[mail.categories]]
 id = "private"
@@ -148,3 +155,17 @@ subject_prefix = ["[news]"]
 list_id = ["news.example.edu"]
 # importance = "low"         # unimportant, never sent to the model
 ```
+
+## A short suggestion queue
+
+Only what needs an answer waits in the queue. A suggestion is dropped (marked
+rejected, kept as history) when:
+
+- its date has passed;
+- it comes from a newsletter, or from a category with `suggest = false`;
+- its title or project contains one of `skip_suggestions`;
+- it has no date and its mail is older than `suggestion_days`;
+- it describes an event already in your calendars (see
+  [Calendars](AGENDAS.md#no-task-for-an-event-already-in-your-calendars)).
+
+The same checks run when the suggestion is made and each time the calendars are read.
