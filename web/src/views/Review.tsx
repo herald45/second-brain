@@ -1,16 +1,16 @@
 import { useCallback, useEffect, useState } from "react";
-import { get, job, type Review } from "../api";
-import { ago, dayLabel, hm } from "../time";
+import { get, job, type Review, type Suggestion } from "../api";
+import { day } from "../time";
 
+/** Tasks suggested from mail, to create or set aside. */
 export default function ReviewView({ onChange }: { onChange: () => void }) {
-  const [r, setR] = useState<Review | null>(null);
-  const [busy, setBusy] = useState<string>("");
-  const [msg, setMsg] = useState<string[]>([]);
+  const [list, setList] = useState<Suggestion[] | null>(null);
+  const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
 
   const load = useCallback(async () => {
     try {
-      setR(await get<Review>("review"));
+      setList((await get<Review>("review")).suggestions);
       setErr("");
     } catch (e) {
       setErr((e as Error).message);
@@ -20,141 +20,69 @@ export default function ReviewView({ onChange }: { onChange: () => void }) {
     load();
   }, [load]);
 
-  async function act(key: string, kind: string, payload: Record<string, unknown>) {
-    setBusy(key);
+  async function act(kind: "mail_accept" | "mail_reject", ids: number[]) {
+    setBusy(true);
+    // Shown as done at once; the server confirms in the background.
+    setList((l) => l?.filter((s) => !ids.includes(s.id)) ?? null);
     try {
-      const j = await job(kind, payload);
-      setMsg(j.result?.messages ?? []);
+      await job(kind, { ids });
     } catch (e) {
-      setMsg([`Erreur : ${(e as Error).message}`]);
+      setErr((e as Error).message);
+      await load();
     }
-    setBusy("");
-    await load();
+    setBusy(false);
     onChange();
   }
 
   if (err) return <div className="err">{err}</div>;
-  if (!r) return <div className="muted">Chargement…</div>;
-  const empty = !r.alerts.length && !r.proposals.length && !r.suggestions.length && !r.doubts.length;
+  if (!list) return <div className="muted">Chargement…</div>;
+
+  const groups = new Map<string, Suggestion[]>();
+  for (const s of [...list].sort((a, b) => (a.date ?? "9999").localeCompare(b.date ?? "9999"))) {
+    const k = s.project ?? "Divers";
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k)!.push(s);
+  }
 
   return (
-    <section>
+    <section className="review">
       <header className="bar">
         <h2>À valider</h2>
+        <span className="muted">{list.length} tâche{list.length > 1 ? "s" : ""} proposée{list.length > 1 ? "s" : ""} d'après tes mails</span>
       </header>
-      {msg.length > 0 && (
-        <div className="note-msg">
-          {msg.map((m, i) => (
-            <div key={i}>{m}</div>
-          ))}
-        </div>
-      )}
-      {empty && <div className="card muted">Rien en attente. 🎉</div>}
-
-      {r.alerts.length > 0 && (
-        <div className="card alert">
-          <h3>Alertes</h3>
-          {r.alerts.map((a, i) => (
-            <div key={i}>{a}</div>
-          ))}
-        </div>
-      )}
-
-      {r.proposals.length > 0 && (
-        <div className="card">
-          <h3>Changements d'agenda</h3>
-          {r.proposals.map((p) => (
-            <div key={p.id} className="item">
-              <div className="grow">
-                <div>
-                  <span className={`op op-${p.op}`}>
-                    {p.op === "create" ? "Ajouter" : p.op === "move" ? "Déplacer" : "Annuler"}
-                  </span>{" "}
-                  <b>{p.title}</b>
-                </div>
-                <div className="muted small">
-                  {p.start && `${dayLabel(p.start)} ${hm(p.start)}${p.end ? `–${hm(p.end)}` : ""} · `}
-                  {p.calendar ?? "agenda à choisir"}
-                  {p.origin === "mail" && p.mail_subject && ` · d'après le mail « ${p.mail_subject} »`}
-                </div>
-                {p.note && <div className="warn small">{p.note}</div>}
-              </div>
-              <div className="row">
-                <button disabled={!!busy} onClick={() => act(`r${p.id}`, "agenda_reject", { ids: [p.id] })}>
-                  Refuser
-                </button>
-                <button
-                  className="primary"
-                  disabled={!!busy || !p.calendar}
-                  onClick={() => act(`a${p.id}`, "agenda_accept", { ids: [p.id] })}
-                >
-                  {busy === `a${p.id}` ? "…" : "Valider"}
-                </button>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-
-      {r.suggestions.length > 0 && (
-        <div className="card">
-          <h3>Tâches proposées d'après les mails</h3>
-          {r.suggestions.map((s) => (
+      {list.length === 0 && <div className="card muted">Rien à valider.</div>}
+      {[...groups.entries()].map(([name, items]) => (
+        <div key={name} className="card">
+          <div className="ghead">
+            <h3>{name}</h3>
+            <button className="link" disabled={busy} onClick={() => act("mail_reject", items.map((s) => s.id))}>
+              tout ignorer
+            </button>
+          </div>
+          {items.map((s) => (
             <div key={s.id} className="item">
               <div className="grow">
-                <div>{s.text}</div>
-                {s.mail_subject && <div className="muted small">« {s.mail_subject} »</div>}
-              </div>
-              <div className="row">
-                <button disabled={!!busy} onClick={() => act(`sr${s.id}`, "mail_reject", { ids: [s.id] })}>
-                  Ignorer
-                </button>
-                <button
-                  className="primary"
-                  disabled={!!busy}
-                  onClick={() => act(`sa${s.id}`, "mail_accept", { ids: [s.id] })}
-                >
-                  {busy === `sa${s.id}` ? "…" : "Créer"}
-                </button>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-
-      {r.doubts.length > 0 && (
-        <div className="card">
-          <h3>Mails à trier</h3>
-          <p className="muted small">Ta réponse sert de règle pour les prochains mails du même expéditeur.</p>
-          {r.doubts.map((m) => (
-            <div key={m.id} className="item">
-              <div className="grow">
                 <div>
-                  <b>{m.subject || "(sujet masqué)"}</b>
+                  {s.kind === "event" && <span className="tag">événement</span>}
+                  {s.title}
                 </div>
                 <div className="muted small">
-                  {m.from} · {m.account} · {ago(m.received_at)}
+                  {s.date && <span className="date">{day(s.date)}</span>}
+                  {s.mail_subject && `« ${s.mail_subject} »`}
                 </div>
               </div>
               <div className="row">
-                <button
-                  disabled={!!busy}
-                  onClick={() => act(`dl${m.id}`, "mail_answer", { id: m.id, importance: "low", scope: "sender" })}
-                >
-                  Peu important
+                <button disabled={busy} onClick={() => act("mail_reject", [s.id])}>
+                  Ignorer
                 </button>
-                <button
-                  className="primary"
-                  disabled={!!busy}
-                  onClick={() => act(`dn${m.id}`, "mail_answer", { id: m.id, importance: "normal", scope: "sender" })}
-                >
-                  À lire
+                <button className="primary" disabled={busy} onClick={() => act("mail_accept", [s.id])}>
+                  Créer
                 </button>
               </div>
             </div>
           ))}
         </div>
-      )}
+      ))}
     </section>
   );
 }

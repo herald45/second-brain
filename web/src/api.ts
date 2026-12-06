@@ -48,67 +48,55 @@ export async function job(kind: string, payload: Record<string, unknown> = {}): 
 
 // ---- Shapes returned by the server ----
 
-export interface WeekItem {
-  id: string;
-  type: "event" | "routine" | "session";
-  title: string;
-  calendar: string;
+export interface KNode {
+  id: number;
+  name: string;
   kind: string;
-  start: string;
-  end: string;
-  status?: string;
-  task_id?: number;
-}
-export interface Week {
-  from: string;
-  days: number;
-  timezone: string;
-  items: WeekItem[];
-  due: { id: number; title: string; due: string; kind: string }[];
-  calendars: { name: string; kind: string; edit: boolean }[];
-}
-export interface Mail {
-  id: number;
-  account: string;
-  direction: string;
-  from: string;
-  subject: string;
-  received_at: string;
-  status: string;
   summary: string | null;
-  category: string | null;
-  importance: string;
-  alert: boolean;
-  sensitive: boolean;
+  parent: number | null;
+  count: number;
+  total: number;
+  last: string | null;
+  open_tasks: number;
 }
-export interface Proposal {
+export interface Memory {
   id: number;
-  origin: string;
-  op: string;
+  kind: string;
+  content: string;
+  epistemic: string | null;
+  date: string | null;
+  entities: string | null;
+}
+export interface Knowledge {
+  nodes: KNode[];
+  memories: number;
+  recent: Memory[];
+}
+export interface Ref {
+  id: number;
+  name: string;
+  kind: string;
+}
+export interface Theme {
+  id: number;
+  name: string;
+  kind: string;
+  summary: string | null;
+  parents: Ref[];
+  children: Ref[];
+  related: Ref[];
+  tasks: { id: number; title: string; due: string | null }[];
+  memories: Memory[];
+}
+export interface Suggestion {
+  id: number;
+  kind: "task" | "event" | "other";
   title: string;
-  calendar: string | null;
-  start: string | null;
-  end: string | null;
-  note: string | null;
+  date: string | null;
+  project: string | null;
   mail_subject: string | null;
-  text: string;
+  mail_from: string | null;
 }
 export interface Review {
-  doubts: Mail[];
-  suggestions: { id: number; text: string; mail_subject: string | null; mail_from: string | null }[];
-  proposals: Proposal[];
-  alerts: string[];
-}
-export interface Task {
-  id: number;
-  kind: string;
-  title: string;
-  status: string;
-  priority: number | null;
-  due: string | null;
-  estimate_min: number | null;
-  project: string | null;
-  done_min: number;
-  planned_min: number;
-  version: string;
+  suggestions: Suggestion[];
 }

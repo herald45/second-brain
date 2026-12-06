@@ -1,10 +1,11 @@
 # Web app (PWA)
 
 A small React app in `web/`, served by `sb serve` on top of the `/v1/` API.
-Views: **Agenda** (week of every calendar, routines, work sessions, deadlines;
-ask for an event; replan), **À valider** (calendar proposals, tasks suggested
-from mail, mail to sort, alerts), **Mails** (summaries only, never bodies),
-**Tâches**, and **Note** (capture, also offline).
+On the computer it shows **what Second Brain knows about you**, by theme:
+areas > themes > projects and the notions under them, with what was learned
+about each (knowledge, decisions, ideas, goals, resources), its open tasks and
+related themes. **À valider** lists the tasks suggested from mail (create or
+set aside). On the phone, **Note** adds offline capture.
 
 ## Build and run
 

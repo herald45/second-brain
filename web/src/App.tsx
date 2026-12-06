@@ -1,24 +1,21 @@
 import { useCallback, useEffect, useState } from "react";
 import { ApiError, get, getToken, setToken } from "./api";
 import { flush, pending } from "./queue";
-import Agenda from "./views/Agenda";
 import Capture from "./views/Capture";
-import Mails from "./views/Mails";
+import KnowledgeView from "./views/Knowledge";
 import ReviewView from "./views/Review";
-import Tasks from "./views/Tasks";
 
+// Computer: what Second Brain knows, and the tasks to validate. Phone: also notes.
 const TABS = [
-  { id: "agenda", label: "Agenda", icon: "▦" },
+  { id: "know", label: "Ce que je sais", icon: "◉" },
   { id: "review", label: "À valider", icon: "✓" },
-  { id: "mail", label: "Mails", icon: "✉" },
-  { id: "tasks", label: "Tâches", icon: "☰" },
-  { id: "capture", label: "Note", icon: "✎" },
+  { id: "capture", label: "Note", icon: "✎", phone: true },
 ] as const;
 type Tab = (typeof TABS)[number]["id"];
 
 const fromHash = (): Tab => {
   const h = location.hash.slice(1);
-  return (TABS.find((t) => t.id === h)?.id ?? "agenda") as Tab;
+  return (TABS.find((t) => t.id === h)?.id ?? "know") as Tab;
 };
 
 export default function App() {
@@ -39,12 +36,10 @@ export default function App() {
   const check = useCallback(async () => {
     if (!getToken()) return;
     try {
-      const r = await get<{ proposals: unknown[]; suggestions: unknown[]; doubts: unknown[]; alerts: unknown[] }>(
-        "review",
-      );
+      const r = await get<{ suggestions: unknown[] }>("review");
       setOnline(true);
       setAuthError(false);
-      setToReview(r.proposals.length + r.suggestions.length + r.doubts.length + r.alerts.length);
+      setToReview(r.suggestions.length);
       setWaiting(await flush(getToken()));
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) setAuthError(true);
@@ -90,7 +85,11 @@ export default function App() {
           <span className="logo">◎</span> Second Brain
         </div>
         {TABS.map((t) => (
-          <button key={t.id} className={tab === t.id ? "on" : ""} onClick={() => go(t.id)}>
+          <button
+            key={t.id}
+            className={`${tab === t.id ? "on" : ""} ${"phone" in t ? "phone-only" : ""}`}
+            onClick={() => go(t.id)}
+          >
             <span className="ico">{t.icon}</span>
             <span className="lbl">{t.label}</span>
             {t.id === "review" && toReview > 0 && <span className="badge">{toReview}</span>}
@@ -108,10 +107,8 @@ export default function App() {
         {!online && tab !== "capture" && (
           <div className="banner">Serveur injoignable (Mac en veille ?). Les notes restent en file d'attente.</div>
         )}
-        {tab === "agenda" && <Agenda />}
+        {tab === "know" && <KnowledgeView />}
         {tab === "review" && <ReviewView onChange={check} />}
-        {tab === "mail" && <Mails />}
-        {tab === "tasks" && <Tasks />}
         {tab === "capture" && <Capture online={online} onQueued={check} />}
       </main>
     </div>
