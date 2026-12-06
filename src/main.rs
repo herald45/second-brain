@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use clap::{CommandFactory, Parser, Subcommand};
 use second_brain::ui::Spinner;
 use second_brain::{
-    Brain, accounts, actions, briefing, calendar, connect, consolidate, daemon, graph, ingest, mail, planner,
+    Brain, accounts, actions, agendas, briefing, calendar, connect, consolidate, daemon, graph, ingest, mail, planner,
     retrieval, sync, tasks,
 };
 use std::path::PathBuf;
@@ -157,6 +157,9 @@ enum Cmd {
     /// Google Calendar
     #[command(subcommand)]
     Calendar(CalCmd),
+    /// Calendars of your accounts ([[calendars]]): read, list events and changes
+    #[command(subcommand)]
+    Agenda(AgendaCmd),
     /// Inspect memory
     Memory {
         /// profile | episodic | knowledge | decision | idea | goal
@@ -231,6 +234,27 @@ enum TaskCmd {
     Show { id: i64 },
     /// Delete task <id> for good (also from Google); `sb undo` brings it back
     Delete { id: i64 },
+}
+
+#[derive(Subcommand)]
+enum AgendaCmd {
+    /// Calendars available in each account (names to put in [[calendars]])
+    Calendars {
+        #[arg(long)]
+        account: Option<String>,
+    },
+    /// Read the configured calendars now (no model call)
+    Sync,
+    /// Events of the configured calendars
+    List {
+        #[arg(long, default_value_t = 7)]
+        days: i64,
+    },
+    /// What changed in these calendars (moved, cancelled, new)
+    Changes {
+        #[arg(long, default_value_t = 7)]
+        days: i64,
+    },
 }
 
 #[derive(Subcommand)]
@@ -490,6 +514,7 @@ fn run(cli: Cli) -> Result<()> {
             | Cmd::Briefing { .. }
             | Cmd::Session { .. }
             | Cmd::Calendar(_)
+            | Cmd::Agenda(_)
             | Cmd::Account(_)
             | Cmd::Mail(_)
             | Cmd::Memory { retract: Some(_), .. }
@@ -829,6 +854,7 @@ fn run(cli: Cli) -> Result<()> {
             print!("{}", planner::agenda_text(&brain, d)?);
         }
         Cmd::Plan { apply } => {
+            agenda_pass(&brain);
             let diff = planner::compute(&brain)?;
             println!("{}", if apply { "Applying plan:" } else { "Proposed plan (dry run - use --apply to commit):" });
             print!("{}", planner::diff_text(&brain, &diff));
@@ -859,6 +885,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Session { id, status } => println!("{}", planner::mark_session(&brain, id, &status)?),
         Cmd::Account(c) => account_cmd(&brain, c)?,
         Cmd::Mail(c) => mail_cmd(&brain, c)?,
+        Cmd::Agenda(c) => agenda_cmd(&brain, c)?,
         Cmd::Calendar(c) => match c {
             CalCmd::Auth { reset, events } => {
                 if events && !brain.cfg.calendar.events_access {
@@ -1146,7 +1173,7 @@ fn account_cmd(brain: &Brain, c: AccountCmd) -> Result<()> {
             accounts::add(brain, &acct)?;
             println!(
                 "Account '{id}' added to config.toml ({}).\nNext: sb account auth {id}",
-                accounts::describe(&acct)
+                accounts::describe(brain, &acct)
             );
         }
         AccountCmd::Auth { id } => {
@@ -1156,6 +1183,124 @@ fn account_cmd(brain: &Brain, c: AccountCmd) -> Result<()> {
                     "Next: sb mail sync --account {id}  (first sync reads {} days)",
                     brain.cfg.mail.bootstrap_days
                 );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Read the configured calendars before planning. Never fails the command.
+fn agenda_pass(brain: &Brain) {
+    if agendas::agenda_accounts(brain).is_empty() {
+        return;
+    }
+    let sp = Spinner::start("Calendars");
+    let r = agendas::connect_all(brain)
+        .and_then(|apis| agendas::sync(brain, &|id| apis.get(id).map(|a| a as &dyn agendas::AgendaApi)));
+    drop(sp);
+    match r {
+        Ok(r) => {
+            for c in r.calendars.iter().filter(|c| c.error.is_some()) {
+                eprintln!("warning: calendar {}/{}: {}", c.account, c.name, c.error.as_deref().unwrap_or(""));
+            }
+            for c in &r.changes {
+                println!("{}", agendas::change_line(brain, c));
+            }
+        }
+        Err(e) => eprintln!("warning: calendars not read: {e:#}"),
+    }
+}
+
+fn agenda_cmd(brain: &Brain, c: AgendaCmd) -> Result<()> {
+    match c {
+        AgendaCmd::Calendars { account } => {
+            let ids: Vec<String> = match account {
+                Some(a) => vec![a],
+                None => brain.cfg.accounts.iter().filter(|a| a.uses("calendar")).map(|a| a.id.clone()).collect(),
+            };
+            if ids.is_empty() {
+                println!(
+                    "No account uses the calendar service. Add \"calendar\" to its services, then: sb account auth <id>"
+                );
+            }
+            for id in ids {
+                let Some(google) = accounts::google(brain, &id)? else {
+                    println!("{id}: not connected (sb account auth {id})");
+                    continue;
+                };
+                let api = agendas::GoogleAgenda { google, tz: brain.tz };
+                println!("{id}:");
+                for cal in agendas::AgendaApi::calendars(&api)? {
+                    let used = brain
+                        .cfg
+                        .calendars_of(&id)
+                        .find(|c| agendas::resolve(std::slice::from_ref(&cal), &c.name).is_some());
+                    let mark = match used {
+                        Some(c) if c.edit => format!("  [{}, edit]", c.kind),
+                        Some(c) if !c.titles => format!("  [{}, busy only]", c.kind),
+                        Some(c) => format!("  [{}]", c.kind),
+                        None => String::new(),
+                    };
+                    let name = if cal.primary { format!("{} (primary)", cal.name) } else { cal.name.clone() };
+                    println!("  {:<32} {:<14}{mark}", name, cal.access);
+                }
+                let missing = accounts::missing_scopes(brain, &id)?;
+                if !missing.is_empty() {
+                    println!("  note: the config needs more access than granted: sb account auth {id}");
+                }
+            }
+        }
+        AgendaCmd::Sync => {
+            if agendas::agenda_accounts(brain).is_empty() {
+                println!(
+                    "No calendar configured: add [[calendars]] entries to config.toml (see `sb agenda calendars`)."
+                );
+                return Ok(());
+            }
+            let apis = agendas::connect_all(brain)?;
+            let r = agendas::sync(brain, &|id| apis.get(id).map(|a| a as &dyn agendas::AgendaApi))?;
+            for c in &r.calendars {
+                match &c.error {
+                    Some(e) => eprintln!("{}/{}: {e}", c.account, c.name),
+                    None => println!("{}/{}: {} event(s) · {} busy period(s)", c.account, c.name, c.events, c.busy),
+                }
+            }
+            for c in &r.changes {
+                println!("{}", agendas::change_line(brain, c));
+            }
+            if r.busy_changed {
+                println!("Busy time changed: see `sb plan`.");
+            }
+        }
+        AgendaCmd::List { days } => {
+            let from = brain.day_start(brain.today());
+            let evs = agendas::events_between(brain, from, from + chrono::Duration::days(days.max(1)))?;
+            let mut day = String::new();
+            for e in &evs {
+                let d = brain.local(e.start).format("%a %d/%m").to_string();
+                if d != day {
+                    println!("{d}");
+                    day = d;
+                }
+                let when = if e.all_day {
+                    "all day    ".to_string()
+                } else {
+                    format!("{}-{}", brain.local(e.start).format("%H:%M"), brain.local(e.end).format("%H:%M"))
+                };
+                let place = e.location.as_deref().map(|l| format!(" · {l}")).unwrap_or_default();
+                println!("  {when}  {}{place}  [{}/{}]", e.title, e.account, e.calendar);
+            }
+            if evs.is_empty() {
+                println!("No event stored for these days (run `sb agenda sync`).");
+            }
+        }
+        AgendaCmd::Changes { days } => {
+            let changes = agendas::changes_since(brain, brain.now() - chrono::Duration::days(days.max(1)))?;
+            for c in &changes {
+                println!("{}", agendas::change_line(brain, c));
+            }
+            if changes.is_empty() {
+                println!("No change in the last {days} day(s).");
             }
         }
     }

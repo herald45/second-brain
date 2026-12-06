@@ -4,7 +4,10 @@
 //! it ("mail", "calendar"). Every account gets its own token file in
 //! `data/secrets/` (mode 600), with only the scopes its services need:
 //! - `mail`: `gmail.readonly` (read only: no sending, no deletion, no labels);
-//! - `calendar`: `calendar.freebusy` (busy times only, no titles).
+//! - `calendar`: `calendar.freebusy` (busy times only, no titles) and the list of
+//!   calendars (names), plus, following its `[[calendars]]` entries,
+//!   `calendar.events.readonly` (one keeps titles) or `calendar.events` (one has
+//!   `edit = true`: create, move and cancel events).
 //!
 //! The Google OAuth client is shared with `sb calendar auth`
 //! (`data/secrets/google_client.json`). Other kinds (Discord, Slack…) plug in here.
@@ -12,27 +15,49 @@
 use crate::actions;
 use crate::brain::Brain;
 use crate::calendar::{self, Google};
-use crate::config::AccountConfig;
+use crate::config::{AccountConfig, CalendarSource};
 use anyhow::{Context, Result, bail};
 use std::path::PathBuf;
 
 pub const GMAIL_READONLY: &str = "https://www.googleapis.com/auth/gmail.readonly";
 pub const FREEBUSY: &str = "https://www.googleapis.com/auth/calendar.freebusy";
+pub const CALENDAR_LIST: &str = "https://www.googleapis.com/auth/calendar.calendarlist.readonly";
+pub const EVENTS_READONLY: &str = "https://www.googleapis.com/auth/calendar.events.readonly";
+pub const EVENTS: &str = "https://www.googleapis.com/auth/calendar.events";
 
 pub fn token_path(brain: &Brain, id: &str) -> PathBuf {
     brain.secrets_dir().join(format!("google_{id}.json"))
 }
 
-/// Scopes needed by the account's services (space separated, as Google wants them).
-pub fn scopes(acct: &AccountConfig) -> String {
+/// Scopes needed by the account's services and its calendars (`cals`: the
+/// `[[calendars]]` entries of this account), space separated as Google wants them.
+pub fn scopes(acct: &AccountConfig, cals: &[&CalendarSource]) -> String {
     let mut s = vec![];
     if acct.uses("mail") {
         s.push(GMAIL_READONLY);
     }
     if acct.uses("calendar") {
         s.push(FREEBUSY);
+        s.push(CALENDAR_LIST);
+        if cals.iter().any(|c| c.edit) {
+            s.push(EVENTS);
+        } else if cals.iter().any(|c| c.titles) {
+            s.push(EVENTS_READONLY);
+        }
     }
     s.join(" ")
+}
+
+fn account_scopes(brain: &Brain, acct: &AccountConfig) -> String {
+    let cals: Vec<&CalendarSource> = brain.cfg.calendars_of(&acct.id).collect();
+    scopes(acct, &cals)
+}
+
+/// Scopes the configuration needs that the stored token lacks (empty: none, or not connected).
+pub fn missing_scopes(brain: &Brain, id: &str) -> Result<Vec<String>> {
+    let acct = get(brain, id)?;
+    let Some(g) = google(brain, id)? else { return Ok(vec![]) };
+    Ok(account_scopes(brain, acct).split(' ').filter(|s| !s.is_empty() && !g.has_scope(s)).map(String::from).collect())
 }
 
 fn get<'a>(brain: &'a Brain, id: &str) -> Result<&'a AccountConfig> {
@@ -52,7 +77,7 @@ pub fn is_connected(brain: &Brain, id: &str) -> bool {
 /// Browser consent for the account's services; stores its own token.
 pub fn authorize(brain: &Brain, id: &str) -> Result<()> {
     let acct = get(brain, id)?.clone();
-    let scopes = scopes(&acct);
+    let scopes = account_scopes(brain, &acct);
     if scopes.is_empty() {
         bail!("account '{id}' uses no service; set services = [\"mail\"] in config.toml");
     }
@@ -66,7 +91,7 @@ pub fn authorize(brain: &Brain, id: &str) -> Result<()> {
              https://console.cloud.google.com/apis/library/gmail.googleapis.com"
         );
     }
-    println!("Sign in with the Google account for '{id}'. Access asked: {}", describe(&acct));
+    println!("Sign in with the Google account for '{id}'. Access asked: {}", describe(brain, &acct));
     let token = calendar::oauth_token(brain, &client_id, &secret, &scopes, "sb calendar auth --reset")?;
     let granted = token.scope.clone().unwrap_or_default();
     let missing: Vec<&str> = scopes.split(' ').filter(|s| !granted.split(' ').any(|g| g == *s)).collect();
@@ -83,13 +108,19 @@ pub fn authorize(brain: &Brain, id: &str) -> Result<()> {
 }
 
 /// Plain-language list of what the account's services may do.
-pub fn describe(acct: &AccountConfig) -> String {
+pub fn describe(brain: &Brain, acct: &AccountConfig) -> String {
     let mut out = vec![];
     if acct.uses("mail") {
         out.push("read mail (read only)");
     }
     if acct.uses("calendar") {
-        out.push("busy times of the calendar");
+        out.push("busy times and names of the calendars");
+        let cals: Vec<&CalendarSource> = brain.cfg.calendars_of(&acct.id).collect();
+        if cals.iter().any(|c| c.edit) {
+            out.push("read and change events (only calendars marked edit = true are changed)");
+        } else if cals.iter().any(|c| c.titles) {
+            out.push("read events (titles, times, places)");
+        }
     }
     out.join(", ")
 }
@@ -128,11 +159,18 @@ mod tests {
     #[test]
     fn scopes_follow_services() {
         let mut a = AccountConfig { id: "x".into(), ..Default::default() };
-        assert_eq!(scopes(&a), GMAIL_READONLY);
+        assert_eq!(scopes(&a, &[]), GMAIL_READONLY);
         a.services = vec!["mail".into(), "calendar".into()];
-        assert_eq!(scopes(&a), format!("{GMAIL_READONLY} {FREEBUSY}"));
+        assert_eq!(scopes(&a, &[]), format!("{GMAIL_READONLY} {FREEBUSY} {CALENDAR_LIST}"));
+        let busy_only = CalendarSource { titles: false, ..Default::default() };
+        assert_eq!(scopes(&a, &[&busy_only]), format!("{GMAIL_READONLY} {FREEBUSY} {CALENDAR_LIST}"));
+        let read = CalendarSource::default();
+        assert!(scopes(&a, &[&busy_only, &read]).ends_with(EVENTS_READONLY));
+        let edit = CalendarSource { edit: true, ..Default::default() };
+        let s = scopes(&a, &[&read, &edit]);
+        assert!(s.ends_with(EVENTS) && !s.contains(EVENTS_READONLY));
         a.services.clear();
-        assert_eq!(scopes(&a), "");
+        assert_eq!(scopes(&a, &[&edit]), "");
     }
 
     #[test]

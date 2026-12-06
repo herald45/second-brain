@@ -30,6 +30,8 @@ pub struct Config {
     pub mail: MailConfig,
     /// Connected accounts (`[[accounts]]`): Google today, other services later.
     pub accounts: Vec<AccountConfig>,
+    /// Calendars of connected accounts (`[[calendars]]`): busy time, events, edits.
+    pub calendars: Vec<CalendarSource>,
 }
 
 impl Default for Config {
@@ -48,6 +50,7 @@ impl Default for Config {
             sync: SyncConfig::default(),
             mail: MailConfig::default(),
             accounts: vec![],
+            calendars: vec![],
         }
     }
 }
@@ -449,6 +452,28 @@ impl Default for MailConfig {
     }
 }
 
+/// One calendar of a connected account (`[[calendars]]`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct CalendarSource {
+    /// Id of an `[[accounts]]` entry that uses the `calendar` service.
+    pub account: String,
+    /// Calendar name as shown in Google Calendar (`primary` = the account's main one).
+    pub name: String,
+    /// Free label used by the planner and the model: course, exam, sport, work, other…
+    pub kind: String,
+    /// Keep event titles locally (false: busy time only, read through free/busy).
+    pub titles: bool,
+    /// The app may create, move and cancel events here (needs `calendar.events`).
+    pub edit: bool,
+}
+
+impl Default for CalendarSource {
+    fn default() -> Self {
+        CalendarSource { account: String::new(), name: String::new(), kind: "other".into(), titles: true, edit: false }
+    }
+}
+
 pub const ACCOUNT_KINDS: &[&str] = &["google"];
 pub const GOOGLE_SERVICES: &[&str] = &["mail", "calendar"];
 
@@ -510,7 +535,28 @@ impl Config {
             }
         }
         self.mail.validate()?;
+        let mut seen = std::collections::HashSet::new();
+        for c in &self.calendars {
+            let name = format!("{}/{}", c.account, c.name);
+            if c.name.trim().is_empty() {
+                bail!("calendars: an entry of account '{}' has no name", c.account);
+            }
+            if !self.account(&c.account).is_some_and(|a| a.uses("calendar")) {
+                bail!("calendar '{name}': account '{}' must exist and list \"calendar\" in its services", c.account);
+            }
+            if c.edit && !c.titles {
+                bail!("calendar '{name}': edit = true needs titles = true");
+            }
+            if !seen.insert(name.clone()) {
+                bail!("calendar '{name}' is listed twice");
+            }
+        }
         Ok(())
+    }
+
+    /// Calendars configured for one account.
+    pub fn calendars_of(&self, account: &str) -> impl Iterator<Item = &CalendarSource> {
+        self.calendars.iter().filter(move |c| c.account == account)
     }
 
     pub fn account(&self, id: &str) -> Option<&AccountConfig> {
@@ -703,6 +749,15 @@ max_calls_per_pass = 6
 # id = "perso"
 # kind = "google"
 # services = ["mail"]
+
+# Calendars of these accounts (the account needs "calendar" in its services).
+# Every listed calendar counts as busy time for the planner.
+# [[calendars]]
+# account = "perso"
+# name = "Courses"       # as shown in Google Calendar; "primary" = the main one
+# kind = "course"        # course, exam, sport, work, other…
+# titles = true          # false: busy time only (free/busy, no title ever read)
+# edit = false           # true: the app may create, move and cancel events here
 "#;
 
 #[cfg(test)]
@@ -743,6 +798,26 @@ mod tests {
         assert!(twice.validate().is_err());
         let svc: Config = toml::from_str("[[accounts]]\nid = \"a\"\nservices = [\"fax\"]\n").unwrap();
         assert!(svc.validate().is_err());
+    }
+
+    #[test]
+    fn checks_calendars() {
+        let base = "[[accounts]]\nid = \"p\"\nservices = [\"mail\", \"calendar\"]\n[[accounts]]\nid = \"m\"\n";
+        let parse = |extra: &str| toml::from_str::<Config>(&format!("{base}{extra}")).unwrap().validate();
+        let ok = toml::from_str::<Config>(&format!(
+            "{base}[[calendars]]\naccount = \"p\"\nname = \"Courses\"\nkind = \"course\"\nedit = true\n"
+        ))
+        .unwrap();
+        ok.validate().unwrap();
+        assert!(ok.calendars[0].titles);
+        assert_eq!(ok.calendars_of("p").count(), 1);
+        // The account must use the calendar service.
+        assert!(parse("[[calendars]]\naccount = \"m\"\nname = \"X\"\n").is_err());
+        assert!(parse("[[calendars]]\naccount = \"zz\"\nname = \"X\"\n").is_err());
+        assert!(parse("[[calendars]]\naccount = \"p\"\nname = \"X\"\ntitles = false\nedit = true\n").is_err());
+        assert!(parse("[[calendars]]\naccount = \"p\"\nname = \" \"\n").is_err());
+        let twice = "[[calendars]]\naccount = \"p\"\nname = \"X\"\n";
+        assert!(parse(&format!("{twice}{twice}")).is_err());
     }
 
     #[test]

@@ -293,6 +293,42 @@ CREATE TABLE mail_suggestions(
   decided_at TEXT
 );
 "#,
+    r#"
+-- Events of the calendars listed in [[calendars]] with titles = true, over a
+-- window around today (re-read at each sync). The description is never stored.
+CREATE TABLE cal_events(
+  id INTEGER PRIMARY KEY,
+  account TEXT NOT NULL,
+  calendar TEXT NOT NULL,               -- name as configured
+  cal_id TEXT NOT NULL,                 -- Google calendar id
+  event_id TEXT NOT NULL,               -- Google id (instance id for a recurring event)
+  series_id TEXT,                       -- recurringEventId
+  title TEXT NOT NULL,
+  location TEXT,
+  start TEXT NOT NULL,
+  end TEXT NOT NULL,
+  all_day INTEGER NOT NULL DEFAULT 0,
+  busy INTEGER NOT NULL DEFAULT 1,      -- 0: marked "free" in Google
+  kind TEXT NOT NULL,
+  updated TEXT,
+  seen_at TEXT NOT NULL,
+  UNIQUE(account, cal_id, event_id)
+);
+CREATE INDEX cal_events_start ON cal_events(start);
+-- What changed in those calendars between two syncs (shown in briefings).
+CREATE TABLE cal_changes(
+  id INTEGER PRIMARY KEY,
+  account TEXT NOT NULL,
+  calendar TEXT NOT NULL,
+  event_id TEXT NOT NULL,
+  change TEXT NOT NULL CHECK(change IN ('new','moved','renamed','cancelled')),
+  title TEXT NOT NULL,
+  old_start TEXT,
+  new_start TEXT,
+  seen_at TEXT NOT NULL
+);
+CREATE INDEX cal_changes_seen ON cal_changes(seen_at);
+"#,
 ];
 
 pub fn open(path: &Path) -> Result<Connection> {

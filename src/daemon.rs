@@ -162,6 +162,7 @@ pub fn run(brain: &mut Brain) -> Result<()> {
     let mut last_hourly = Instant::now() - std::time::Duration::from_secs(3600);
     let mut last_cal = Instant::now() - std::time::Duration::from_secs(86_400);
     let mut last_mail = Instant::now() - std::time::Duration::from_secs(86_400);
+    let mut last_agenda = Instant::now() - std::time::Duration::from_secs(86_400);
     let mut last_heartbeat = Instant::now();
     let mut dirty: BTreeSet<PathBuf> = BTreeSet::new();
     let mut last_event = Instant::now();
@@ -232,6 +233,32 @@ pub fn run(brain: &mut Brain) -> Result<()> {
                     Ok(_) => {}
                     Err(e) => tracing::warn!("Google Tasks sync failed (will retry): {e:#}"),
                 }
+            }
+        }
+
+        // Calendars of the accounts ([[calendars]]): read only, no model.
+        if !crate::agendas::agenda_accounts(brain).is_empty()
+            && last_agenda.elapsed().as_secs() >= brain.cfg.autonomy.calendar_sync_minutes.max(5) * 60
+        {
+            last_agenda = Instant::now();
+            match crate::agendas::connect_all(brain) {
+                Ok(apis) => match crate::agendas::sync(brain, &|id| {
+                    apis.get(id).map(|a| a as &dyn crate::agendas::AgendaApi)
+                }) {
+                    Ok(r) => {
+                        for c in r.calendars.iter().filter(|c| c.error.is_some()) {
+                            tracing::warn!("calendar {}/{}: {}", c.account, c.name, c.error.as_deref().unwrap_or(""));
+                        }
+                        for c in &r.changes {
+                            out.messages.push(format!("Calendar: {}", crate::agendas::change_line(brain, c)));
+                        }
+                        if r.busy_changed {
+                            out.replan = true;
+                        }
+                    }
+                    Err(e) => tracing::warn!("calendars sync failed (will retry): {e:#}"),
+                },
+                Err(e) => tracing::warn!("calendar accounts unavailable: {e:#}"),
             }
         }
 

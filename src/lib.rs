@@ -3,6 +3,7 @@
 
 pub mod accounts;
 pub mod actions;
+pub mod agendas;
 pub mod api_reads;
 pub(crate) mod api_workspace;
 pub mod brain;
