@@ -169,6 +169,10 @@ pub struct ScheduleConfig {
     pub sessions_calendar: String,
     /// Per project: calendar of its work sessions (overrides `sessions_calendar`).
     pub session_calendars: std::collections::BTreeMap<String, String>,
+    /// Text put before the title of a work session that lies within `session_prefix_hours`.
+    pub session_prefix: String,
+    /// When `session_prefix` applies, `work_hours` syntax (empty: always).
+    pub session_prefix_hours: Vec<String>,
 }
 
 impl Default for ScheduleConfig {
@@ -188,6 +192,8 @@ impl Default for ScheduleConfig {
             exam_revision_days: 21,
             sessions_calendar: String::new(),
             session_calendars: Default::default(),
+            session_prefix: String::new(),
+            session_prefix_hours: vec![],
         }
     }
 }
@@ -599,8 +605,13 @@ impl Config {
 
     pub fn validate(&self) -> Result<()> {
         self.tz()?;
-        for s in self.schedule.work_hours.iter().chain(&self.schedule.protected) {
+        for s in
+            self.schedule.work_hours.iter().chain(&self.schedule.protected).chain(&self.schedule.session_prefix_hours)
+        {
             parse_window(s)?;
+        }
+        if self.schedule.session_prefix.chars().count() > 20 {
+            bail!("schedule.session_prefix: at most 20 characters");
         }
         parse_hhmm(&self.autonomy.briefing_time)?;
         parse_hhmm(&self.autonomy.synthesis_time)?;
@@ -804,6 +815,9 @@ exam_revision_days = 21
 # (empty: Second Brain), and per project.
 sessions_calendar = ""
 # session_calendars = { "Side project" = "work/Projects" }
+# Title prefix of work sessions within these hours (e.g. the place you work at).
+session_prefix = ""
+session_prefix_hours = []
 
 [calendar]
 # Connect with `sb calendar auth` (guided). Set to false to pause calendar use.

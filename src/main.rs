@@ -1252,8 +1252,11 @@ fn agenda_push(brain: &Brain) {
         .and_then(|apis| agendas::push::push(brain, &|id| apis.get(id).map(|a| a as &dyn agendas::AgendaApi)));
     match r {
         Ok(r) => {
-            if r.created + r.removed > 0 {
-                println!("your calendars: {} event(s) created, {} removed", r.created, r.removed);
+            if r.created + r.removed + r.renamed > 0 {
+                println!(
+                    "your calendars: {} event(s) created, {} renamed, {} removed",
+                    r.created, r.renamed, r.removed
+                );
             }
             for e in &r.errors {
                 eprintln!("warning: {e}");

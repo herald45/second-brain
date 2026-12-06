@@ -52,7 +52,7 @@ pub fn replan(brain: &Brain, be: Option<&calendar::Backend>) -> Result<Vec<Strin
                 crate::agendas::push::push(brain, &|id| apis.get(id).map(|a| a as &dyn crate::agendas::AgendaApi))
             });
             match r {
-                Ok(r) if r.created + r.removed > 0 => {
+                Ok(r) if r.created + r.removed + r.renamed > 0 => {
                     msgs.push(format!("Your calendars: {} created, {} removed", r.created, r.removed))
                 }
                 Ok(r) if !r.errors.is_empty() => msgs.push(format!("Your calendars: {}", r.errors.join("; "))),

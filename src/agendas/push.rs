@@ -52,6 +52,7 @@ pub fn session_target(brain: &Brain, task_id: i64) -> Option<(String, String)> {
 pub struct PushReport {
     pub created: usize,
     pub removed: usize,
+    pub renamed: usize,
     pub errors: Vec<String>,
 }
 
@@ -111,6 +112,19 @@ pub fn push(brain: &Brain, api_for: &AgendaFor) -> Result<PushReport> {
                     rep.removed += 1;
                     return Ok(true);
                 }
+                // A session already written keeps its title in step (task renamed, prefix changed).
+                if let (Some((a, c, e)), "sessions") = (&r.ext, r.table)
+                    && r.iv.end > now
+                {
+                    let want = crate::planner::session_title(brain, r.what.parse()?, &r.iv);
+                    let api = api_for(a).with_context(|| format!("account '{a}' not connected"))?;
+                    if let Some(ev) = api.event(c, e)?.filter(|x| !x.cancelled && x.title != want) {
+                        api.patch(c, e, &NewEv { title: want, start: ev.start, end: ev.end, location: ev.location })?;
+                        rep.renamed += 1;
+                        return Ok(true);
+                    }
+                    return Ok(false);
+                }
                 // A block under way is still written (it may have just left Second Brain).
                 if r.ext.is_some() || r.gcal_id.is_some() || r.iv.end <= now {
                     return Ok(false);
@@ -119,7 +133,7 @@ pub fn push(brain: &Brain, api_for: &AgendaFor) -> Result<PushReport> {
                     (routine_target(brain, &r.what), r.what.clone())
                 } else {
                     let tid: i64 = r.what.parse()?;
-                    (session_target(brain, tid), crate::planner::task_title(brain, tid))
+                    (session_target(brain, tid), crate::planner::session_title(brain, tid, &r.iv))
                 };
                 let Some((account, name)) = target else { return Ok(false) };
                 let api = api_for(&account).with_context(|| format!("account '{account}' not connected"))?;
@@ -143,12 +157,15 @@ pub fn push(brain: &Brain, api_for: &AgendaFor) -> Result<PushReport> {
             }
         }
     }
-    if rep.created + rep.removed > 0 {
+    if rep.created + rep.removed + rep.renamed > 0 {
         actions::log(
             &brain.conn,
             "system",
             "calendar_push",
-            &format!("{} event(s) created, {} removed in your calendars", rep.created, rep.removed),
+            &format!(
+                "{} event(s) created, {} renamed, {} removed in your calendars",
+                rep.created, rep.renamed, rep.removed
+            ),
             None,
         )?;
     }

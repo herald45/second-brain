@@ -703,6 +703,24 @@ pub fn apply(brain: &Brain, diff: &PlanDiff, actor: &str) -> Result<Vec<i64>> {
     Ok(created)
 }
 
+/// Calendar title of a work session: the task title, with `schedule.session_prefix`
+/// when the session lies within `schedule.session_prefix_hours` (or always without hours).
+pub fn session_title(brain: &Brain, task_id: i64, iv: &Iv) -> String {
+    let title = task_title(brain, task_id);
+    let s = &brain.cfg.schedule;
+    if s.session_prefix.is_empty() {
+        return title;
+    }
+    let windows: Vec<Window> =
+        s.session_prefix_hours.iter().filter_map(|w| crate::config::parse_window(w).ok()).flatten().collect();
+    let d = iv.start.with_timezone(&brain.tz).date_naive();
+    let inside = windows.is_empty()
+        || windows.iter().any(|w| {
+            w.day == d.weekday() && local_iv(brain.tz, d, w).is_some_and(|x| x.start <= iv.start && iv.end <= x.end)
+        });
+    if inside { format!("{}{title}", s.session_prefix) } else { title }
+}
+
 pub fn task_title(brain: &Brain, id: i64) -> String {
     brain
         .conn

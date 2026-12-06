@@ -13,7 +13,7 @@
 use crate::actions;
 use crate::brain::Brain;
 use crate::db::{kv_get, kv_set};
-use crate::planner::{Iv, sessions_between, task_title};
+use crate::planner::{Iv, sessions_between};
 use crate::util::{parse_ts, sha256_hex, ts};
 use anyhow::{Context, Result, bail};
 use base64::Engine;
@@ -885,10 +885,10 @@ pub fn sync(brain: &Brain, be: &Backend, push: bool) -> Result<SyncReport> {
         if s.gcal_id.is_some() || s.iv.start < now || crate::agendas::push::session_target(brain, s.task_id).is_some() {
             continue;
         }
-        let title = task_title(brain, s.task_id);
+        let title = crate::planner::session_title(brain, s.task_id, &s.iv);
         let gid = be.insert_event(
             &cal,
-            &format!("Focus: {title}"),
+            &if brain.cfg.schedule.session_prefix.is_empty() { format!("Focus: {title}") } else { title },
             &format!(
                 "Planned by Second Brain (session #{}, task #{}).\nDelete or move this event and the plan adapts.",
                 s.id, s.task_id

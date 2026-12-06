@@ -357,3 +357,33 @@ fn blocks_already_in_second_brain_move_to_their_new_calendar() {
         diff.routine_shortfall
     );
 }
+
+#[test]
+fn sessions_within_the_prefix_hours_get_the_prefix() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = own_cfg();
+    c.schedule.session_prefix = "LIB: ".into();
+    c.schedule.session_prefix_hours = vec!["daily 10:00-12:00".into()];
+    let b = Brain::open_with(d.path(), c, Provider::None, monday()).unwrap();
+    tasks::add(&b, "Revise chapter 2 by Friday ~2h").unwrap();
+    let inside = Iv { start: at(8, 10, 0), end: at(8, 11, 0) };
+    let across = Iv { start: at(8, 11, 30), end: at(8, 12, 30) };
+    assert_eq!(planner::session_title(&b, 1, &inside), "LIB: Revise chapter 2");
+    assert_eq!(planner::session_title(&b, 1, &across), "Revise chapter 2");
+
+    // An event written before the prefix existed is renamed at the next push.
+    let me = fake();
+    let api_for = |a: &str| (a == "me").then_some(&me as &dyn AgendaApi);
+    let diff = planner::compute(&b).unwrap();
+    planner::apply(&b, &diff, "user").unwrap();
+    agendas::push::push(&b, &api_for).unwrap();
+    let study = me.events("c-study", monday(), monday() + Duration::days(8)).unwrap();
+    let mut first = study[0].clone();
+    first.title = "old title".into();
+    me.put("c-study", first.clone());
+    let rep = agendas::push::push(&b, &api_for).unwrap();
+    assert_eq!(rep.renamed, 1);
+    let now = me.event("c-study", &first.id).unwrap().unwrap();
+    assert_eq!(now.title, planner::session_title(&b, 1, &Iv { start: now.start, end: now.end }));
+    assert_eq!(agendas::push::push(&b, &api_for).unwrap().renamed, 0);
+}
