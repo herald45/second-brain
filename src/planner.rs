@@ -310,6 +310,7 @@ pub fn schedule_routines(input: &Input, specs: &[RoutineSpec], existing: &[(Stri
             if need == 0 || cands.is_empty() {
                 continue;
             }
+            let before = mine.clone();
             let spacing = cands.len() as f64 / need as f64;
             let mut missing: u32 = 0;
             for i in 0..need {
@@ -335,8 +336,10 @@ pub fn schedule_routines(input: &Input, specs: &[RoutineSpec], existing: &[(Stri
                     missing += 1;
                 }
             }
-            // Days already past (or rest days) can't hold them: not a lack of free time.
-            let possible = (cands.len() as u32).div_ceil(r.rest_days as u32 + 1);
+            // Days already past, taken or resting can't hold them: not a lack of free time.
+            let open =
+                cands.iter().filter(|d| !before.iter().any(|m| (**d - *m).num_days().abs() <= r.rest_days)).count();
+            let possible = (open as u32).div_ceil(r.rest_days as u32 + 1);
             let missing = missing.saturating_sub(need.saturating_sub(possible));
             // A week cut by the horizon is completed at a later run.
             if missing > 0 && ws + Duration::days(6) <= last {

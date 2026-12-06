@@ -318,3 +318,42 @@ fn a_target_calendar_must_be_editable() {
     c.schedule.session_calendars.insert("Side".into(), "me/Nope".into());
     assert!(c.validate().is_err());
 }
+
+#[test]
+fn blocks_already_in_second_brain_move_to_their_new_calendar() {
+    let d = tempfile::tempdir().unwrap();
+    // Planned and pushed to Second Brain first (no target calendars yet).
+    let mut c = own_cfg();
+    c.routines[0].calendar.clear();
+    c.schedule.sessions_calendar.clear();
+    let b = Brain::open_with(d.path(), c, Provider::None, monday()).unwrap();
+    let sb = Backend::Fake(RefCell::new(FakeCal::default()));
+    calendar::sync(&b, &sb, false).unwrap();
+    let diff = planner::compute(&b).unwrap();
+    planner::apply(&b, &diff, "user").unwrap();
+    let pushed = calendar::sync(&b, &sb, true).unwrap().pushed;
+    let sport = of(&diff, "Sport").len();
+
+    // Then Sport gets its own calendar: its blocks leave Second Brain and go there.
+    drop(b);
+    let b = Brain::open_with(d.path(), own_cfg(), Provider::None, monday()).unwrap();
+    let me = fake();
+    let api_for = |a: &str| (a == "me").then_some(&me as &dyn AgendaApi);
+    let rep = calendar::sync(&b, &sb, true).unwrap();
+    assert_eq!(rep.removed, sport);
+    if let Backend::Fake(f) = &sb {
+        assert_eq!(f.borrow().events.values().filter(|e| !e.2).count(), pushed - sport);
+    }
+    assert_eq!(agendas::push::push(&b, &api_for).unwrap().created, sport);
+    assert_eq!(me.events("c-sport", monday(), monday() + Duration::days(8)).unwrap().len(), sport);
+    // Sunday: this week's block is already there, nothing reported as missing.
+    let sunday = monday() + Duration::days(6);
+    drop(b);
+    let b = Brain::open_with(d.path(), own_cfg(), Provider::None, sunday).unwrap();
+    let diff = planner::compute(&b).unwrap();
+    assert!(
+        diff.routine_shortfall.iter().all(|(n, w, _)| n != "Sport" || *w != monday().date_naive()),
+        "{:?}",
+        diff.routine_shortfall
+    );
+}

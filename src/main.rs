@@ -901,9 +901,11 @@ fn run(cli: Cli) -> Result<()> {
             let diff = planner::compute(&brain)?;
             println!("{}", if apply { "Applying plan:" } else { "Proposed plan (dry run - use --apply to commit):" });
             print!("{}", planner::diff_text(&brain, &diff));
-            if apply && !diff.is_empty() {
-                let created = planner::apply(&brain, &diff, "user")?;
-                println!("saved: {} new session(s); undo with `sb log` + `sb undo <id>`", created.len());
+            if apply {
+                if !diff.is_empty() {
+                    let created = planner::apply(&brain, &diff, "user")?;
+                    println!("saved: {} new session(s); undo with `sb log` + `sb undo <id>`", created.len());
+                }
                 match calendar::Backend::google(&brain)? {
                     Some(be) => {
                         let sp = Spinner::start("Google Calendar");

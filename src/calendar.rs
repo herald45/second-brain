@@ -848,6 +848,27 @@ pub fn sync(brain: &Brain, be: &Backend, push: bool) -> Result<SyncReport> {
         Some(id) => be.delete_event(&cal, id),
         None => Ok(()),
     })?;
+    // Blocks now bound for one of your calendars leave the Second Brain calendar
+    // (`agendas::push` writes them there).
+    let moving: Vec<(&str, i64, String)> = {
+        let mut v = vec![];
+        for s in sessions_between(brain, now, horizon + Duration::days(60), &["planned"])? {
+            if let Some(g) = s.gcal_id.filter(|_| crate::agendas::push::session_target(brain, s.task_id).is_some()) {
+                v.push(("sessions", s.id, g));
+            }
+        }
+        for b in crate::planner::routine_blocks_between(brain, now, horizon + Duration::days(60), &["planned"])? {
+            if let Some(g) = b.gcal_id.filter(|_| crate::agendas::push::routine_target(brain, &b.routine).is_some()) {
+                v.push(("routine_blocks", b.id, g));
+            }
+        }
+        v
+    };
+    for (table, id, gid) in moving {
+        be.delete_event(&cal, &gid)?;
+        brain.conn.execute(&format!("UPDATE {table} SET gcal_id=NULL WHERE id=?1"), [id])?;
+        rep.removed += 1;
+    }
     // 3. Push: remove events of cancelled sessions, create events for new ones.
     let stale: Vec<(i64, String)> = brain
         .conn
