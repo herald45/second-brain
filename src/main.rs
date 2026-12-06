@@ -883,6 +883,16 @@ fn run(cli: Cli) -> Result<()> {
         }
         Cmd::Plan { apply } => {
             agenda_pass(&brain);
+            let needs = agendas::revise::needs(&brain)?;
+            if !needs.is_empty() {
+                println!("{}", if apply { "Exam revision:" } else { "Exam revision (with --apply):" });
+                for n in &needs {
+                    println!("  + {}", n.describe());
+                }
+                if apply {
+                    agendas::revise::apply(&brain, &needs)?;
+                }
+            }
             let diff = planner::compute(&brain)?;
             println!("{}", if apply { "Applying plan:" } else { "Proposed plan (dry run - use --apply to commit):" });
             print!("{}", planner::diff_text(&brain, &diff));

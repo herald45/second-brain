@@ -10,6 +10,7 @@
 //! accepts, the actions log and undo: see `propose`.
 
 pub mod propose;
+pub mod revise;
 
 use crate::brain::Brain;
 use crate::calendar::Google;

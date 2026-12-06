@@ -29,6 +29,11 @@ pub struct Outcome {
 
 /// Plan workflow honouring the autonomy policy.
 pub fn replan(brain: &Brain, be: Option<&calendar::Backend>) -> Result<Vec<String>> {
+    // Revision tasks for coming exams: created in auto mode, else shown with the plan proposal.
+    let needs = crate::agendas::revise::needs(brain)?;
+    if brain.cfg.autonomy.calendar_writes == "auto" && !needs.is_empty() {
+        crate::agendas::revise::apply(brain, &needs)?;
+    }
     let diff = planner::compute(brain)?;
     if diff.is_empty() {
         return Ok(vec![]);

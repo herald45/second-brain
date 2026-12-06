@@ -160,6 +160,10 @@ pub struct ScheduleConfig {
     pub max_blocks_per_task_per_day: usize,
     /// Also book work sessions for tasks without a due date (off: only dated tasks reach the calendar).
     pub plan_undated: bool,
+    /// Revision time before each exam of a calendar with kind = "exam" (0: off).
+    pub exam_revision_minutes: i64,
+    /// Exams this many days ahead get their revision task.
+    pub exam_revision_days: i64,
 }
 
 impl Default for ScheduleConfig {
@@ -175,6 +179,8 @@ impl Default for ScheduleConfig {
             plan_undated: false,
             default_estimate_minutes: 60,
             max_blocks_per_task_per_day: 2,
+            exam_revision_minutes: 0,
+            exam_revision_days: 21,
         }
     }
 }
@@ -582,6 +588,9 @@ impl Config {
         if s.min_block_minutes <= 0 || s.max_block_minutes < s.min_block_minutes {
             bail!("schedule: need 0 < min_block_minutes <= max_block_minutes");
         }
+        if !(0..=6000).contains(&s.exam_revision_minutes) || !(1..=90).contains(&s.exam_revision_days) {
+            bail!("schedule: exam_revision_minutes 0-6000, exam_revision_days 1-90");
+        }
         let mut ids = std::collections::HashSet::new();
         for a in &self.accounts {
             a.validate()?;
@@ -746,6 +755,9 @@ horizon_days = 14
 default_estimate_minutes = 60
 # Only tasks with a due date get work sessions in the calendar.
 plan_undated = false
+# Revision before each exam of a calendar with kind = "exam" (0: off): a task due the day before.
+exam_revision_minutes = 0
+exam_revision_days = 21
 
 [calendar]
 # Connect with `sb calendar auth` (guided). Set to false to pause calendar use.

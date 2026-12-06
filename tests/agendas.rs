@@ -6,7 +6,7 @@ use second_brain::Brain;
 use second_brain::agendas::{self, AgendaApi, Ev, FakeAgenda};
 use second_brain::config::{AccountConfig, CalendarSource, Config};
 use second_brain::inference::Provider;
-use second_brain::planner;
+use second_brain::{planner, tasks};
 
 fn now() -> DateTime<Utc> {
     Utc.with_ymd_and_hms(2026, 12, 7, 8, 0, 0).unwrap()
@@ -430,4 +430,55 @@ fn a_request_becomes_proposals() {
     let (drafts, errors) = propose::understand(&brain, "projet jeudi").unwrap();
     assert_eq!(drafts.iter().filter(|d| d.op != propose::Op::Cancel).count(), 0);
     assert!(errors.iter().any(|e| e.contains("no time")));
+}
+
+#[test]
+fn exams_get_a_revision_task_that_follows_them() {
+    use second_brain::agendas::revise::{self, Need};
+    let d = tempfile::tempdir().unwrap();
+    let mut c = cfg();
+    c.language = "fr".into();
+    c.schedule.exam_revision_minutes = 240;
+    c.schedule.work_hours = vec!["daily 10:00-21:00".into()];
+    let brain = Brain::open_with(d.path(), c.clone(), Provider::None, now()).unwrap();
+    let (school, work) = setup();
+    school.put("c-exams", ev("x1", "Partiel MT01", 15, 8, 2));
+    run(&brain, &school, &work);
+
+    let needs = revise::needs(&brain).unwrap();
+    // The all-day "Report due" (10th) and the exam on the 15th, both in the exam calendar.
+    assert_eq!(needs.len(), 2, "{needs:?}");
+    let Need::Create { title, due, minutes, .. } = &needs[1] else { panic!("{needs:?}") };
+    assert_eq!((title.as_str(), due.to_string().as_str(), *minutes), ("Réviser : Partiel MT01", "2026-12-14", 240));
+    revise::apply(&brain, &needs).unwrap();
+    assert!(revise::needs(&brain).unwrap().is_empty(), "created once");
+
+    // The planner books it before the due date.
+    let diff = planner::compute(&brain).unwrap();
+    let id: i64 = brain.conn.query_row("SELECT id FROM tasks WHERE origin='exam:school/x1'", [], |r| r.get(0)).unwrap();
+    let mine: Vec<_> = diff.create.iter().filter(|(t, _)| *t == id).collect();
+    assert_eq!(mine.iter().map(|(_, iv)| iv.minutes()).sum::<i64>(), 240);
+    assert!(mine.iter().all(|(_, iv)| iv.end <= Utc.with_ymd_and_hms(2026, 12, 14, 23, 0, 0).unwrap()));
+
+    // The exam moves: the due date follows (undoable).
+    school.put("c-exams", ev("x1", "Partiel MT01", 17, 8, 2));
+    run(&brain, &school, &work);
+    let needs = revise::needs(&brain).unwrap();
+    assert_eq!(
+        needs,
+        vec![Need::Redate { task: id, title: "Réviser : Partiel MT01".into(), due: "2026-12-16".parse().unwrap() }]
+    );
+    revise::apply(&brain, &needs).unwrap();
+    let due: String = brain.conn.query_row("SELECT due FROM tasks WHERE id=?1", [id], |r| r.get(0)).unwrap();
+    assert_eq!(due, "2026-12-16");
+
+    // A cancelled revision task is not created again.
+    tasks::set_status(&brain, id, "cancelled").unwrap();
+    assert!(revise::needs(&brain).unwrap().is_empty());
+
+    // Off by default.
+    c.schedule.exam_revision_minutes = 0;
+    drop(brain);
+    let brain = Brain::open_with(d.path(), c, Provider::None, now()).unwrap();
+    assert!(revise::needs(&brain).unwrap().is_empty());
 }
