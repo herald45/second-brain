@@ -651,7 +651,8 @@ pub fn refresh_agent_events(brain: &Brain, evs: &[crate::gcal_admin::Event]) -> 
         let v = st.query_map([], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<_>>()?;
         Ok(v)
     };
-    let sessions = known("SELECT gcal_id FROM sessions WHERE gcal_id IS NOT NULL")?;
+    let mut sessions = known("SELECT gcal_id FROM sessions WHERE gcal_id IS NOT NULL")?;
+    sessions.extend(known("SELECT gcal_id FROM routine_blocks WHERE gcal_id IS NOT NULL")?);
     let blocks = known("SELECT DISTINCT substr(source, 7) FROM busy WHERE source LIKE 'block:%'")?;
     let mut rows: Vec<(String, String, String, String)> = vec![];
     for e in evs {
@@ -750,6 +751,47 @@ pub fn sync(brain: &Brain, be: &Backend, push: bool) -> Result<SyncReport> {
                 rep.busy_changed = true;
             }
         }
+        let routine: Option<(i64, String, String, String)> = tx
+            .query_row("SELECT id, status, start, end FROM routine_blocks WHERE gcal_id=?1", [&ev.id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })
+            .ok();
+        if let Some((bid, status, s, e)) = routine
+            && status == "planned"
+        {
+            if ev.cancelled {
+                // Removed in Google: keep that time free of new routine blocks.
+                tx.execute("UPDATE routine_blocks SET status='cancelled', gcal_id=NULL WHERE id=?1", [bid])?;
+                tx.execute(
+                    "INSERT INTO busy(source, start, end, title) VALUES ('declined', ?1, ?2, 'declined routine block')",
+                    params![s, e],
+                )?;
+                actions::log(
+                    &tx,
+                    "user",
+                    "routine_removed_in_calendar",
+                    &format!("routine block #{bid} deleted in Google Calendar"),
+                    None,
+                )?;
+                rep.user_deleted += 1;
+            } else if let Some(iv) = ev.iv
+                && (ts(iv.start) != s || ts(iv.end) != e)
+            {
+                tx.execute(
+                    "UPDATE routine_blocks SET start=?2, end=?3 WHERE id=?1",
+                    params![bid, ts(iv.start), ts(iv.end)],
+                )?;
+                actions::log(
+                    &tx,
+                    "user",
+                    "routine_moved_in_calendar",
+                    &format!("routine block #{bid} moved to {}", crate::planner::fmt_iv(brain, &iv)),
+                    None,
+                )?;
+                rep.user_moved += 1;
+            }
+            continue;
+        }
         let Some((sid, status, s, e)) = row else { continue };
         if status != "planned" {
             continue;
@@ -833,6 +875,34 @@ pub fn sync(brain: &Brain, be: &Backend, push: bool) -> Result<SyncReport> {
             s.id,
         )?;
         brain.conn.execute("UPDATE sessions SET gcal_id=?2 WHERE id=?1", params![s.id, gid])?;
+        rep.pushed += 1;
+    }
+    // Routine blocks: same rules as work sessions.
+    let stale: Vec<(i64, String)> = brain
+        .conn
+        .prepare("SELECT id, gcal_id FROM routine_blocks WHERE gcal_id IS NOT NULL AND status='cancelled'")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (bid, gid) in stale {
+        be.delete_event(&cal, &gid)?;
+        brain.conn.execute("UPDATE routine_blocks SET gcal_id=NULL WHERE id=?1", [bid])?;
+        rep.removed += 1;
+    }
+    for b in crate::planner::routine_blocks_between(brain, now, horizon + Duration::days(60), &["planned"])? {
+        if b.gcal_id.is_some() || b.iv.start < now {
+            continue;
+        }
+        let gid = be.insert_event(
+            &cal,
+            &b.routine,
+            &format!(
+                "Routine planned by Second Brain (block #{}).\nDelete or move this event and the plan adapts.",
+                b.id
+            ),
+            b.iv,
+            -b.id,
+        )?;
+        brain.conn.execute("UPDATE routine_blocks SET gcal_id=?2 WHERE id=?1", params![b.id, gid])?;
         rep.pushed += 1;
     }
     if rep.pushed + rep.removed > 0 {

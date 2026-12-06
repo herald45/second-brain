@@ -208,6 +208,172 @@ pub fn schedule(input: &Input, tasks: &[PlanTask]) -> Output {
 }
 
 // ---------------------------------------------------------------------------
+// Routines: recurring blocks (sport, languages…) placed before tasks.
+
+/// Days ahead the routines are planned (shorter than the task horizon: less churn).
+pub const ROUTINE_DAYS: i64 = 7;
+
+#[derive(Debug, Clone)]
+pub struct RoutineSpec {
+    pub name: String,
+    pub per_day: u32,
+    pub per_week: u32,
+    pub minutes: i64,
+    /// Placement windows (None: work hours).
+    pub hours: Option<Vec<Window>>,
+    pub rest_days: i64,
+}
+
+impl RoutineSpec {
+    pub fn from_config(r: &crate::config::RoutineConfig) -> RoutineSpec {
+        RoutineSpec {
+            name: r.name.clone(),
+            per_day: r.per_day,
+            per_week: r.per_week,
+            minutes: r.minutes,
+            hours: r.windows(),
+            rest_days: r.rest_days,
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct RoutineOutput {
+    pub blocks: Vec<(String, Iv)>,
+    /// (routine, day, or Monday of the week for weekly ones, sessions not placed)
+    pub shortfall: Vec<(String, NaiveDate, u32)>,
+}
+
+fn monday(d: NaiveDate) -> NaiveDate {
+    d - Duration::days(d.weekday().num_days_from_monday() as i64)
+}
+
+/// Place the missing routine blocks over the next `days` days. `existing`:
+/// planned or done blocks, earlier days of the current week included. Weekly
+/// routines come first and are spread over the days left in the week; a day
+/// holds at most one block of a weekly routine. Blocks start in the first free
+/// slot of their hours that fits them whole.
+pub fn schedule_routines(input: &Input, specs: &[RoutineSpec], existing: &[(String, Iv)], days: i64) -> RoutineOutput {
+    let tz = input.tz;
+    let today = input.now.with_timezone(&tz).date_naive();
+    let horizon: Vec<NaiveDate> = (0..days.max(1)).map(|i| today + Duration::days(i)).collect();
+    let last = *horizon.last().unwrap_or(&today);
+    let day_of = |iv: &Iv| iv.start.with_timezone(&tz).date_naive();
+    let mut busy = input.busy.clone();
+    let mut out = RoutineOutput::default();
+    let mut order: Vec<&RoutineSpec> = specs.iter().collect();
+    order.sort_by_key(|r| r.per_week == 0);
+    for r in order {
+        let hours = r.hours.clone().unwrap_or_else(|| input.work.to_vec());
+        let mut mine: Vec<NaiveDate> =
+            existing.iter().filter(|(n, _)| *n == r.name).map(|(_, iv)| day_of(iv)).collect();
+        let fit = |d: NaiveDate, busy: &[Iv]| -> Option<Iv> {
+            let inp = Input {
+                now: input.now,
+                tz,
+                work: &hours,
+                protected: input.protected,
+                busy: busy.to_vec(),
+                kept: input.kept.clone(),
+                settings: input.settings.clone(),
+            };
+            free_for_day(&inp, d)
+                .into_iter()
+                .find(|f| f.minutes() >= r.minutes)
+                .map(|f| Iv { start: f.start, end: f.start + Duration::minutes(r.minutes) })
+        };
+        if r.per_day > 0 {
+            for d in &horizon {
+                let have = mine.iter().filter(|m| *m == d).count() as u32;
+                for _ in have..r.per_day {
+                    match fit(*d, &busy) {
+                        Some(iv) => {
+                            busy.push(iv);
+                            mine.push(*d);
+                            out.blocks.push((r.name.clone(), iv));
+                        }
+                        // Today may simply be over: only later days are reported.
+                        None if *d > today => out.shortfall.push((r.name.clone(), *d, 1)),
+                        None => {}
+                    }
+                }
+            }
+            continue;
+        }
+        let mut weeks: Vec<NaiveDate> = horizon.iter().map(|d| monday(*d)).collect();
+        weeks.dedup();
+        for ws in weeks {
+            let have = mine.iter().filter(|m| monday(**m) == ws).count() as u32;
+            let need = r.per_week.saturating_sub(have);
+            let cands: Vec<NaiveDate> = horizon.iter().copied().filter(|d| monday(*d) == ws).collect();
+            if need == 0 || cands.is_empty() {
+                continue;
+            }
+            let spacing = cands.len() as f64 / need as f64;
+            let mut missing = 0;
+            for i in 0..need {
+                let ideal = ((i as f64 + 0.5) * spacing).floor() as i64;
+                let mut placed = false;
+                for k in 0..cands.len() as i64 * 2 {
+                    let off = if k % 2 == 0 { k / 2 } else { -(k / 2 + 1) };
+                    let Some(d) = usize::try_from(ideal + off).ok().and_then(|j| cands.get(j)).copied() else {
+                        continue;
+                    };
+                    if mine.iter().any(|m| (d - *m).num_days().abs() <= r.rest_days) {
+                        continue;
+                    }
+                    if let Some(iv) = fit(d, &busy) {
+                        busy.push(iv);
+                        mine.push(d);
+                        out.blocks.push((r.name.clone(), iv));
+                        placed = true;
+                        break;
+                    }
+                }
+                if !placed {
+                    missing += 1;
+                }
+            }
+            // A week cut by the horizon is completed at a later run.
+            if missing > 0 && ws + Duration::days(6) <= last {
+                out.shortfall.push((r.name.clone(), ws, missing));
+            }
+        }
+    }
+    out.blocks.sort_by_key(|(_, iv)| *iv);
+    out
+}
+
+#[derive(Debug, Clone)]
+pub struct RoutineBlock {
+    pub id: i64,
+    pub routine: String,
+    pub iv: Iv,
+    pub status: String,
+    pub gcal_id: Option<String>,
+}
+
+pub fn routine_blocks_between(
+    brain: &Brain,
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+    statuses: &[&str],
+) -> Result<Vec<RoutineBlock>> {
+    let mut st = brain.conn.prepare(
+        "SELECT id, routine, start, end, status, gcal_id FROM routine_blocks WHERE end > ?1 AND start < ?2 ORDER BY start",
+    )?;
+    let rows: Vec<(i64, String, String, String, String, Option<String>)> = st
+        .query_map([ts(from), ts(to)], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    rows.into_iter()
+        .filter(|r| statuses.contains(&r.4.as_str()))
+        .map(|(id, routine, s, e, status, gcal_id)| {
+            Ok(RoutineBlock { id, routine, iv: Iv { start: parse_ts(&s)?, end: parse_ts(&e)? }, status, gcal_id })
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
 // Workflow: diff against stored sessions, preview, apply.
 
 #[derive(Debug, Clone)]
@@ -256,11 +422,22 @@ pub struct PlanDiff {
     pub missed: Vec<i64>,
     pub shortfall: Vec<(i64, i64)>,
     pub assumed_estimates: Vec<i64>,
+    /// Routine blocks to create (routine, interval).
+    pub routine_create: Vec<(String, Iv)>,
+    pub routine_cancel: Vec<(i64, String)>,
+    /// Past planned routine blocks: counted as done (deleting the event cancels one).
+    pub routine_done: Vec<i64>,
+    pub routine_shortfall: Vec<(String, NaiveDate, u32)>,
 }
 
 impl PlanDiff {
     pub fn is_empty(&self) -> bool {
-        self.create.is_empty() && self.cancel.is_empty() && self.missed.is_empty()
+        self.create.is_empty()
+            && self.cancel.is_empty()
+            && self.missed.is_empty()
+            && self.routine_create.is_empty()
+            && self.routine_cancel.is_empty()
+            && self.routine_done.is_empty()
     }
 }
 
@@ -362,6 +539,71 @@ pub fn compute(brain: &Brain) -> Result<PlanDiff> {
         }
     }
     plan_tasks.sort_by_key(|t| t.id);
+
+    // Routines first: their blocks are then busy time for the tasks.
+    let mut busy = busy;
+    let routine_end = day_end(brain.tz, today + Duration::days(ROUTINE_DAYS.min(set.horizon_days).max(1) - 1));
+    let blocks = routine_blocks_between(
+        brain,
+        brain.day_start(monday(today)),
+        horizon_end + Duration::days(60),
+        &["planned", "done"],
+    )?;
+    let mut existing: Vec<(String, Iv)> = vec![];
+    for b in blocks {
+        if b.status == "done" {
+            existing.push((b.routine, b.iv));
+            continue;
+        }
+        if b.iv.end <= now {
+            diff.routine_done.push(b.id);
+            existing.push((b.routine, b.iv));
+            continue;
+        }
+        if b.iv.start < now {
+            existing.push((b.routine.clone(), b.iv));
+            busy.push(b.iv);
+            continue;
+        }
+        let d = b.iv.start.with_timezone(&brain.tz).date_naive();
+        let reason = if brain.cfg.routine(&b.routine).is_none() {
+            Some("routine removed from the config")
+        } else if busy.iter().any(|x| x.overlaps(&b.iv)) {
+            Some("conflicts with a calendar event")
+        } else if existing.iter().any(|(_, x)| x.overlaps(&b.iv)) {
+            Some("overlaps another routine block")
+        } else if protected
+            .iter()
+            .any(|w| w.day == d.weekday() && local_iv(brain.tz, d, w).is_some_and(|p| p.overlaps(&b.iv)))
+        {
+            Some("inside protected time")
+        } else {
+            None
+        };
+        match reason {
+            Some(r) => diff.routine_cancel.push((b.id, r.into())),
+            None => existing.push((b.routine, b.iv)),
+        }
+    }
+    let specs: Vec<RoutineSpec> = brain.cfg.routines.iter().map(RoutineSpec::from_config).collect();
+    if !specs.is_empty() {
+        let rin = Input {
+            now,
+            tz: brain.tz,
+            work: &work,
+            protected: &protected,
+            busy: busy.clone(),
+            kept: kept.clone(),
+            settings: set.clone(),
+        };
+        let days = ((routine_end - day_end(brain.tz, today)).num_days() + 1).max(1);
+        let r = schedule_routines(&rin, &specs, &existing, days);
+        diff.routine_create = r.blocks;
+        diff.routine_shortfall = r.shortfall;
+    }
+    busy.extend(existing.iter().filter(|(_, iv)| iv.end > now).map(|(_, iv)| *iv));
+    busy.extend(diff.routine_create.iter().map(|(_, iv)| *iv));
+
     let input = Input { now, tz: brain.tz, work: &work, protected: &protected, busy, kept, settings: set };
     let out = schedule(&input, &plan_tasks);
     diff.create = out.blocks;
@@ -416,6 +658,40 @@ pub fn apply(brain: &Brain, diff: &PlanDiff, actor: &str) -> Result<Vec<i64>> {
             Some(Undo::CancelSessions { ids: created.clone() }),
         )?;
     }
+    for id in &diff.routine_done {
+        tx.execute("UPDATE routine_blocks SET status='done' WHERE id=?1 AND status='planned'", [id])?;
+    }
+    let cancel_ids: Vec<i64> = diff.routine_cancel.iter().map(|(id, _)| *id).collect();
+    for id in &cancel_ids {
+        tx.execute("UPDATE routine_blocks SET status='cancelled' WHERE id=?1 AND status='planned'", [id])?;
+    }
+    if !cancel_ids.is_empty() {
+        let why: Vec<String> = diff.routine_cancel.iter().map(|(id, r)| format!("#{id}: {r}")).collect();
+        actions::log(
+            &tx,
+            actor,
+            "routine_cancelled",
+            &why.join("; "),
+            Some(Undo::RestoreRoutineBlocks { ids: cancel_ids }),
+        )?;
+    }
+    let mut routine_ids = vec![];
+    for (name, iv) in &diff.routine_create {
+        tx.execute(
+            "INSERT INTO routine_blocks(routine, start, end, status, created_at) VALUES (?1, ?2, ?3, 'planned', ?4)",
+            params![name, ts(iv.start), ts(iv.end), ts(Utc::now())],
+        )?;
+        routine_ids.push(tx.last_insert_rowid());
+    }
+    if !routine_ids.is_empty() {
+        actions::log(
+            &tx,
+            actor,
+            "routine_planned",
+            &format!("{} routine block(s) planned", routine_ids.len()),
+            Some(Undo::CancelRoutineBlocks { ids: routine_ids }),
+        )?;
+    }
     tx.commit()?;
     Ok(created)
 }
@@ -441,8 +717,19 @@ pub fn diff_text(brain: &Brain, diff: &PlanDiff) -> String {
     for (id, why) in &diff.cancel {
         s.push_str(&format!("  - cancel session #{id}: {why}\n"));
     }
+    for (id, why) in &diff.routine_cancel {
+        s.push_str(&format!("  - cancel routine block #{id}: {why}\n"));
+    }
+    for (name, iv) in &diff.routine_create {
+        s.push_str(&format!("  + {}  {name} (routine)\n", fmt_iv(brain, iv)));
+    }
     for (tid, iv) in &diff.create {
         s.push_str(&format!("  + {}  {} (#{tid})\n", fmt_iv(brain, iv), task_title(brain, *tid)));
+    }
+    for (name, d, n) in &diff.routine_shortfall {
+        let weekly = brain.cfg.routine(name).is_some_and(|r| r.per_week > 0);
+        let when = if weekly { format!("the week of {}", d.format("%d/%m")) } else { d.format("%a %d/%m").to_string() };
+        s.push_str(&format!("  ⚠ {name}: {n} block(s) found no free time in {when}\n"));
     }
     for (tid, m) in &diff.shortfall {
         s.push_str(&format!(
@@ -517,6 +804,17 @@ pub fn agenda_text(brain: &Brain, date: NaiveDate) -> Result<String> {
                 brain.local(s.iv.end).format("%H:%M"),
                 task_title(brain, s.task_id),
                 s.id
+            ),
+        ));
+    }
+    for b in routine_blocks_between(brain, from, to, &["planned", "done"])? {
+        entries.push((
+            b.iv.start,
+            format!(
+                "{}-{}  ● {} (routine)",
+                brain.local(b.iv.start).format("%H:%M"),
+                brain.local(b.iv.end).format("%H:%M"),
+                b.routine
             ),
         ));
     }

@@ -43,6 +43,12 @@ pub enum Undo {
     RestoreSessions {
         ids: Vec<i64>,
     },
+    CancelRoutineBlocks {
+        ids: Vec<i64>,
+    },
+    RestoreRoutineBlocks {
+        ids: Vec<i64>,
+    },
     /// Put back a deleted task (all its columns) and its work sessions.
     RestoreDeletedTask {
         task: Vec<(String, serde_json::Value)>,
@@ -260,6 +266,16 @@ pub fn undo(conn: &Connection, id: i64) -> Result<String> {
         Undo::RestoreSessions { ids } => {
             for s in ids {
                 tx.execute("UPDATE sessions SET status='planned' WHERE id=?1 AND status='cancelled'", [s])?;
+            }
+        }
+        Undo::CancelRoutineBlocks { ids } => {
+            for b in ids {
+                tx.execute("UPDATE routine_blocks SET status='cancelled' WHERE id=?1 AND status='planned'", [b])?;
+            }
+        }
+        Undo::RestoreRoutineBlocks { ids } => {
+            for b in ids {
+                tx.execute("UPDATE routine_blocks SET status='planned' WHERE id=?1 AND status='cancelled'", [b])?;
             }
         }
         Undo::AgendaEvent { .. } => bail!("action #{id} changed a Google calendar: undo it with `sb undo {id}`"),

@@ -355,6 +355,20 @@ CREATE TABLE cal_proposals(
 );
 CREATE INDEX cal_proposals_status ON cal_proposals(status);
 "#,
+    r#"
+-- Blocks of the routines ([[routines]]: sport, languages…), placed by the
+-- planner before tasks and pushed to the Second Brain calendar.
+CREATE TABLE routine_blocks(
+  id INTEGER PRIMARY KEY,
+  routine TEXT NOT NULL,
+  start TEXT NOT NULL,
+  end TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('planned','done','missed','cancelled')),
+  gcal_id TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX routine_blocks_start ON routine_blocks(start);
+"#,
 ];
 
 pub fn open(path: &Path) -> Result<Connection> {

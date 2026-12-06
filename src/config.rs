@@ -32,6 +32,8 @@ pub struct Config {
     pub accounts: Vec<AccountConfig>,
     /// Calendars of connected accounts (`[[calendars]]`): busy time, events, edits.
     pub calendars: Vec<CalendarSource>,
+    /// Recurring blocks placed by the planner before tasks (`[[routines]]`): sport, languages…
+    pub routines: Vec<RoutineConfig>,
 }
 
 impl Default for Config {
@@ -51,6 +53,7 @@ impl Default for Config {
             mail: MailConfig::default(),
             accounts: vec![],
             calendars: vec![],
+            routines: vec![],
         }
     }
 }
@@ -474,6 +477,58 @@ impl Default for CalendarSource {
     }
 }
 
+/// A recurring block (`[[routines]]`): `per_day` or `per_week` sessions of `minutes`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct RoutineConfig {
+    pub name: String,
+    /// Sessions each day (0: weekly routine).
+    pub per_day: u32,
+    /// Sessions each week, Monday to Sunday (0: daily routine).
+    pub per_week: u32,
+    pub minutes: i64,
+    /// When it may be placed, `[schedule]` window syntax; empty: the work hours.
+    pub hours: Vec<String>,
+    /// Days left free between two sessions of a weekly routine.
+    pub rest_days: i64,
+}
+
+impl Default for RoutineConfig {
+    fn default() -> Self {
+        RoutineConfig { name: String::new(), per_day: 0, per_week: 0, minutes: 30, hours: vec![], rest_days: 0 }
+    }
+}
+
+impl RoutineConfig {
+    pub fn validate(&self) -> Result<()> {
+        let n = &self.name;
+        if n.trim().is_empty() || n.chars().count() > 40 {
+            bail!("routines: a name of 1-40 characters is needed");
+        }
+        if (self.per_day == 0) == (self.per_week == 0) {
+            bail!("routine '{n}': set either per_day or per_week");
+        }
+        if self.per_day > 3 || self.per_week > 14 {
+            bail!("routine '{n}': at most 3 per day or 14 per week");
+        }
+        if !(10..=240).contains(&self.minutes) {
+            bail!("routine '{n}': minutes must be between 10 and 240");
+        }
+        if !(0..=3).contains(&self.rest_days) {
+            bail!("routine '{n}': rest_days must be between 0 and 3");
+        }
+        for h in &self.hours {
+            parse_window(h).with_context(|| format!("routine '{n}'"))?;
+        }
+        Ok(())
+    }
+
+    /// Placement windows (None: use the work hours).
+    pub fn windows(&self) -> Option<Vec<Window>> {
+        (!self.hours.is_empty()).then(|| self.hours.iter().filter_map(|s| parse_window(s).ok()).flatten().collect())
+    }
+}
+
 pub const ACCOUNT_KINDS: &[&str] = &["google"];
 pub const GOOGLE_SERVICES: &[&str] = &["mail", "calendar"];
 
@@ -551,7 +606,18 @@ impl Config {
                 bail!("calendar '{name}' is listed twice");
             }
         }
+        let mut names = std::collections::HashSet::new();
+        for r in &self.routines {
+            r.validate()?;
+            if !names.insert(r.name.as_str()) {
+                bail!("routine '{}' is listed twice", r.name);
+            }
+        }
         Ok(())
+    }
+
+    pub fn routine(&self, name: &str) -> Option<&RoutineConfig> {
+        self.routines.iter().find(|r| r.name == name)
     }
 
     /// Calendars configured for one account.
@@ -758,6 +824,19 @@ max_calls_per_pass = 6
 # kind = "course"        # course, exam, sport, work, other…
 # titles = true          # false: busy time only (free/busy, no title ever read)
 # edit = false           # true: the app may create, move and cancel events here
+
+# Routines: placed by `sb plan` before tasks, in the Second Brain calendar.
+# [[routines]]
+# name = "Sport"
+# per_week = 3
+# minutes = 90
+# rest_days = 1          # a free day between two sessions
+# hours = ["daily 10:00-21:00"]
+#
+# [[routines]]
+# name = "Language"
+# per_day = 1
+# minutes = 30
 "#;
 
 #[cfg(test)]
@@ -818,6 +897,21 @@ mod tests {
         assert!(parse("[[calendars]]\naccount = \"p\"\nname = \" \"\n").is_err());
         let twice = "[[calendars]]\naccount = \"p\"\nname = \"X\"\n";
         assert!(parse(&format!("{twice}{twice}")).is_err());
+    }
+
+    #[test]
+    fn checks_routines() {
+        let parse = |t: &str| toml::from_str::<Config>(t).unwrap().validate();
+        parse("[[routines]]\nname = \"Sport\"\nper_week = 3\nminutes = 90\nrest_days = 1\nhours = [\"daily 10:00-21:00\"]\n")
+            .unwrap();
+        let c: Config = toml::from_str("[[routines]]\nname = \"L\"\nper_day = 1\n").unwrap();
+        assert_eq!(c.routine("L").unwrap().minutes, 30);
+        assert!(c.routine("L").unwrap().windows().is_none());
+        assert!(parse("[[routines]]\nname = \"x\"\n").is_err());
+        assert!(parse("[[routines]]\nname = \"x\"\nper_day = 1\nper_week = 2\n").is_err());
+        assert!(parse("[[routines]]\nname = \"x\"\nper_day = 1\nminutes = 5\n").is_err());
+        assert!(parse("[[routines]]\nname = \"x\"\nper_day = 1\nhours = [\"someday\"]\n").is_err());
+        assert!(parse("[[routines]]\nname = \"x\"\nper_day = 1\n[[routines]]\nname = \"x\"\nper_week = 1\n").is_err());
     }
 
     #[test]
