@@ -687,10 +687,10 @@ mod tests {
     fn resolves_names_without_case_or_accents() {
         let cals = vec![
             CalInfo { id: "me@x".into(), name: "me@x".into(), primary: true, access: "owner".into() },
-            CalInfo { id: "c1".into(), name: "Éval".into(), primary: false, access: "owner".into() },
+            CalInfo { id: "c1".into(), name: "Réunions".into(), primary: false, access: "owner".into() },
         ];
         assert_eq!(resolve(&cals, "primary").as_deref(), Some("me@x"));
-        assert_eq!(resolve(&cals, "eval").as_deref(), Some("c1"));
+        assert_eq!(resolve(&cals, "reunions").as_deref(), Some("c1"));
         assert_eq!(resolve(&cals, "Sport"), None);
     }
 }
