@@ -213,7 +213,8 @@ pub fn sync_account(brain: &Brain, account: &str, api: &dyn MailApi) -> Result<S
         if total > 20 && i % 20 == 0 {
             crate::ui::status(format!("Reading mail '{account}' · {i}/{total}"));
         }
-        let m = api.metadata(id)?;
+        // Deleted between the listing and now: nothing to read.
+        let Some(m) = api.metadata(id)? else { continue };
         let d = sorter.decide(brain, &m);
         count(&mut rep, &d);
         if d.store {
@@ -990,11 +991,12 @@ pub fn reclassify<'a>(brain: &Brain, api_for: Option<&MailboxFor<'a>>) -> Result
         }
         let fresh = match api_for.and_then(|f| f(&account)) {
             Some(api) => match api.metadata(&ext_id) {
-                Ok(m) => {
+                Ok(Some(m)) => {
                     rep.refetched += 1;
                     Some(m)
                 }
-                Err(_) => {
+                // Deleted in the mailbox, or unreachable: sorted from the stored headers.
+                Ok(None) | Err(_) => {
                     rep.failed += 1;
                     None
                 }
