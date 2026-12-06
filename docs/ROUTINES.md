@@ -43,3 +43,21 @@ minutes = 30                    # no hours: the work hours ([schedule] work_hour
 | `sb undo <id>` on a planning action | the blocks it created are cancelled |
 
 A past block counts as done (delete the event if you skipped it).
+
+## Revision before exams
+
+```toml
+[schedule]
+exam_revision_minutes = 360   # 0: off (default)
+exam_revision_days = 21
+```
+
+Each event of a calendar with `kind = "exam"` ([[calendars]]) in the next
+`exam_revision_days` gets a task "Revise: <exam>" (in French with
+`language = "fr"`), due the day before, estimated at `exam_revision_minutes`.
+The planner then books its sessions in free time like any dated task.
+
+- `sb plan` shows the tasks it would create; `sb plan --apply` creates them
+  (the daemon does it only with `calendar_writes = "auto"`).
+- One task per exam: one you finish or cancel is never created again.
+- When the exam moves, the open task's due date follows (logged, undoable).
