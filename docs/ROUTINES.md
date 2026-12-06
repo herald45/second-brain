@@ -2,7 +2,7 @@
 
 A routine is a recurring block (sport, a language, reading…) that the planner
 places **before** tasks, in free time, for the next 7 days. Its blocks go to the
-Second Brain calendar like work sessions.
+Second Brain calendar like work sessions, or to one of your own calendars.
 
 ```toml
 [[routines]]
@@ -64,3 +64,26 @@ The planner then books its sessions in free time like any dated task.
 - Less (or more) time for one exam: `sb task edit <id> --est 60`.
 - One task per exam: one you finish or cancel is never created again.
 - When the exam moves, the open task's due date follows (logged, undoable).
+
+## In your own calendars
+
+By default routine blocks and work sessions go to the Second Brain calendar.
+They can go to one of your calendars instead (a [[calendars]] entry with
+`edit = true`, see [AGENDAS.md](AGENDAS.md)):
+
+```toml
+[[routines]]
+name = "Sport"
+calendar = "perso/Sport"
+
+[schedule]
+sessions_calendar = "work/Self study"                 # all work sessions
+session_calendars = { "Side project" = "work/Projects" } # per project
+```
+
+- `sb plan --apply` writes them there (also `sb undo`, and the daemon in auto
+  mode); a cancelled block's event is deleted.
+- Moving or deleting one of them in Google works as in the Second Brain
+  calendar: the new time is kept, a deleted block stays free.
+- They are never counted as someone else's busy time, nor reported as calendar
+  changes.
