@@ -67,7 +67,8 @@ pub trait MailApi {
     fn search(&self, query: &str) -> Result<Vec<String>>;
     /// Messages added since `start`.
     fn history(&self, start: &str) -> Result<History, MailError>;
-    fn metadata(&self, id: &str) -> Result<Meta>;
+    /// Headers of a message (None: deleted since it was listed).
+    fn metadata(&self, id: &str) -> Result<Option<Meta>>;
     /// Plain text body (HTML reduced to text), read at processing time, never stored.
     fn body(&self, id: &str) -> Result<String>;
 }
@@ -126,10 +127,14 @@ impl MailApi for Gmail {
         }
     }
 
-    fn metadata(&self, id: &str) -> Result<Meta> {
+    fn metadata(&self, id: &str) -> Result<Option<Meta>> {
         // Every header: the sorting rules need routing and mailing-tool headers.
         let p = [("format", "metadata")];
-        Ok(parse_meta(&self.google.req("GET", &url(&format!("/messages/{}", seg(id)?), &p)?, None)?))
+        match self.google.req("GET", &url(&format!("/messages/{}", seg(id)?), &p)?, None) {
+            Ok(v) => Ok(Some(parse_meta(&v))),
+            Err(e) if e.to_string().contains("404 Not Found") => Ok(None),
+            Err(e) => Err(e),
+        }
     }
 
     fn body(&self, id: &str) -> Result<String> {
@@ -297,6 +302,8 @@ pub struct FakeMail {
     /// The checkpoint is the number of messages; `expired` simulates a too old one.
     pub expired: RefCell<bool>,
     pub body_calls: RefCell<HashMap<String, usize>>,
+    /// Listed but deleted before being read.
+    pub gone: RefCell<std::collections::HashSet<String>>,
 }
 
 impl FakeMail {
@@ -328,13 +335,11 @@ impl MailApi for FakeMail {
         })
     }
 
-    fn metadata(&self, id: &str) -> Result<Meta> {
-        self.messages
-            .borrow()
-            .iter()
-            .find(|(m, _)| m.id == id)
-            .map(|(m, _)| m.clone())
-            .ok_or_else(|| anyhow::anyhow!("no message {id}"))
+    fn metadata(&self, id: &str) -> Result<Option<Meta>> {
+        if self.gone.borrow().contains(id) {
+            return Ok(None);
+        }
+        Ok(self.messages.borrow().iter().find(|(m, _)| m.id == id).map(|(m, _)| m.clone()))
     }
 
     fn body(&self, id: &str) -> Result<String> {

@@ -368,3 +368,19 @@ fn zero_calls_per_pass_pauses_the_model() {
     assert_eq!(r.llm_calls, 0);
     assert!(log.lock().unwrap().is_empty());
 }
+
+#[test]
+fn a_mail_deleted_before_being_read_is_skipped() {
+    let d = tempfile::tempdir().unwrap();
+    let log: Log = Arc::default();
+    let brain = brain_with(d.path(), "local", log);
+    let mb = mailbox();
+    mail::sync_account(&brain, "perso", &mb).unwrap();
+    mb.push(meta("z1", "Prof <prof@school.example>", "[AB12] Gone", &["INBOX"]), "x");
+    mb.push(meta("z2", "Prof <prof@school.example>", "[AB12] Kept", &["INBOX"]), "x");
+    mb.gone.borrow_mut().insert("z1".into());
+    let r = mail::sync_account(&brain, "perso", &mb).unwrap();
+    assert_eq!(r.fetched, 1);
+    assert_eq!(one::<i64>(&brain, "SELECT count(*) FROM messages WHERE ext_id='z1'"), 0);
+    assert_eq!(one::<i64>(&brain, "SELECT count(*) FROM messages WHERE ext_id='z2'"), 1);
+}
