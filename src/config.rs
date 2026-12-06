@@ -338,13 +338,18 @@ pub struct MailConfig {
     pub rules: Vec<MailRule>,
     /// Watched senders (`[[mail.watch]]`): every incoming mail raises an alert.
     pub watch: Vec<MailWatch>,
+    /// Suggestions whose title or project contains one of these (case and accents
+    /// ignored) are dropped: topics that are not yours.
+    pub skip_suggestions: Vec<String>,
+    /// Undated suggestions older than this many days are dropped from the queue.
+    pub suggestion_days: i64,
 }
 
 /// Built-in categories: low-importance bulk mail, and anything else.
 pub const MAIL_NEWSLETTER: &str = "newsletter";
 pub const MAIL_OTHER: &str = "other";
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct MailCategory {
     /// Short id (letters, digits, `-`, `_`), e.g. "school-courses".
@@ -353,6 +358,14 @@ pub struct MailCategory {
     pub description: String,
     /// Private matters: one generic summary line, no detail, no suggestion text.
     pub minimal: bool,
+    /// Tasks may be suggested from this mail (false: summaries only, e.g. mass mailing lists).
+    pub suggest: bool,
+}
+
+impl Default for MailCategory {
+    fn default() -> Self {
+        MailCategory { id: String::new(), description: String::new(), minimal: false, suggest: true }
+    }
 }
 
 /// A deterministic rule: any listed criterion that matches gives the category.
@@ -410,6 +423,11 @@ impl MailConfig {
 
     pub fn is_minimal(&self, category: &str) -> bool {
         self.categories.iter().any(|c| c.id == category && c.minimal)
+    }
+
+    /// Tasks may be suggested from mail of this category (never from newsletters).
+    pub fn suggests(&self, category: &str) -> bool {
+        category != MAIL_NEWSLETTER && !self.categories.iter().any(|c| c.id == category && !c.suggest)
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -470,6 +488,8 @@ impl Default for MailConfig {
             categories: vec![],
             rules: vec![],
             watch: vec![],
+            skip_suggestions: vec![],
+            suggestion_days: 21,
         }
     }
 }
@@ -857,6 +877,10 @@ ignore_subjects = []
 # Sender domains or addresses kept as metadata only, never sent to the model.
 sensitive = []
 max_calls_per_pass = 6
+# Task suggestions dropped when their title or project contains one of these
+# (topics that are not yours); undated suggestions leave the queue after this many days.
+skip_suggestions = []
+suggestion_days = 21
 
 # Sender domain or address -> project.
 [mail.projects]
@@ -867,6 +891,7 @@ max_calls_per_pass = 6
 # id = "school"
 # description = "school news, campus, events"
 # minimal = false          # true: generic one-line summary only (health, family)
+# suggest = true           # false: summaries only, no task suggested (mass mailing lists)
 
 # Deterministic rules, checked before any model call (any criterion matches):
 # [[mail.rules]]

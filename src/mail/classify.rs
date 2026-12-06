@@ -243,8 +243,8 @@ mod tests {
             ..Default::default()
         };
         c.categories = vec![
-            MailCategory { id: "courses".into(), description: "my courses".into(), minimal: false },
-            MailCategory { id: "school".into(), description: "school news".into(), minimal: false },
+            MailCategory { id: "courses".into(), description: "my courses".into(), minimal: false, suggest: true },
+            MailCategory { id: "school".into(), description: "school news".into(), minimal: false, suggest: true },
         ];
         c.rules = vec![
             MailRule { category: "courses".into(), subject_prefix: vec!["[ab12]".into()], ..Default::default() },

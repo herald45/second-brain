@@ -337,8 +337,8 @@ fn mail_proposes_calendar_changes_only_after_acceptance() {
     let d = tempfile::tempdir().unwrap();
     let mut c = edit_cfg();
     c.mail.categories = vec![
-        MailCategory { id: "school".into(), description: "courses".into(), minimal: false },
-        MailCategory { id: "private".into(), description: "health".into(), minimal: true },
+        MailCategory { id: "school".into(), description: "courses".into(), minimal: false, suggest: true },
+        MailCategory { id: "private".into(), description: "health".into(), minimal: true, suggest: true },
     ];
     let prompts = Arc::new(std::sync::Mutex::new(vec![]));
     let log = prompts.clone();

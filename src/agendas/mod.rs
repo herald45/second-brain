@@ -9,6 +9,7 @@
 //! Writing (calendars with `edit = true` only) goes through proposals the user
 //! accepts, the actions log and undo: see `propose`.
 
+pub mod dedup;
 pub mod propose;
 pub mod push;
 pub mod revise;
@@ -388,6 +389,8 @@ pub struct SyncReport {
     pub changes: Vec<Change>,
     /// Busy time changed: the plan should be recomputed.
     pub busy_changed: bool,
+    /// Duplicate tasks cancelled, suggestions dropped (see `dedup`).
+    pub tidied: Vec<String>,
 }
 
 /// Accounts with the calendar service and at least one `[[calendars]]` entry.
@@ -484,6 +487,10 @@ pub fn sync(brain: &Brain, api_for: &AgendaFor) -> Result<SyncReport> {
         .collect();
     for s in stale {
         store_busy(brain, &s, &[])?;
+        rep.busy_changed = true;
+    }
+    rep.tidied = dedup::tidy(brain)?;
+    if rep.tidied.iter().any(|l| l.starts_with('#')) {
         rep.busy_changed = true;
     }
     Ok(rep)

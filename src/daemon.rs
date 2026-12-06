@@ -287,6 +287,7 @@ pub fn run_loop(
                         for c in &r.changes {
                             out.messages.push(format!("Calendar: {}", crate::agendas::change_line(brain, c)));
                         }
+                        out.messages.extend(r.tidied.iter().map(|l| format!("Calendar: {l}")));
                         if r.busy_changed {
                             out.replan = true;
                         }
@@ -445,6 +446,11 @@ fn after_ingest(brain: &Brain, r: ingest::IngestReport, out: &mut Outcome) {
     }
     if r.stats.tasks_created + r.stats.tasks_updated > 0 {
         out.replan = true;
+        // A task for an event already in your calendars is cancelled at once.
+        match crate::agendas::dedup::tidy(brain) {
+            Ok(lines) => out.messages.extend(lines.into_iter().map(|l| format!("Calendar: {l}"))),
+            Err(e) => tracing::warn!("duplicate check failed: {e:#}"),
+        }
     }
     out.messages.extend(r.stats.ignored.iter().map(|s| format!("Note: {s}")));
 }

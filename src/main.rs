@@ -583,6 +583,10 @@ fn run(cli: Cli) -> Result<()> {
             sp.done(&format!("Ingested ({} model call(s))", r.llm_calls));
             print_ingest(&r);
             let m = mail_pass(&brain);
+            match agendas::dedup::tidy(&brain) {
+                Ok(lines) => lines.iter().for_each(|l| println!("{l}")),
+                Err(e) => eprintln!("warning: duplicate check: {e:#}"),
+            }
             auto_connect(&brain, r.stats.entities_created);
             if r.stats.tasks_created + r.stats.tasks_updated + m > 0 {
                 google(&brain, true);
@@ -1290,6 +1294,9 @@ fn agenda_pass(brain: &Brain) {
             }
             for c in &r.changes {
                 println!("{}", agendas::change_line(brain, c));
+            }
+            for l in &r.tidied {
+                println!("{l}");
             }
         }
         Err(e) => eprintln!("warning: calendars not read: {e:#}"),
