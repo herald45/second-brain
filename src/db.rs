@@ -233,6 +233,152 @@ CREATE TABLE gtasks(
 -- Free-text description of a task (Markdown), synced with Google Tasks notes.
 ALTER TABLE tasks ADD COLUMN notes TEXT;
 "#,
+    r#"
+-- Messages from connected accounts (mail first). Never the body: metadata and a summary.
+-- status: pending (waits for the model) | done | skipped (newsletters…) | sensitive | failed
+CREATE TABLE messages(
+  id INTEGER PRIMARY KEY,
+  account TEXT NOT NULL,
+  source TEXT NOT NULL,
+  ext_id TEXT NOT NULL,
+  thread_id TEXT,
+  direction TEXT NOT NULL DEFAULT 'in',
+  sender TEXT NOT NULL DEFAULT '',
+  recipients TEXT NOT NULL DEFAULT '',
+  subject TEXT NOT NULL DEFAULT '',
+  received_at TEXT NOT NULL,
+  labels TEXT NOT NULL DEFAULT '',
+  snippet TEXT,
+  status TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  summary TEXT,
+  project TEXT,
+  sensitive INTEGER NOT NULL DEFAULT 0,
+  fetched_at TEXT NOT NULL,
+  processed_at TEXT,
+  UNIQUE(account, source, ext_id)
+);
+CREATE INDEX messages_received ON messages(received_at);
+CREATE INDEX messages_status ON messages(status);
+"#,
+    r#"
+-- Mail sorting. importance: normal | low | doubt (waits for the user's answer).
+-- watch: name of the watched group (alert = 1 for incoming mail of that group).
+-- routing: Delivered-To / X-Original-To and List-Id, kept to re-sort without the network.
+ALTER TABLE messages ADD COLUMN category TEXT;
+ALTER TABLE messages ADD COLUMN importance TEXT NOT NULL DEFAULT 'normal';
+ALTER TABLE messages ADD COLUMN watch TEXT;
+ALTER TABLE messages ADD COLUMN alert INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE messages ADD COLUMN routing TEXT NOT NULL DEFAULT '';
+ALTER TABLE messages ADD COLUMN action TEXT;
+ALTER TABLE messages ADD COLUMN action_due TEXT;
+CREATE INDEX messages_alert ON messages(alert, received_at);
+-- Rules learned from the user's answers (sender address or subject fragment).
+CREATE TABLE mail_rules(
+  id INTEGER PRIMARY KEY,
+  kind TEXT NOT NULL CHECK(kind IN ('sender','subject')),
+  value TEXT NOT NULL,
+  importance TEXT,
+  category TEXT,
+  created_at TEXT NOT NULL,
+  UNIQUE(kind, value)
+);
+-- Tasks and dated events read in mail: nothing is created before the user accepts.
+CREATE TABLE mail_suggestions(
+  id INTEGER PRIMARY KEY,
+  message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  item TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','accepted','rejected')),
+  created_at TEXT NOT NULL,
+  decided_at TEXT
+);
+"#,
+    r#"
+-- Events of the calendars listed in [[calendars]] with titles = true, over a
+-- window around today (re-read at each sync). The description is never stored.
+CREATE TABLE cal_events(
+  id INTEGER PRIMARY KEY,
+  account TEXT NOT NULL,
+  calendar TEXT NOT NULL,               -- name as configured
+  cal_id TEXT NOT NULL,                 -- Google calendar id
+  event_id TEXT NOT NULL,               -- Google id (instance id for a recurring event)
+  series_id TEXT,                       -- recurringEventId
+  title TEXT NOT NULL,
+  location TEXT,
+  start TEXT NOT NULL,
+  end TEXT NOT NULL,
+  all_day INTEGER NOT NULL DEFAULT 0,
+  busy INTEGER NOT NULL DEFAULT 1,      -- 0: marked "free" in Google
+  kind TEXT NOT NULL,
+  updated TEXT,
+  seen_at TEXT NOT NULL,
+  UNIQUE(account, cal_id, event_id)
+);
+CREATE INDEX cal_events_start ON cal_events(start);
+-- What changed in those calendars between two syncs (shown in briefings).
+CREATE TABLE cal_changes(
+  id INTEGER PRIMARY KEY,
+  account TEXT NOT NULL,
+  calendar TEXT NOT NULL,
+  event_id TEXT NOT NULL,
+  change TEXT NOT NULL CHECK(change IN ('new','moved','renamed','cancelled')),
+  title TEXT NOT NULL,
+  old_start TEXT,
+  new_start TEXT,
+  seen_at TEXT NOT NULL
+);
+CREATE INDEX cal_changes_seen ON cal_changes(seen_at);
+"#,
+    r#"
+-- Calendar changes waiting for the user (from mail, from a request, from the
+-- planner). Nothing is written in Google before the user accepts.
+CREATE TABLE cal_proposals(
+  id INTEGER PRIMARY KEY,
+  origin TEXT NOT NULL,                 -- mail | user | plan
+  message_id INTEGER REFERENCES messages(id) ON DELETE SET NULL,
+  op TEXT NOT NULL CHECK(op IN ('create','move','cancel')),
+  title TEXT NOT NULL,
+  kind TEXT,
+  start TEXT,                           -- new times (create, move)
+  end TEXT,
+  location TEXT,
+  old_start TEXT,                       -- the event to change, as the source said it
+  account TEXT,                         -- target calendar (configured name)
+  calendar TEXT,
+  cal_id TEXT,
+  event_id TEXT,                        -- target event (move, cancel)
+  note TEXT,                            -- why it cannot be applied as is
+  status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','applied','rejected')),
+  action_id INTEGER,
+  created_at TEXT NOT NULL,
+  decided_at TEXT
+);
+CREATE INDEX cal_proposals_status ON cal_proposals(status);
+"#,
+    r#"
+-- Blocks of the routines ([[routines]]: sport, languages…), placed by the
+-- planner before tasks and pushed to the Second Brain calendar.
+CREATE TABLE routine_blocks(
+  id INTEGER PRIMARY KEY,
+  routine TEXT NOT NULL,
+  start TEXT NOT NULL,
+  end TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('planned','done','missed','cancelled')),
+  gcal_id TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX routine_blocks_start ON routine_blocks(start);
+"#,
+    r#"
+-- Work sessions and routine blocks written in one of your own calendars
+-- ([[calendars]] with edit = true) instead of the Second Brain calendar.
+ALTER TABLE sessions ADD COLUMN ext_account TEXT;
+ALTER TABLE sessions ADD COLUMN ext_cal_id TEXT;
+ALTER TABLE sessions ADD COLUMN ext_event_id TEXT;
+ALTER TABLE routine_blocks ADD COLUMN ext_account TEXT;
+ALTER TABLE routine_blocks ADD COLUMN ext_cal_id TEXT;
+ALTER TABLE routine_blocks ADD COLUMN ext_event_id TEXT;
+"#,
 ];
 
 pub fn open(path: &Path) -> Result<Connection> {

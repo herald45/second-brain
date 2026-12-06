@@ -2,7 +2,8 @@
 //! with a timeout; timers are checked on wake-up and persisted in SQLite so a
 //! restart neither repeats nor skips daily jobs. The model is only invoked by
 //! ingestion of *changed* journal blocks (and optional consolidation), and never
-//! when `autonomy.daemon_llm = false`.
+//! when `autonomy.daemon_llm = false`. Mail is fetched every `mail.sync_minutes`
+//! without the model; `sb ingest` reads it.
 
 use crate::brain::Brain;
 use crate::config::parse_hhmm;
@@ -28,6 +29,11 @@ pub struct Outcome {
 
 /// Plan workflow honouring the autonomy policy.
 pub fn replan(brain: &Brain, be: Option<&calendar::Backend>) -> Result<Vec<String>> {
+    // Revision tasks for coming exams: created in auto mode, else shown with the plan proposal.
+    let needs = crate::agendas::revise::needs(brain)?;
+    if brain.cfg.autonomy.calendar_writes == "auto" && !needs.is_empty() {
+        crate::agendas::revise::apply(brain, &needs)?;
+    }
     let diff = planner::compute(brain)?;
     if diff.is_empty() {
         return Ok(vec![]);
@@ -39,6 +45,19 @@ pub fn replan(brain: &Brain, be: Option<&calendar::Backend>) -> Result<Vec<Strin
             match calendar::sync(brain, be, true) {
                 Ok(r) => msgs.push(format!("Calendar: {} created, {} removed", r.pushed, r.removed)),
                 Err(e) => msgs.push(format!("Calendar push failed, will retry: {e:#}")),
+            }
+        }
+        if !crate::agendas::agenda_accounts(brain).is_empty() {
+            let r = crate::agendas::connect_all(brain).and_then(|apis| {
+                crate::agendas::push::push(brain, &|id| apis.get(id).map(|a| a as &dyn crate::agendas::AgendaApi))
+            });
+            match r {
+                Ok(r) if r.created + r.removed + r.renamed > 0 => {
+                    msgs.push(format!("Your calendars: {} created, {} removed", r.created, r.removed))
+                }
+                Ok(r) if !r.errors.is_empty() => msgs.push(format!("Your calendars: {}", r.errors.join("; "))),
+                Ok(_) => {}
+                Err(e) => msgs.push(format!("Your calendars not updated, will retry: {e:#}")),
             }
         }
         Ok(msgs)
@@ -160,6 +179,8 @@ pub fn run(brain: &mut Brain) -> Result<()> {
     let mut last_poll = Instant::now();
     let mut last_hourly = Instant::now() - std::time::Duration::from_secs(3600);
     let mut last_cal = Instant::now() - std::time::Duration::from_secs(86_400);
+    let mut last_mail = Instant::now() - std::time::Duration::from_secs(86_400);
+    let mut last_agenda = Instant::now() - std::time::Duration::from_secs(86_400);
     let mut last_heartbeat = Instant::now();
     let mut dirty: BTreeSet<PathBuf> = BTreeSet::new();
     let mut last_event = Instant::now();
@@ -230,6 +251,52 @@ pub fn run(brain: &mut Brain) -> Result<()> {
                     Ok(_) => {}
                     Err(e) => tracing::warn!("Google Tasks sync failed (will retry): {e:#}"),
                 }
+            }
+        }
+
+        // Calendars of the accounts ([[calendars]]): read only, no model.
+        if !crate::agendas::agenda_accounts(brain).is_empty()
+            && last_agenda.elapsed().as_secs() >= brain.cfg.autonomy.calendar_sync_minutes.max(5) * 60
+        {
+            last_agenda = Instant::now();
+            match crate::agendas::connect_all(brain) {
+                Ok(apis) => match crate::agendas::sync(brain, &|id| {
+                    apis.get(id).map(|a| a as &dyn crate::agendas::AgendaApi)
+                }) {
+                    Ok(r) => {
+                        for c in r.calendars.iter().filter(|c| c.error.is_some()) {
+                            tracing::warn!("calendar {}/{}: {}", c.account, c.name, c.error.as_deref().unwrap_or(""));
+                        }
+                        for c in &r.changes {
+                            out.messages.push(format!("Calendar: {}", crate::agendas::change_line(brain, c)));
+                        }
+                        if r.busy_changed {
+                            out.replan = true;
+                        }
+                    }
+                    Err(e) => tracing::warn!("calendars sync failed (will retry): {e:#}"),
+                },
+                Err(e) => tracing::warn!("calendar accounts unavailable: {e:#}"),
+            }
+        }
+
+        // Mail: fetch only (no model). Reading with the model happens at ingestion time.
+        if brain.cfg.mail.enabled
+            && !crate::mail::mail_accounts(brain).is_empty()
+            && last_mail.elapsed().as_secs() >= brain.cfg.mail.sync_minutes.max(5) * 60
+        {
+            last_mail = Instant::now();
+            match crate::mail::connect_all(brain) {
+                Ok(apis) => {
+                    for (id, r) in crate::mail::sync_all(brain, &apis) {
+                        match r {
+                            Ok(r) if r.fetched > 0 => tracing::info!("mail {id}: {} new", r.fetched),
+                            Ok(_) => {}
+                            Err(e) => tracing::warn!("mail sync {id} failed (will retry): {e:#}"),
+                        }
+                    }
+                }
+                Err(e) => tracing::warn!("mail accounts unavailable: {e:#}"),
             }
         }
 

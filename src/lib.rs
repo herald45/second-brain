@@ -1,7 +1,9 @@
 //! Second Brain: an autonomous, token-efficient personal knowledge and
 //! productivity system. See README.md for the architecture overview.
 
+pub mod accounts;
 pub mod actions;
+pub mod agendas;
 pub mod api_reads;
 pub(crate) mod api_workspace;
 pub mod brain;
@@ -20,6 +22,7 @@ pub mod gtasks;
 pub mod inference;
 pub mod ingest;
 pub mod journal;
+pub mod mail;
 pub mod memory;
 pub mod notes;
 pub mod planner;

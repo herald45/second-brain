@@ -120,6 +120,9 @@ Every command: `sb help`, or page 4 of the dashboard. AI commands only run when 
 | :-- | :-- |
 | [Architecture & internals](docs/ARCHITECTURE.md) | memory model, guarantees, scheduler, providers, token costs, limitations |
 | [Google Calendar & Tasks](docs/GOOGLE_CALENDAR.md) | one-time OAuth setup |
+| [Accounts and mail](docs/MAIL.md) | Read-only Gmail: summaries and proposed tasks, nothing sent |
+| [Calendars of your accounts](docs/AGENDAS.md) | Courses, exams, work calendars as busy time; changes detected |
+| [Routines](docs/ROUTINES.md) | Sport, languages: recurring blocks placed before tasks |
 | [Android setup and journal sync](docs/SYNC.md) | Connect the phone to your own service and sync the journal through Git |
 | [Security](SECURITY.md) | what is stored where, what reaches the model |
 | [Privacy](PRIVACY.md) | what the app does with Google data |

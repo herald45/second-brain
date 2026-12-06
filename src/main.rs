@@ -2,7 +2,8 @@ use anyhow::{Context, Result};
 use clap::{CommandFactory, Parser, Subcommand};
 use second_brain::ui::Spinner;
 use second_brain::{
-    Brain, actions, briefing, calendar, connect, consolidate, daemon, graph, ingest, planner, retrieval, sync, tasks,
+    Brain, accounts, actions, agendas, briefing, calendar, connect, consolidate, daemon, graph, ingest, mail, planner,
+    retrieval, sync, tasks,
 };
 use std::path::PathBuf;
 
@@ -123,6 +124,12 @@ enum Cmd {
     /// Task commands
     #[command(subcommand)]
     Task(TaskCmd),
+    /// Connected accounts (Google…): list, add, connect
+    #[command(subcommand)]
+    Account(AccountCmd),
+    /// Mail (read only): sync, read with the model, list, mark sensitive
+    #[command(subcommand)]
+    Mail(MailCmd),
     /// Show the agenda for today (or --date / tomorrow)
     Today {
         #[arg(long)]
@@ -150,6 +157,9 @@ enum Cmd {
     /// Google Calendar
     #[command(subcommand)]
     Calendar(CalCmd),
+    /// Calendars of your accounts ([[calendars]]): read, list events and changes
+    #[command(subcommand)]
+    Agenda(AgendaCmd),
     /// Inspect memory
     Memory {
         /// profile | episodic | knowledge | decision | idea | goal
@@ -224,6 +234,165 @@ enum TaskCmd {
     Show { id: i64 },
     /// Delete task <id> for good (also from Google); `sb undo` brings it back
     Delete { id: i64 },
+}
+
+#[derive(Subcommand)]
+enum AgendaCmd {
+    /// Calendars available in each account (names to put in [[calendars]])
+    Calendars {
+        #[arg(long)]
+        account: Option<String>,
+    },
+    /// Read the configured calendars now (no model call)
+    Sync,
+    /// Events of the configured calendars
+    List {
+        #[arg(long, default_value_t = 7)]
+        days: i64,
+    },
+    /// What changed in these calendars (moved, cancelled, new)
+    Changes {
+        #[arg(long, default_value_t = 7)]
+        days: i64,
+    },
+    /// Add, move or cancel events by saying it (one small model call):
+    /// sb agenda add "atelier jeudi 18h-20h" · "le cours de maths de lundi passe à mardi 10h"
+    Add {
+        #[arg(required = true)]
+        text: Vec<String>,
+        /// Calendar of new events: account/name (else the editable calendar of their kind)
+        #[arg(long)]
+        cal: Option<String>,
+        /// Apply at once (still logged and undoable)
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Revision tasks for the coming exams (kind = "exam"); --apply creates them
+    Revise {
+        #[arg(long)]
+        apply: bool,
+    },
+    /// Calendar changes waiting for you (from mail, requests, the planner)
+    Review,
+    /// Apply proposals <id>... in Google (only calendars with edit = true)
+    Accept {
+        #[arg(value_parser = proposal_id, required = true)]
+        ids: Vec<i64>,
+    },
+    /// Drop proposals <id>...
+    Reject {
+        #[arg(value_parser = proposal_id, required = true)]
+        ids: Vec<i64>,
+    },
+}
+
+fn proposal_id(v: &str) -> Result<i64, String> {
+    v.strip_prefix('c').unwrap_or(v).parse().map_err(|_| format!("not a proposal id: {v}"))
+}
+
+#[derive(Subcommand)]
+enum AccountCmd {
+    /// List accounts, their services and whether they are connected
+    List,
+    /// Add an account to config.toml (then connect it with `sb account auth <id>`)
+    Add {
+        /// Short name: perso, pro, junior…
+        id: String,
+        /// Provider
+        #[arg(long, default_value = "google")]
+        kind: String,
+        /// Services, comma separated: mail, calendar
+        #[arg(long, default_value = "mail", value_delimiter = ',')]
+        services: Vec<String>,
+        /// Free description
+        #[arg(long, default_value = "")]
+        label: String,
+    },
+    /// Connect an account in the browser (read-only access for its services)
+    Auth { id: String },
+}
+
+#[derive(Subcommand)]
+enum MailCmd {
+    /// Fetch new mail of connected accounts (no model call)
+    Sync {
+        /// Only this account
+        #[arg(long)]
+        account: Option<String>,
+    },
+    /// Sort pending mail with the model: category, importance, summary, suggestions (batched)
+    Process,
+    /// List mail of the last days
+    List {
+        #[arg(long, default_value_t = 2)]
+        days: i64,
+        #[arg(long)]
+        account: Option<String>,
+        /// pending | done | skipped | sensitive | failed
+        #[arg(long)]
+        status: Option<String>,
+        #[arg(long)]
+        category: Option<String>,
+        /// normal | low | doubt
+        #[arg(long)]
+        importance: Option<String>,
+    },
+    /// What waits for your answer: maybe-unimportant mail and suggested tasks/events
+    Review,
+    /// Accept suggestions <id>... (the task or dated event is created)
+    Accept {
+        #[arg(value_parser = suggestion_id)]
+        ids: Vec<i64>,
+    },
+    /// Reject suggestions <id>...
+    Reject {
+        #[arg(value_parser = suggestion_id)]
+        ids: Vec<i64>,
+    },
+    /// Mail <id> is unimportant; --sender / --pattern make it a lasting rule
+    Low {
+        id: i64,
+        #[arg(long)]
+        sender: bool,
+        #[arg(long)]
+        pattern: Option<String>,
+    },
+    /// Mail <id> matters; --sender / --pattern make it a lasting rule
+    Keep {
+        id: i64,
+        #[arg(long)]
+        sender: bool,
+        #[arg(long)]
+        pattern: Option<String>,
+    },
+    /// Put mail <id> in <category>; --sender / --pattern make it a lasting rule
+    Move {
+        id: i64,
+        category: String,
+        #[arg(long)]
+        sender: bool,
+        #[arg(long)]
+        pattern: Option<String>,
+    },
+    /// Alerts from watched senders
+    Alerts {
+        #[arg(long, default_value_t = 7)]
+        days: i64,
+    },
+    /// Sort stored mail again with the current rules (--refetch: re-read headers, no body)
+    Reclassify {
+        #[arg(long)]
+        refetch: bool,
+    },
+    /// Mark mail <id> sensitive: details erased, never sent to the model
+    Sensitive {
+        id: i64,
+        /// Also every past and future mail from the same sender
+        #[arg(long)]
+        sender: bool,
+    },
+    /// Accounts, last sync and counts
+    Status,
 }
 
 #[derive(Subcommand)]
@@ -378,6 +547,9 @@ fn run(cli: Cli) -> Result<()> {
             | Cmd::Briefing { .. }
             | Cmd::Session { .. }
             | Cmd::Calendar(_)
+            | Cmd::Agenda(_)
+            | Cmd::Account(_)
+            | Cmd::Mail(_)
             | Cmd::Memory { retract: Some(_), .. }
             | Cmd::Undo { .. }
             | Cmd::Consolidate { .. }
@@ -404,8 +576,9 @@ fn run(cli: Cli) -> Result<()> {
             let r = if paths.is_empty() { ingest::ingest_all(&brain)? } else { ingest::ingest_paths(&brain, &paths)? };
             sp.done(&format!("Ingested ({} model call(s))", r.llm_calls));
             print_ingest(&r);
+            let m = mail_pass(&brain);
             auto_connect(&brain, r.stats.entities_created);
-            if r.stats.tasks_created + r.stats.tasks_updated > 0 {
+            if r.stats.tasks_created + r.stats.tasks_updated + m > 0 {
                 google(&brain, true);
             }
         }
@@ -714,12 +887,25 @@ fn run(cli: Cli) -> Result<()> {
             print!("{}", planner::agenda_text(&brain, d)?);
         }
         Cmd::Plan { apply } => {
+            agenda_pass(&brain);
+            let needs = agendas::revise::needs(&brain)?;
+            if !needs.is_empty() {
+                println!("{}", if apply { "Exam revision:" } else { "Exam revision (with --apply):" });
+                for n in &needs {
+                    println!("  + {}", n.describe());
+                }
+                if apply {
+                    agendas::revise::apply(&brain, &needs)?;
+                }
+            }
             let diff = planner::compute(&brain)?;
             println!("{}", if apply { "Applying plan:" } else { "Proposed plan (dry run - use --apply to commit):" });
             print!("{}", planner::diff_text(&brain, &diff));
-            if apply && !diff.is_empty() {
-                let created = planner::apply(&brain, &diff, "user")?;
-                println!("saved: {} new session(s); undo with `sb log` + `sb undo <id>`", created.len());
+            if apply {
+                if !diff.is_empty() {
+                    let created = planner::apply(&brain, &diff, "user")?;
+                    println!("saved: {} new session(s); undo with `sb log` + `sb undo <id>`", created.len());
+                }
                 match calendar::Backend::google(&brain)? {
                     Some(be) => {
                         let sp = Spinner::start("Google Calendar");
@@ -732,6 +918,7 @@ fn run(cli: Cli) -> Result<()> {
                     }
                     None => println!("calendar not connected: sessions stored locally only"),
                 }
+                agenda_push(&brain);
             }
         }
         Cmd::Briefing { date, llm } => {
@@ -742,6 +929,9 @@ fn run(cli: Cli) -> Result<()> {
             println!("{md}\nwritten to {}", p.display());
         }
         Cmd::Session { id, status } => println!("{}", planner::mark_session(&brain, id, &status)?),
+        Cmd::Account(c) => account_cmd(&brain, c)?,
+        Cmd::Mail(c) => mail_cmd(&brain, c)?,
+        Cmd::Agenda(c) => agenda_cmd(&brain, c)?,
         Cmd::Calendar(c) => match c {
             CalCmd::Auth { reset, events } => {
                 if events && !brain.cfg.calendar.events_access {
@@ -901,10 +1091,18 @@ undo: sb calendar restore {}",
                 );
             }
         }
+        Cmd::Undo { id } if agendas::propose::is_agenda_action(&brain, id)? => {
+            let apis = agendas::connect_all(&brain)?;
+            let api_for = |a: &str| apis.get(a).map(|x| x as &dyn agendas::AgendaApi);
+            let s = agendas::propose::undo(&brain, id, &api_for)?;
+            agendas::sync(&brain, &api_for)?;
+            println!("undone in Google Calendar: {s}");
+        }
         Cmd::Undo { id } => {
             let s = actions::undo(&brain.conn, id)?;
             second_brain::notes::regenerate_dirty(&brain)?;
             println!("undone: {s}");
+            agenda_push(&brain);
         }
         Cmd::Consolidate { no_llm } => {
             let sp = Spinner::start("Maintaining memory");
@@ -1012,6 +1210,539 @@ fn set_config_flag(brain: &Brain, section: &str, key: &str, value: &str) -> Resu
 
 /// Sync with Google (Tasks two-way, calendar sessions in auto mode) when connected.
 /// Never fails the command: problems are shown as a warning.
+fn account_cmd(brain: &Brain, c: AccountCmd) -> Result<()> {
+    match c {
+        AccountCmd::List => {
+            if brain.cfg.accounts.is_empty() {
+                println!("No account yet. Add one: sb account add perso --services mail");
+            }
+            for a in &brain.cfg.accounts {
+                let state = if accounts::is_connected(brain, &a.id) { "connected" } else { "not connected" };
+                let label = if a.label.is_empty() { String::new() } else { format!(" · {}", a.label) };
+                println!("{:<12} {:<7} {:<22} {state}{label}", a.id, a.kind, a.services.join(","));
+            }
+        }
+        AccountCmd::Add { id, kind, services, label } => {
+            let acct = second_brain::config::AccountConfig { id: id.clone(), kind, services, label };
+            accounts::add(brain, &acct)?;
+            println!(
+                "Account '{id}' added to config.toml ({}).\nNext: sb account auth {id}",
+                accounts::describe(brain, &acct)
+            );
+        }
+        AccountCmd::Auth { id } => {
+            accounts::authorize(brain, &id)?;
+            if brain.cfg.account(&id).is_some_and(|a| a.uses("mail")) {
+                println!(
+                    "Next: sb mail sync --account {id}  (first sync reads {} days)",
+                    brain.cfg.mail.bootstrap_days
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Write sessions and routine blocks bound for your own calendars. Never fails the command.
+fn agenda_push(brain: &Brain) {
+    if agendas::agenda_accounts(brain).is_empty() {
+        return;
+    }
+    let r = agendas::connect_all(brain)
+        .and_then(|apis| agendas::push::push(brain, &|id| apis.get(id).map(|a| a as &dyn agendas::AgendaApi)));
+    match r {
+        Ok(r) => {
+            if r.created + r.removed + r.renamed > 0 {
+                println!(
+                    "your calendars: {} event(s) created, {} renamed, {} removed",
+                    r.created, r.renamed, r.removed
+                );
+            }
+            for e in &r.errors {
+                eprintln!("warning: {e}");
+            }
+        }
+        Err(e) => eprintln!("warning: your calendars not updated: {e:#}"),
+    }
+}
+
+/// Read the configured calendars before planning. Never fails the command.
+fn agenda_pass(brain: &Brain) {
+    if agendas::agenda_accounts(brain).is_empty() {
+        return;
+    }
+    let sp = Spinner::start("Calendars");
+    let r = agendas::connect_all(brain)
+        .and_then(|apis| agendas::sync(brain, &|id| apis.get(id).map(|a| a as &dyn agendas::AgendaApi)));
+    drop(sp);
+    match r {
+        Ok(r) => {
+            for c in r.calendars.iter().filter(|c| c.error.is_some()) {
+                eprintln!("warning: calendar {}/{}: {}", c.account, c.name, c.error.as_deref().unwrap_or(""));
+            }
+            for c in &r.changes {
+                println!("{}", agendas::change_line(brain, c));
+            }
+        }
+        Err(e) => eprintln!("warning: calendars not read: {e:#}"),
+    }
+}
+
+fn agenda_cmd(brain: &Brain, c: AgendaCmd) -> Result<()> {
+    match c {
+        AgendaCmd::Calendars { account } => {
+            let ids: Vec<String> = match account {
+                Some(a) => vec![a],
+                None => brain.cfg.accounts.iter().filter(|a| a.uses("calendar")).map(|a| a.id.clone()).collect(),
+            };
+            if ids.is_empty() {
+                println!(
+                    "No account uses the calendar service. Add \"calendar\" to its services, then: sb account auth <id>"
+                );
+            }
+            for id in ids {
+                let Some(google) = accounts::google(brain, &id)? else {
+                    println!("{id}: not connected (sb account auth {id})");
+                    continue;
+                };
+                let missing = accounts::missing_scopes(brain, &id)?;
+                if missing.iter().any(|s| s == accounts::CALENDAR_LIST) {
+                    println!("{id}: calendar access not granted yet: sb account auth {id}");
+                    continue;
+                }
+                let api = agendas::GoogleAgenda { google, tz: brain.tz };
+                println!("{id}:");
+                for cal in agendas::AgendaApi::calendars(&api)? {
+                    let used = brain
+                        .cfg
+                        .calendars_of(&id)
+                        .find(|c| agendas::resolve(std::slice::from_ref(&cal), &c.name).is_some());
+                    let mark = match used {
+                        Some(c) if c.edit => format!("  [{}, edit]", c.kind),
+                        Some(c) if !c.titles => format!("  [{}, busy only]", c.kind),
+                        Some(c) => format!("  [{}]", c.kind),
+                        None => String::new(),
+                    };
+                    let name = if cal.primary { format!("{} (primary)", cal.name) } else { cal.name.clone() };
+                    println!("  {:<32} {:<14}{mark}", name, cal.access);
+                }
+                if !missing.is_empty() {
+                    println!("  note: the config needs more access than granted: sb account auth {id}");
+                }
+            }
+        }
+        AgendaCmd::Sync => {
+            if agendas::agenda_accounts(brain).is_empty() {
+                println!(
+                    "No calendar configured: add [[calendars]] entries to config.toml (see `sb agenda calendars`)."
+                );
+                return Ok(());
+            }
+            let apis = agendas::connect_all(brain)?;
+            let r = agendas::sync(brain, &|id| apis.get(id).map(|a| a as &dyn agendas::AgendaApi))?;
+            for c in &r.calendars {
+                match &c.error {
+                    Some(e) => eprintln!("{}/{}: {e}", c.account, c.name),
+                    None => println!("{}/{}: {} event(s) · {} busy period(s)", c.account, c.name, c.events, c.busy),
+                }
+            }
+            for c in &r.changes {
+                println!("{}", agendas::change_line(brain, c));
+            }
+            if r.busy_changed {
+                println!("Busy time changed: see `sb plan`.");
+            }
+        }
+        AgendaCmd::List { days } => {
+            let from = brain.day_start(brain.today());
+            let evs = agendas::events_between(brain, from, from + chrono::Duration::days(days.max(1)))?;
+            let mut day = String::new();
+            for e in &evs {
+                let d = brain.local(e.start).format("%a %d/%m").to_string();
+                if d != day {
+                    println!("{d}");
+                    day = d;
+                }
+                let when = if e.all_day {
+                    "all day    ".to_string()
+                } else {
+                    format!("{}-{}", brain.local(e.start).format("%H:%M"), brain.local(e.end).format("%H:%M"))
+                };
+                let place = e.location.as_deref().map(|l| format!(" · {l}")).unwrap_or_default();
+                println!("  {when}  {}{place}  [{}/{}]", e.title, e.account, e.calendar);
+            }
+            if evs.is_empty() {
+                println!("No event stored for these days (run `sb agenda sync`).");
+            }
+        }
+        AgendaCmd::Add { text, cal, yes } => {
+            let sp = Spinner::start("Understanding");
+            let r = agendas::propose::understand(brain, &text.join(" "));
+            drop(sp);
+            let (drafts, errors) = r?;
+            for e in &errors {
+                eprintln!("not understood: {e}");
+            }
+            let ids = agendas::propose::queue_request(brain, &drafts, cal.as_deref())?;
+            if ids.is_empty() {
+                println!("Nothing to add.");
+                return Ok(());
+            }
+            let apis = if yes { agendas::connect_all(brain)? } else { Default::default() };
+            let api_for = |id: &str| apis.get(id).map(|a| a as &dyn agendas::AgendaApi);
+            let mut applied = 0;
+            for id in &ids {
+                let Some(p) = agendas::propose::get(brain, *id)? else { continue };
+                println!("  c{:<4} {}", id, agendas::propose::describe(brain, &p));
+                if yes && p.note.is_none() {
+                    match agendas::propose::accept(brain, *id, &api_for) {
+                        Ok(s) => {
+                            println!("        applied {s}");
+                            applied += 1;
+                        }
+                        Err(e) => eprintln!("        c{id}: {e:#}"),
+                    }
+                }
+            }
+            if applied > 0 {
+                agendas::sync(brain, &api_for)?;
+            } else if !yes {
+                println!(
+                    "Apply with: sb agenda accept {}",
+                    ids.iter().map(|i| format!("c{i}")).collect::<Vec<_>>().join(" ")
+                );
+            }
+        }
+        AgendaCmd::Revise { apply } => {
+            let needs = agendas::revise::needs(brain)?;
+            if needs.is_empty() {
+                println!(
+                    "Nothing to add (schedule.exam_revision_minutes = {}).",
+                    brain.cfg.schedule.exam_revision_minutes
+                );
+            }
+            for n in &needs {
+                println!("  + {}", n.describe());
+            }
+            if apply && !needs.is_empty() {
+                agendas::revise::apply(brain, &needs)?;
+                println!("Created. Change one with `sb task edit <id> --est 60`; plan with `sb plan`.");
+            } else if !needs.is_empty() {
+                println!("Create them with: sb agenda revise --apply");
+            }
+        }
+        AgendaCmd::Review => {
+            let props = agendas::propose::pending(brain)?;
+            if props.is_empty() {
+                println!("No calendar change waiting.");
+            } else {
+                println!("Calendar changes (answer: sb agenda accept|reject <id>...):");
+            }
+            for p in &props {
+                println!("  c{:<4} {}", p.id, agendas::propose::describe(brain, p));
+            }
+        }
+        AgendaCmd::Accept { ids } => {
+            let apis = agendas::connect_all(brain)?;
+            let api_for = |id: &str| apis.get(id).map(|a| a as &dyn agendas::AgendaApi);
+            let mut done = 0;
+            for id in ids {
+                match agendas::propose::accept(brain, id, &api_for) {
+                    Ok(s) => {
+                        println!("applied c{id}: {s}");
+                        done += 1;
+                    }
+                    Err(e) => eprintln!("c{id}: {e:#}"),
+                }
+            }
+            if done > 0 {
+                agendas::sync(brain, &api_for)?;
+            }
+        }
+        AgendaCmd::Reject { ids } => {
+            for id in ids {
+                agendas::propose::reject(brain, id)?;
+                println!("rejected c{id}");
+            }
+        }
+        AgendaCmd::Changes { days } => {
+            let changes = agendas::changes_since(brain, brain.now() - chrono::Duration::days(days.max(1)))?;
+            for c in &changes {
+                println!("{}", agendas::change_line(brain, c));
+            }
+            if changes.is_empty() {
+                println!("No change in the last {days} day(s).");
+            }
+        }
+    }
+    Ok(())
+}
+
+fn print_mail_sync(results: Vec<(String, Result<mail::SyncReport>)>) {
+    for (id, r) in results {
+        match r {
+            Ok(r) => {
+                let kind = if r.bootstrap {
+                    " (first sync)"
+                } else if r.resumed {
+                    " (resumed after a long pause)"
+                } else {
+                    ""
+                };
+                println!(
+                    "{id}{kind}: {} new · {} to read · {} low importance · {} sensitive · {} ignored · {} alert(s)",
+                    r.fetched, r.pending, r.skipped, r.sensitive, r.ignored, r.alerts
+                );
+            }
+            Err(e) => eprintln!("{id}: mail sync failed: {e:#}"),
+        }
+    }
+}
+
+fn print_mail_process(r: &mail::ProcessReport) {
+    println!(
+        "mail: {} sorted · {} model call(s) · {} suggestion(s) · {} calendar change(s) · {} to confirm · {} still pending",
+        r.processed, r.llm_calls, r.suggestions, r.cal_proposals, r.doubts, r.pending_left
+    );
+    for w in &r.warnings {
+        eprintln!("warning: {w}");
+    }
+    if !r.rejected.is_empty() {
+        eprintln!("{} item(s) rejected by validation", r.rejected.len());
+    }
+    if r.suggestions + r.doubts + r.cal_proposals > 0 {
+        println!("Answer with: sb mail review");
+    }
+}
+
+fn run_mail_process(
+    brain: &Brain,
+    apis: &std::collections::HashMap<String, mail::gmail::Gmail>,
+) -> Result<mail::ProcessReport> {
+    let sp = Spinner::start("Reading mail");
+    let r = mail::process_pending(brain, &|id| apis.get(id).map(|g| g as &dyn mail::gmail::MailApi))?;
+    drop(sp);
+    Ok(r)
+}
+
+/// Mail part of `sb ingest`: sync then sort pending mail. Never fails the ingest.
+/// Nothing reaches the tasks before `sb mail accept`, so it returns no change count.
+fn mail_pass(brain: &Brain) -> usize {
+    if mail::mail_accounts(brain).is_empty() || !brain.cfg.mail.enabled {
+        return 0;
+    }
+    let res = (|| -> Result<()> {
+        let apis = mail::connect_all(brain)?;
+        if !apis.is_empty() {
+            let sp = Spinner::start("Fetching mail");
+            let results = mail::sync_all(brain, &apis);
+            drop(sp);
+            print_mail_sync(results);
+        }
+        let r = run_mail_process(brain, &apis)?;
+        print_mail_process(&r);
+        Ok(())
+    })();
+    if let Err(e) = res {
+        eprintln!("warning: mail: {e:#}");
+    }
+    0
+}
+
+fn scope(sender: bool, pattern: Option<String>) -> Result<mail::Scope> {
+    Ok(match (sender, pattern) {
+        (true, Some(_)) => anyhow::bail!("choose --sender or --pattern, not both"),
+        (true, None) => mail::Scope::Sender,
+        (false, Some(p)) => mail::Scope::Subject(p),
+        (false, None) => mail::Scope::Mail,
+    })
+}
+
+/// A suggestion id as shown (`s12`) or bare (`12`).
+fn suggestion_id(v: &str) -> Result<i64, String> {
+    v.strip_prefix('s').unwrap_or(v).parse().map_err(|_| format!("not a suggestion id: {v}"))
+}
+
+fn print_mail_answer(n: usize, s: &mail::Scope) {
+    match s {
+        mail::Scope::Mail => println!("{n} mail updated."),
+        _ => println!("Rule saved · {n} stored mail(s) updated · applies to future mail too."),
+    }
+}
+
+fn mail_cmd(brain: &Brain, c: MailCmd) -> Result<()> {
+    match c {
+        MailCmd::Sync { account } => {
+            let mut apis = mail::connect_all(brain)?;
+            if let Some(a) = &account {
+                anyhow::ensure!(
+                    apis.contains_key(a),
+                    "account '{a}' is not a connected mail account (sb account list)"
+                );
+                apis.retain(|k, _| k == a);
+            }
+            anyhow::ensure!(
+                !apis.is_empty(),
+                "no connected mail account: sb account add perso, then sb account auth perso"
+            );
+            let sp = Spinner::start("Fetching mail");
+            let results = mail::sync_all(brain, &apis);
+            drop(sp);
+            print_mail_sync(results);
+        }
+        MailCmd::Process => {
+            let apis = mail::connect_all(brain)?;
+            let r = run_mail_process(brain, &apis)?;
+            print_mail_process(&r);
+        }
+        MailCmd::List { days, account, status, category, importance } => {
+            let since = brain.now() - chrono::Duration::days(days.max(1));
+            let f = mail::ListFilter {
+                account: account.as_deref(),
+                status: status.as_deref(),
+                category: category.as_deref(),
+                importance: importance.as_deref(),
+            };
+            let rows = mail::list(brain, since, &f)?;
+            if rows.is_empty() {
+                println!("No mail in the last {days} day(s).");
+            }
+            for m in rows {
+                let when = brain.local(m.received_at).format("%d/%m %H:%M");
+                let who = if m.direction == "out" { format!("→ {}", m.recipients) } else { m.sender.clone() };
+                let who = second_brain::util::truncate_chars(&who, 32);
+                let text = if m.sensitive {
+                    "(sensitive)".to_string()
+                } else {
+                    m.summary.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| m.subject.clone())
+                };
+                let mark = match (m.alert, m.importance.as_str()) {
+                    (true, _) => "⚠ ",
+                    (_, "doubt") => "? ",
+                    (_, "low") => "· ",
+                    _ => "  ",
+                };
+                let cat = m.category.as_deref().unwrap_or("-");
+                let proj = m.project.map(|p| format!(" +{p}")).unwrap_or_default();
+                println!("{mark}#{:<5} {when} [{}/{cat}] {:<32} {text} ({}){proj}", m.id, m.account, who, m.status);
+            }
+        }
+        MailCmd::Review => {
+            mail::expire_suggestions(brain)?;
+            let doubts = mail::list(
+                brain,
+                chrono::DateTime::<chrono::Utc>::MIN_UTC,
+                &mail::ListFilter { importance: Some("doubt"), ..Default::default() },
+            )?;
+            let sugg = mail::suggestions(brain)?;
+            let cal: Vec<_> = agendas::propose::pending(brain)?.into_iter().filter(|p| p.origin == "mail").collect();
+            if !cal.is_empty() {
+                println!("Calendar changes read in mail (answer: sb agenda accept|reject <id>...):");
+                for p in &cal {
+                    println!("  c{:<4} {}", p.id, agendas::propose::describe(brain, p));
+                }
+            }
+            if doubts.is_empty() && sugg.is_empty() && cal.is_empty() {
+                println!("Nothing to confirm.");
+            }
+            if !doubts.is_empty() {
+                println!("Maybe unimportant (answer: sb mail low|keep <id> [--sender | --pattern \"...\"]):");
+                for m in doubts {
+                    let text = m.summary.clone().unwrap_or_else(|| m.subject.clone());
+                    println!(
+                        "  #{:<5} [{}/{}] {} · {}",
+                        m.id,
+                        m.account,
+                        m.category.as_deref().unwrap_or("-"),
+                        second_brain::util::truncate_chars(&m.sender, 40),
+                        text
+                    );
+                }
+            }
+            if !sugg.is_empty() {
+                println!("Suggestions (answer: sb mail accept|reject <id>...):");
+                for s in sugg {
+                    println!(
+                        "  s{:<4} {} · from mail #{} ({})",
+                        s.id,
+                        s.describe(),
+                        s.message_id,
+                        second_brain::util::truncate_chars(&s.mail_subject, 60)
+                    );
+                }
+            }
+        }
+        MailCmd::Accept { ids } => {
+            for id in ids {
+                println!("accepted s{id}: {}", mail::accept(brain, id)?);
+            }
+            google(brain, true);
+        }
+        MailCmd::Reject { ids } => {
+            for id in ids {
+                mail::reject(brain, id)?;
+                println!("rejected s{id}");
+            }
+        }
+        MailCmd::Low { id, sender, pattern } => {
+            let s = scope(sender, pattern)?;
+            print_mail_answer(mail::answer(brain, id, Some("low"), None, s.clone())?, &s);
+        }
+        MailCmd::Keep { id, sender, pattern } => {
+            let s = scope(sender, pattern)?;
+            print_mail_answer(mail::answer(brain, id, Some("normal"), None, s.clone())?, &s);
+        }
+        MailCmd::Move { id, category, sender, pattern } => {
+            let s = scope(sender, pattern)?;
+            print_mail_answer(mail::answer(brain, id, None, Some(&category), s.clone())?, &s);
+        }
+        MailCmd::Alerts { days } => {
+            let lines = mail::alert_lines(brain, brain.now() - chrono::Duration::days(days.max(1)))?;
+            if lines.is_empty() {
+                println!("No alert in the last {days} day(s).");
+            }
+            for l in lines {
+                println!("⚠ {l}");
+            }
+        }
+        MailCmd::Reclassify { refetch } => {
+            let apis = if refetch { mail::connect_all(brain)? } else { Default::default() };
+            let sp = Spinner::start("Sorting mail");
+            let lookup = |id: &str| apis.get(id).map(|g| g as &dyn mail::gmail::MailApi);
+            let r = mail::reclassify(brain, if refetch { Some(&lookup) } else { None })?;
+            drop(sp);
+            println!(
+                "{} mail(s) checked · {} changed · {} removed (ignored) · {} headers re-read · {} failed",
+                r.checked, r.changed, r.removed, r.refetched, r.failed
+            );
+            for (cat, n) in mail::category_counts(brain, chrono::DateTime::<chrono::Utc>::MIN_UTC)? {
+                println!("  {cat:<16} {n}");
+            }
+        }
+        MailCmd::Sensitive { id, sender } => {
+            let n = mail::mark_sensitive(brain, id, sender)?;
+            println!("{n} mail(s) marked sensitive: details erased, never sent to the model.");
+        }
+        MailCmd::Status => {
+            let st = mail::status(brain)?;
+            if st.is_empty() {
+                println!("No mail account. Add one: sb account add perso --services mail");
+            }
+            for a in st {
+                let c: Vec<String> = a.counts.iter().map(|(s, n)| format!("{n} {s}")).collect();
+                println!(
+                    "{}: {} · last sync {} · {}",
+                    a.id,
+                    if a.connected { "connected" } else { "not connected (sb account auth)" },
+                    a.last_sync.unwrap_or_else(|| "never".into()),
+                    if c.is_empty() { "no mail yet".into() } else { c.join(", ") }
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 fn google(brain: &Brain, changed: bool) {
     let be = match calendar::Backend::google(brain) {
         Ok(Some(be)) => be,

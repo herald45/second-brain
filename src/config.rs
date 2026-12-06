@@ -4,6 +4,7 @@
 use anyhow::{Context, Result, bail};
 use chrono::{NaiveTime, Weekday};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -26,6 +27,13 @@ pub struct Config {
     pub calendar: CalendarConfig,
     pub autonomy: AutonomyConfig,
     pub sync: SyncConfig,
+    pub mail: MailConfig,
+    /// Connected accounts (`[[accounts]]`): Google today, other services later.
+    pub accounts: Vec<AccountConfig>,
+    /// Calendars of connected accounts (`[[calendars]]`): busy time, events, edits.
+    pub calendars: Vec<CalendarSource>,
+    /// Recurring blocks placed by the planner before tasks (`[[routines]]`): sport, languages…
+    pub routines: Vec<RoutineConfig>,
 }
 
 impl Default for Config {
@@ -42,6 +50,10 @@ impl Default for Config {
             calendar: CalendarConfig::default(),
             autonomy: AutonomyConfig::default(),
             sync: SyncConfig::default(),
+            mail: MailConfig::default(),
+            accounts: vec![],
+            calendars: vec![],
+            routines: vec![],
         }
     }
 }
@@ -148,6 +160,19 @@ pub struct ScheduleConfig {
     pub max_blocks_per_task_per_day: usize,
     /// Also book work sessions for tasks without a due date (off: only dated tasks reach the calendar).
     pub plan_undated: bool,
+    /// Revision time before each exam of a calendar with kind = "exam" (0: off).
+    pub exam_revision_minutes: i64,
+    /// Exams this many days ahead get their revision task.
+    pub exam_revision_days: i64,
+    /// Calendar of work sessions, "account/name" from [[calendars]] with edit = true
+    /// (empty: the Second Brain calendar).
+    pub sessions_calendar: String,
+    /// Per project: calendar of its work sessions (overrides `sessions_calendar`).
+    pub session_calendars: std::collections::BTreeMap<String, String>,
+    /// Text put before the title of a work session that lies within `session_prefix_hours`.
+    pub session_prefix: String,
+    /// When `session_prefix` applies, `work_hours` syntax (empty: always).
+    pub session_prefix_hours: Vec<String>,
 }
 
 impl Default for ScheduleConfig {
@@ -163,6 +188,12 @@ impl Default for ScheduleConfig {
             plan_undated: false,
             default_estimate_minutes: 60,
             max_blocks_per_task_per_day: 2,
+            exam_revision_minutes: 0,
+            exam_revision_days: 21,
+            sessions_calendar: String::new(),
+            session_calendars: Default::default(),
+            session_prefix: String::new(),
+            session_prefix_hours: vec![],
         }
     }
 }
@@ -257,6 +288,310 @@ impl Default for SyncConfig {
     }
 }
 
+/// One connected account, e.g. `id = "perso"`, `kind = "google"`, `services = ["mail"]`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct AccountConfig {
+    /// Short name used in commands and storage (letters, digits, `-`, `_`).
+    pub id: String,
+    /// Provider: `google` (others to come).
+    pub kind: String,
+    /// What to use from it: `mail` (read only), `calendar` (busy times).
+    pub services: Vec<String>,
+    /// Free description shown in listings.
+    pub label: String,
+}
+
+impl Default for AccountConfig {
+    fn default() -> Self {
+        AccountConfig { id: String::new(), kind: "google".into(), services: vec!["mail".into()], label: String::new() }
+    }
+}
+
+/// Mail reading (`sb mail …`). Bodies are never stored, only metadata and a summary.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MailConfig {
+    pub enabled: bool,
+    /// How far back the first sync of an account reads; afterwards only new mail.
+    pub bootstrap_days: i64,
+    /// Sender domains or addresses ignored completely: never stored, summarized nor sent to the model.
+    #[serde(alias = "exclude")]
+    pub ignore: Vec<String>,
+    /// Subject fragments (case and accents ignored) of mail ignored completely.
+    pub ignore_subjects: Vec<String>,
+    /// Sender domains or addresses kept as metadata only (never sent to the model).
+    pub sensitive: Vec<String>,
+    /// Gmail categories stored as metadata only (newsletters, social networks…).
+    pub skip_categories: Vec<String>,
+    /// Characters of each body sent to the model (quoted replies removed first).
+    pub body_chars: usize,
+    /// Model calls per processing pass; the rest waits for the next pass.
+    pub max_calls_per_pass: u32,
+    /// Daemon: minutes between two syncs (no model call).
+    pub sync_minutes: u64,
+    /// Sender domain or address -> project, e.g. `"example.edu" = "School"`.
+    pub projects: BTreeMap<String, String>,
+    /// Categories the model may use (`[[mail.categories]]`), besides the built-in ones.
+    pub categories: Vec<MailCategory>,
+    /// Deterministic rules (`[[mail.rules]]`): matched before any model call.
+    pub rules: Vec<MailRule>,
+    /// Watched senders (`[[mail.watch]]`): every incoming mail raises an alert.
+    pub watch: Vec<MailWatch>,
+}
+
+/// Built-in categories: low-importance bulk mail, and anything else.
+pub const MAIL_NEWSLETTER: &str = "newsletter";
+pub const MAIL_OTHER: &str = "other";
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(default)]
+pub struct MailCategory {
+    /// Short id (letters, digits, `-`, `_`), e.g. "school-courses".
+    pub id: String,
+    /// What belongs here, in plain words (sent to the model).
+    pub description: String,
+    /// Private matters: one generic summary line, no detail, no suggestion text.
+    pub minimal: bool,
+}
+
+/// A deterministic rule: any listed criterion that matches gives the category.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(default)]
+pub struct MailRule {
+    pub category: String,
+    /// Sender domains or addresses.
+    pub from: Vec<String>,
+    /// Recipient (To/Cc) domains or addresses.
+    pub to: Vec<String>,
+    /// Domains or addresses in `Delivered-To` / `X-Original-To` (mail forwarded from another box).
+    pub delivered_to: Vec<String>,
+    /// Subject starts (case ignored, after "Re:"/"Fwd:"), e.g. "[news]".
+    pub subject_prefix: Vec<String>,
+    /// Fragments of the `List-Id` header.
+    pub list_id: Vec<String>,
+    /// "low": stored as unimportant, never sent to the model.
+    pub importance: String,
+}
+
+/// Watched senders, e.g. an employer: alert in the briefing, never silently dropped.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct MailWatch {
+    /// Short id, also used as the category of these mails.
+    pub name: String,
+    /// Sender domains or addresses.
+    pub from: Vec<String>,
+    /// Sender or subject fragments that are NOT alerts (e.g. a works council): low importance.
+    pub except: Vec<String>,
+    /// "local": alert with sender, subject and date only, nothing sent to the model.
+    /// "model": the model writes the summary, expected action and due date.
+    pub summary_mode: String,
+}
+
+impl Default for MailWatch {
+    fn default() -> Self {
+        MailWatch { name: String::new(), from: vec![], except: vec![], summary_mode: "local".into() }
+    }
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 32 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+impl MailConfig {
+    /// Every category id usable on a mail.
+    pub fn category_ids(&self) -> Vec<String> {
+        let mut ids: Vec<String> = self.categories.iter().map(|c| c.id.clone()).collect();
+        ids.extend(self.watch.iter().map(|w| w.name.clone()));
+        ids.extend([MAIL_NEWSLETTER.to_string(), MAIL_OTHER.to_string()]);
+        ids
+    }
+
+    pub fn is_minimal(&self, category: &str) -> bool {
+        self.categories.iter().any(|c| c.id == category && c.minimal)
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        if self.bootstrap_days < 1 {
+            bail!("mail.bootstrap_days must be at least 1");
+        }
+        let mut seen = std::collections::HashSet::new();
+        for id in self.categories.iter().map(|c| &c.id).chain(self.watch.iter().map(|w| &w.name)) {
+            if !valid_id(id) {
+                bail!("mail category/watch id '{id}' must be 1-32 letters, digits, '-' or '_'");
+            }
+            if id == MAIL_NEWSLETTER || id == MAIL_OTHER || !seen.insert(id.clone()) {
+                bail!("mail category '{id}' is defined twice (or is built in)");
+            }
+        }
+        let ids = self.category_ids();
+        for r in &self.rules {
+            if !ids.contains(&r.category) {
+                bail!("mail rule: unknown category '{}' (define it in [[mail.categories]])", r.category);
+            }
+            if !["", "low", "normal"].contains(&r.importance.as_str()) {
+                bail!("mail rule importance must be \"low\" or \"normal\"");
+            }
+            if r.from.is_empty()
+                && r.to.is_empty()
+                && r.delivered_to.is_empty()
+                && r.subject_prefix.is_empty()
+                && r.list_id.is_empty()
+            {
+                bail!("mail rule for '{}' has no criterion", r.category);
+            }
+        }
+        for w in &self.watch {
+            if !["local", "model"].contains(&w.summary_mode.as_str()) {
+                bail!("mail.watch '{}': summary_mode must be \"local\" or \"model\"", w.name);
+            }
+            if w.from.is_empty() {
+                bail!("mail.watch '{}' needs at least one sender in `from`", w.name);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Default for MailConfig {
+    fn default() -> Self {
+        MailConfig {
+            enabled: true,
+            bootstrap_days: 60,
+            ignore: vec![],
+            ignore_subjects: vec![],
+            sensitive: vec![],
+            skip_categories: vec!["CATEGORY_PROMOTIONS".into(), "CATEGORY_SOCIAL".into(), "CATEGORY_FORUMS".into()],
+            body_chars: 1500,
+            max_calls_per_pass: 6,
+            sync_minutes: 30,
+            projects: BTreeMap::new(),
+            categories: vec![],
+            rules: vec![],
+            watch: vec![],
+        }
+    }
+}
+
+/// One calendar of a connected account (`[[calendars]]`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct CalendarSource {
+    /// Id of an `[[accounts]]` entry that uses the `calendar` service.
+    pub account: String,
+    /// Calendar name as shown in Google Calendar (`primary` = the account's main one).
+    pub name: String,
+    /// Free label used by the planner and the model: course, exam, sport, work, other…
+    pub kind: String,
+    /// Keep event titles locally (false: busy time only, read through free/busy).
+    pub titles: bool,
+    /// The app may create, move and cancel events here (needs `calendar.events`).
+    pub edit: bool,
+}
+
+impl Default for CalendarSource {
+    fn default() -> Self {
+        CalendarSource { account: String::new(), name: String::new(), kind: "other".into(), titles: true, edit: false }
+    }
+}
+
+/// A recurring block (`[[routines]]`): `per_day` or `per_week` sessions of `minutes`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct RoutineConfig {
+    pub name: String,
+    /// Sessions each day (0: weekly routine).
+    pub per_day: u32,
+    /// Sessions each week, Monday to Sunday (0: daily routine).
+    pub per_week: u32,
+    pub minutes: i64,
+    /// When it may be placed, `[schedule]` window syntax; empty: the work hours.
+    pub hours: Vec<String>,
+    /// Days left free between two sessions of a weekly routine.
+    pub rest_days: i64,
+    /// Travel time each way, booked before and after each session (in the same block).
+    pub travel_minutes: i64,
+    /// Calendar of the blocks, "account/name" from [[calendars]] with edit = true
+    /// (empty: the Second Brain calendar).
+    pub calendar: String,
+}
+
+impl Default for RoutineConfig {
+    fn default() -> Self {
+        RoutineConfig {
+            name: String::new(),
+            per_day: 0,
+            per_week: 0,
+            minutes: 30,
+            hours: vec![],
+            rest_days: 0,
+            travel_minutes: 0,
+            calendar: String::new(),
+        }
+    }
+}
+
+impl RoutineConfig {
+    pub fn validate(&self) -> Result<()> {
+        let n = &self.name;
+        if n.trim().is_empty() || n.chars().count() > 40 {
+            bail!("routines: a name of 1-40 characters is needed");
+        }
+        if (self.per_day == 0) == (self.per_week == 0) {
+            bail!("routine '{n}': set either per_day or per_week");
+        }
+        if self.per_day > 3 || self.per_week > 14 {
+            bail!("routine '{n}': at most 3 per day or 14 per week");
+        }
+        if !(10..=240).contains(&self.minutes) {
+            bail!("routine '{n}': minutes must be between 10 and 240");
+        }
+        if !(0..=3).contains(&self.rest_days) {
+            bail!("routine '{n}': rest_days must be between 0 and 3");
+        }
+        if !(0..=120).contains(&self.travel_minutes) {
+            bail!("routine '{n}': travel_minutes must be between 0 and 120");
+        }
+        for h in &self.hours {
+            parse_window(h).with_context(|| format!("routine '{n}'"))?;
+        }
+        Ok(())
+    }
+
+    /// Placement windows (None: use the work hours).
+    pub fn windows(&self) -> Option<Vec<Window>> {
+        (!self.hours.is_empty()).then(|| self.hours.iter().filter_map(|s| parse_window(s).ok()).flatten().collect())
+    }
+}
+
+pub const ACCOUNT_KINDS: &[&str] = &["google"];
+pub const GOOGLE_SERVICES: &[&str] = &["mail", "calendar"];
+
+impl AccountConfig {
+    pub fn validate(&self) -> Result<()> {
+        let ok = !self.id.is_empty()
+            && self.id.len() <= 32
+            && self.id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+        if !ok {
+            bail!("account id '{}' must be 1-32 letters, digits, '-' or '_'", self.id);
+        }
+        if !ACCOUNT_KINDS.contains(&self.kind.as_str()) {
+            bail!("account '{}': unknown kind '{}' (supported: {})", self.id, self.kind, ACCOUNT_KINDS.join(", "));
+        }
+        for s in &self.services {
+            if !GOOGLE_SERVICES.contains(&s.as_str()) {
+                bail!("account '{}': unknown service '{s}' (supported: {})", self.id, GOOGLE_SERVICES.join(", "));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn uses(&self, service: &str) -> bool {
+        self.services.iter().any(|s| s == service)
+    }
+}
+
 impl Config {
     pub fn load(path: &Path) -> Result<Config> {
         if !path.exists() {
@@ -270,8 +605,13 @@ impl Config {
 
     pub fn validate(&self) -> Result<()> {
         self.tz()?;
-        for s in self.schedule.work_hours.iter().chain(&self.schedule.protected) {
+        for s in
+            self.schedule.work_hours.iter().chain(&self.schedule.protected).chain(&self.schedule.session_prefix_hours)
+        {
             parse_window(s)?;
+        }
+        if self.schedule.session_prefix.chars().count() > 20 {
+            bail!("schedule.session_prefix: at most 20 characters");
         }
         parse_hhmm(&self.autonomy.briefing_time)?;
         parse_hhmm(&self.autonomy.synthesis_time)?;
@@ -283,7 +623,72 @@ impl Config {
         if s.min_block_minutes <= 0 || s.max_block_minutes < s.min_block_minutes {
             bail!("schedule: need 0 < min_block_minutes <= max_block_minutes");
         }
+        if !(0..=6000).contains(&s.exam_revision_minutes) || !(1..=90).contains(&s.exam_revision_days) {
+            bail!("schedule: exam_revision_minutes 0-6000, exam_revision_days 1-90");
+        }
+        let mut ids = std::collections::HashSet::new();
+        for a in &self.accounts {
+            a.validate()?;
+            if !ids.insert(a.id.as_str()) {
+                bail!("account '{}' is listed twice", a.id);
+            }
+        }
+        self.mail.validate()?;
+        let mut seen = std::collections::HashSet::new();
+        for c in &self.calendars {
+            let name = format!("{}/{}", c.account, c.name);
+            if c.name.trim().is_empty() {
+                bail!("calendars: an entry of account '{}' has no name", c.account);
+            }
+            if !self.account(&c.account).is_some_and(|a| a.uses("calendar")) {
+                bail!("calendar '{name}': account '{}' must exist and list \"calendar\" in its services", c.account);
+            }
+            if c.edit && !c.titles {
+                bail!("calendar '{name}': edit = true needs titles = true");
+            }
+            if !seen.insert(name.clone()) {
+                bail!("calendar '{name}' is listed twice");
+            }
+        }
+        let writable = |what: &str, r: &str| -> Result<()> {
+            if r.is_empty() || self.calendar_ref(r).is_some_and(|c| c.edit) {
+                return Ok(());
+            }
+            bail!("{what}: '{r}' must be account/name of a [[calendars]] entry with edit = true")
+        };
+        writable("schedule.sessions_calendar", &self.schedule.sessions_calendar)?;
+        for (p, r) in &self.schedule.session_calendars {
+            writable(&format!("schedule.session_calendars.{p}"), r)?;
+        }
+        let mut names = std::collections::HashSet::new();
+        for r in &self.routines {
+            writable(&format!("routine '{}'", r.name), &r.calendar)?;
+            r.validate()?;
+            if !names.insert(r.name.as_str()) {
+                bail!("routine '{}' is listed twice", r.name);
+            }
+        }
         Ok(())
+    }
+
+    /// The [[calendars]] entry named "account/name" (calendar name without case or accents).
+    pub fn calendar_ref(&self, r: &str) -> Option<&CalendarSource> {
+        let (a, n) = r.split_once('/')?;
+        let fold = |s: &str| crate::gcal_admin::fold(s.trim());
+        self.calendars.iter().find(|c| c.account == a.trim() && fold(&c.name) == fold(n))
+    }
+
+    pub fn routine(&self, name: &str) -> Option<&RoutineConfig> {
+        self.routines.iter().find(|r| r.name == name)
+    }
+
+    /// Calendars configured for one account.
+    pub fn calendars_of(&self, account: &str) -> impl Iterator<Item = &CalendarSource> {
+        self.calendars.iter().filter(move |c| c.account == account)
+    }
+
+    pub fn account(&self, id: &str) -> Option<&AccountConfig> {
+        self.accounts.iter().find(|a| a.id == id)
     }
 
     pub fn tz(&self) -> Result<chrono_tz::Tz> {
@@ -403,6 +808,16 @@ horizon_days = 14
 default_estimate_minutes = 60
 # Only tasks with a due date get work sessions in the calendar.
 plan_undated = false
+# Revision before each exam of a calendar with kind = "exam" (0: off): a task due the day before.
+exam_revision_minutes = 0
+exam_revision_days = 21
+# Calendar of work sessions: "account/name" of a [[calendars]] entry with edit = true
+# (empty: Second Brain), and per project.
+sessions_calendar = ""
+# session_calendars = { "Side project" = "work/Projects" }
+# Title prefix of work sessions within these hours (e.g. the place you work at).
+session_prefix = ""
+session_prefix_hours = []
 
 [calendar]
 # Connect with `sb calendar auth` (guided). Set to false to pause calendar use.
@@ -430,6 +845,72 @@ notify_command = []
 enabled = true
 device = "pc"
 interval_minutes = 5
+
+[mail]
+# Read-only mail. Only metadata and a short summary are stored, never the body.
+enabled = true
+# First sync of an account reads this many days back, then only new mail.
+bootstrap_days = 60
+# Ignored completely (never stored): sender domains or addresses, and subject fragments.
+ignore = []
+ignore_subjects = []
+# Sender domains or addresses kept as metadata only, never sent to the model.
+sensitive = []
+max_calls_per_pass = 6
+
+# Sender domain or address -> project.
+[mail.projects]
+# "example.edu" = "School"
+
+# Categories the model may choose (besides "newsletter" and "other"):
+# [[mail.categories]]
+# id = "school"
+# description = "school news, campus, events"
+# minimal = false          # true: generic one-line summary only (health, family)
+
+# Deterministic rules, checked before any model call (any criterion matches):
+# [[mail.rules]]
+# category = "school"
+# delivered_to = ["example.edu"]
+# subject_prefix = ["[news]"]
+# importance = "low"       # optional: unimportant, never sent to the model
+
+# Watched senders: every incoming mail raises an alert in the briefing.
+# [[mail.watch]]
+# name = "employer"
+# from = ["example.com"]
+# except = ["[works council]"]
+# summary_mode = "local"   # "model": summary + expected action by the model
+
+# Connected accounts: add one with `sb account add <id>`, connect it with `sb account auth <id>`.
+# [[accounts]]
+# id = "perso"
+# kind = "google"
+# services = ["mail"]
+
+# Calendars of these accounts (the account needs "calendar" in its services).
+# Every listed calendar counts as busy time for the planner.
+# [[calendars]]
+# account = "perso"
+# name = "Courses"       # as shown in Google Calendar; "primary" = the main one
+# kind = "course"        # course, exam, sport, work, other…
+# titles = true          # false: busy time only (free/busy, no title ever read)
+# edit = false           # true: the app may create, move and cancel events here
+
+# Routines: placed by `sb plan` before tasks, in the Second Brain calendar.
+# [[routines]]
+# name = "Sport"
+# per_week = 3
+# minutes = 90
+# rest_days = 1          # a free day between two sessions
+# travel_minutes = 40    # each way, booked around the session
+# hours = ["daily 10:00-21:00"]
+# calendar = "perso/Sport" # a [[calendars]] entry with edit = true (default: Second Brain)
+#
+# [[routines]]
+# name = "Language"
+# per_day = 1
+# minutes = 30
 "#;
 
 #[cfg(test)]
@@ -451,5 +932,88 @@ mod tests {
         let c: Config = toml::from_str(DEFAULT_CONFIG).unwrap();
         c.validate().unwrap();
         assert_eq!(c.windows(true).len(), 8);
+        assert_eq!(c.mail.bootstrap_days, 60);
+    }
+
+    #[test]
+    fn parses_and_checks_accounts() {
+        let c: Config = toml::from_str(
+            "[[accounts]]\nid = \"perso\"\nservices = [\"mail\", \"calendar\"]\n\n[[accounts]]\nid = \"work\"\n",
+        )
+        .unwrap();
+        c.validate().unwrap();
+        assert_eq!(c.accounts.len(), 2);
+        assert!(c.account("perso").unwrap().uses("calendar"));
+        assert_eq!(c.account("work").unwrap().kind, "google");
+        let bad: Config = toml::from_str("[[accounts]]\nid = \"a b\"\n").unwrap();
+        assert!(bad.validate().is_err());
+        let twice: Config = toml::from_str("[[accounts]]\nid = \"a\"\n[[accounts]]\nid = \"a\"\n").unwrap();
+        assert!(twice.validate().is_err());
+        let svc: Config = toml::from_str("[[accounts]]\nid = \"a\"\nservices = [\"fax\"]\n").unwrap();
+        assert!(svc.validate().is_err());
+    }
+
+    #[test]
+    fn checks_calendars() {
+        let base = "[[accounts]]\nid = \"p\"\nservices = [\"mail\", \"calendar\"]\n[[accounts]]\nid = \"m\"\n";
+        let parse = |extra: &str| toml::from_str::<Config>(&format!("{base}{extra}")).unwrap().validate();
+        let ok = toml::from_str::<Config>(&format!(
+            "{base}[[calendars]]\naccount = \"p\"\nname = \"Courses\"\nkind = \"course\"\nedit = true\n"
+        ))
+        .unwrap();
+        ok.validate().unwrap();
+        assert!(ok.calendars[0].titles);
+        assert_eq!(ok.calendars_of("p").count(), 1);
+        // The account must use the calendar service.
+        assert!(parse("[[calendars]]\naccount = \"m\"\nname = \"X\"\n").is_err());
+        assert!(parse("[[calendars]]\naccount = \"zz\"\nname = \"X\"\n").is_err());
+        assert!(parse("[[calendars]]\naccount = \"p\"\nname = \"X\"\ntitles = false\nedit = true\n").is_err());
+        assert!(parse("[[calendars]]\naccount = \"p\"\nname = \" \"\n").is_err());
+        let twice = "[[calendars]]\naccount = \"p\"\nname = \"X\"\n";
+        assert!(parse(&format!("{twice}{twice}")).is_err());
+    }
+
+    #[test]
+    fn checks_routines() {
+        let parse = |t: &str| toml::from_str::<Config>(t).unwrap().validate();
+        parse("[[routines]]\nname = \"Sport\"\nper_week = 3\nminutes = 90\nrest_days = 1\nhours = [\"daily 10:00-21:00\"]\n")
+            .unwrap();
+        let c: Config = toml::from_str("[[routines]]\nname = \"L\"\nper_day = 1\n").unwrap();
+        assert_eq!(c.routine("L").unwrap().minutes, 30);
+        assert!(c.routine("L").unwrap().windows().is_none());
+        assert!(parse("[[routines]]\nname = \"x\"\n").is_err());
+        assert!(parse("[[routines]]\nname = \"x\"\nper_day = 1\nper_week = 2\n").is_err());
+        assert!(parse("[[routines]]\nname = \"x\"\nper_day = 1\nminutes = 5\n").is_err());
+        assert!(parse("[[routines]]\nname = \"x\"\nper_day = 1\nhours = [\"someday\"]\n").is_err());
+        assert!(parse("[[routines]]\nname = \"x\"\nper_day = 1\n[[routines]]\nname = \"x\"\nper_week = 1\n").is_err());
+    }
+
+    #[test]
+    fn checks_mail_categories_rules_and_watch() {
+        let ok: Config = toml::from_str(
+            r#"
+[mail]
+exclude = ["old.example"]
+[[mail.categories]]
+id = "school"
+description = "school"
+[[mail.rules]]
+category = "school"
+subject_prefix = ["[news]"]
+[[mail.watch]]
+name = "employer"
+from = ["corp.example"]
+"#,
+        )
+        .unwrap();
+        ok.validate().unwrap();
+        assert_eq!(ok.mail.ignore, vec!["old.example"], "old key still read");
+        assert_eq!(ok.mail.watch[0].summary_mode, "local", "safe default");
+        assert!(ok.mail.category_ids().contains(&"employer".to_string()));
+        let bad = |t: &str| toml::from_str::<Config>(t).unwrap().validate().is_err();
+        assert!(bad("[[mail.rules]]\ncategory = \"nope\"\nfrom = [\"x.org\"]\n"));
+        assert!(bad("[[mail.rules]]\ncategory = \"other\"\n"));
+        assert!(bad("[[mail.watch]]\nname = \"w\"\nfrom = [\"x.org\"]\nsummary_mode = \"cloud\"\n"));
+        assert!(bad("[[mail.categories]]\nid = \"newsletter\"\n"));
     }
 }

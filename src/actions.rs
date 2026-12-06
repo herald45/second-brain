@@ -43,10 +43,24 @@ pub enum Undo {
     RestoreSessions {
         ids: Vec<i64>,
     },
+    CancelRoutineBlocks {
+        ids: Vec<i64>,
+    },
+    RestoreRoutineBlocks {
+        ids: Vec<i64>,
+    },
     /// Put back a deleted task (all its columns) and its work sessions.
     RestoreDeletedTask {
         task: Vec<(String, serde_json::Value)>,
         sessions: Vec<Vec<(String, serde_json::Value)>>,
+    },
+    /// Revert a change in a Google calendar (needs the network: `agendas::propose::undo`).
+    /// `before`: the event as it was (None: the app created it).
+    AgendaEvent {
+        account: String,
+        cal_id: String,
+        event_id: String,
+        before: Option<crate::agendas::NewEv>,
     },
 }
 
@@ -254,6 +268,17 @@ pub fn undo(conn: &Connection, id: i64) -> Result<String> {
                 tx.execute("UPDATE sessions SET status='planned' WHERE id=?1 AND status='cancelled'", [s])?;
             }
         }
+        Undo::CancelRoutineBlocks { ids } => {
+            for b in ids {
+                tx.execute("UPDATE routine_blocks SET status='cancelled' WHERE id=?1 AND status='planned'", [b])?;
+            }
+        }
+        Undo::RestoreRoutineBlocks { ids } => {
+            for b in ids {
+                tx.execute("UPDATE routine_blocks SET status='planned' WHERE id=?1 AND status='cancelled'", [b])?;
+            }
+        }
+        Undo::AgendaEvent { .. } => bail!("action #{id} changed a Google calendar: undo it with `sb undo {id}`"),
         Undo::RestoreDeletedTask { task, sessions } => {
             insert_row(&tx, "tasks", task)?;
             let id = task.iter().find(|(c, _)| c == "id").and_then(|(_, v)| v.as_i64()).unwrap_or(0);
