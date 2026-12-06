@@ -100,7 +100,7 @@ Full cheatsheet (French): [docs/CHEATSHEET.md](docs/CHEATSHEET.md).
 | `sb theme <name>` | Interface theme (dashboard + nvim) |
 | `sb sync init <url>` · `sb sync` | Share the journal with the phone app (git, three-way merge) |
 | `sb daemon` | Watch, sync and plan in the background |
-| `sb serve` | Serve the authenticated API for Android |
+| `sb serve` | Serve the web app and the authenticated API (runs the daemon's schedule too) |
 
 Every command: `sb help`, or page 4 of the dashboard. AI commands only run when you ask.
 
@@ -125,6 +125,7 @@ Every command: `sb help`, or page 4 of the dashboard. AI commands only run when 
 | [Routines](docs/ROUTINES.md) | Sport, languages: recurring blocks placed before tasks |
 | [Android setup and journal sync](docs/SYNC.md) | Connect the phone to your own service and sync the journal through Git |
 | [Security](SECURITY.md) | what is stored where, what reaches the model |
+| [Web app (PWA)](docs/WEB.md) | Agenda, mail, tasks and offline capture in the browser or on the phone |
 | [Privacy](PRIVACY.md) | what the app does with Google data |
 | [Changelog](CHANGELOG.md) | release notes |
 
