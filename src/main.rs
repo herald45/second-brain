@@ -283,9 +283,15 @@ enum MailCmd {
     /// What waits for your answer: maybe-unimportant mail and suggested tasks/events
     Review,
     /// Accept suggestions <id>... (the task or dated event is created)
-    Accept { ids: Vec<i64> },
+    Accept {
+        #[arg(value_parser = suggestion_id)]
+        ids: Vec<i64>,
+    },
     /// Reject suggestions <id>...
-    Reject { ids: Vec<i64> },
+    Reject {
+        #[arg(value_parser = suggestion_id)]
+        ids: Vec<i64>,
+    },
     /// Mail <id> is unimportant; --sender / --pattern make it a lasting rule
     Low {
         id: i64,
@@ -1234,6 +1240,11 @@ fn scope(sender: bool, pattern: Option<String>) -> Result<mail::Scope> {
         (false, Some(p)) => mail::Scope::Subject(p),
         (false, None) => mail::Scope::Mail,
     })
+}
+
+/// A suggestion id as shown (`s12`) or bare (`12`).
+fn suggestion_id(v: &str) -> Result<i64, String> {
+    v.strip_prefix('s').unwrap_or(v).parse().map_err(|_| format!("not a suggestion id: {v}"))
 }
 
 fn print_mail_answer(n: usize, s: &mail::Scope) {
