@@ -76,7 +76,18 @@ A proposal adds an event, moves one or cancels one. It comes from:
 - **mail**: while sorting mail the model may report a timed event (course,
   exam, interview, meeting) or a change of an existing one (course moved,
   cancelled, new room). Private categories never give proposals;
-- a request (next step) or the planner (step after).
+- **your request**, in plain words (one small model call, French or English):
+
+```sh
+sb agenda add "atelier jeudi 18h-20h"
+sb agenda add "le cours de maths de lundi passe à mardi 10h"
+sb agenda add "team meeting friday 19:00" --cal work/primary --yes
+```
+
+  A new or moved event needs a time written in the request (the model is not
+  trusted to invent one). `--cal account/name` forces the calendar of new
+  events; `--yes` applies at once (still logged and undoable);
+- the planner (sport, revision and work sessions, next step).
 
 The model never chooses which event is meant. For a move or a cancellation the
 code looks in the stored events of that day: same time (±5 min, or ±90 min),
