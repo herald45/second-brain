@@ -66,6 +66,8 @@ pub struct ProcessReport {
     pub llm_calls: usize,
     pub pending_left: usize,
     pub suggestions: usize,
+    /// Calendar changes proposed (`sb agenda review`).
+    pub cal_proposals: usize,
     pub doubts: usize,
     pub rejected: Vec<String>,
     pub warnings: Vec<String>,
@@ -302,7 +304,9 @@ pub const MAIL_SYSTEM: &str = r#"You sort a person's e-mails and keep what matte
 "items" ("b" = the e-mail number m), only for e-mails that ask something of the reader:
 {"t":"task","b":1,"title":"imperative, short","due":"YYYY-MM-DD","proj":"name","pri":1-4}  reply, send, pay, sign, register, submit a document, prepare
 {"t":"deadline","b":1,"title":"Exam / interview / meeting / filing deadline","date":"YYYY-MM-DD","proj":"name"}  fixed dated events
+{"t":"cal","b":1,"op":"create|move|cancel","title":"short event name","kind":"one of <kinds>","start":"YYYY-MM-DDTHH:MM","end":"YYYY-MM-DDTHH:MM","old":"YYYY-MM-DD or YYYY-MM-DDTHH:MM","place":"room or address"}  calendar: create = a new event with a written time (course, exam, interview, meeting); move = an existing event changes time or room (old = its current date/time, start = the new one); cancel = an existing event is cancelled (old = its date/time)
 Rules:
+- An event with a written start time is a "cal" item, not a "deadline". Course or exam changes (moved, cancelled, new room) are "cal" move/cancel items with the course name as title.
 - Only what is written; never invent a date. Use the date hints. Recruiting steps (application deadline, test, interview) are deadlines.
 - Categories marked (private): "sum" is a generic 2-5 word label with no name or detail (e.g. "medical appointment"), no "act", no items.
 - dir="out" is an e-mail written BY the reader: its tasks are the reader's own promises.
@@ -358,6 +362,12 @@ fn mail_prompt(brain: &Brain, batch: &[(Pending, String)]) -> Result<String> {
         p.push_str(&format!("Projects: {}\n", projects.join(", ")));
     }
     p.push_str(&categories_block(brain));
+    let mut kinds: Vec<&str> = brain.cfg.calendars.iter().map(|c| c.kind.as_str()).collect();
+    kinds.sort();
+    kinds.dedup();
+    if !kinds.is_empty() {
+        p.push_str(&format!("<kinds>{}</kinds>\n", kinds.join(", ")));
+    }
     for (i, (m, body)) in batch.iter().enumerate() {
         let date =
             parse_ts(&m.received_at).map(|t| brain.local(t).format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default();
@@ -585,7 +595,10 @@ fn apply_answer(
             },
         );
     }
-    let items = mail_items(v, batch.len(), brain, rep);
+    // Calendar items go to the calendar proposals, the rest to the suggestions.
+    let (cal_items, other): (Vec<serde_json::Value>, Vec<serde_json::Value>) =
+        v["items"].as_array().cloned().unwrap_or_default().into_iter().partition(|it| it["t"] == "cal");
+    let items = mail_items(&serde_json::json!({ "items": other }), batch.len(), brain, rep);
     let tx = brain.conn.unchecked_transaction()?;
     let mut minimal = vec![false; batch.len() + 1];
     for (i, (p, _)) in batch.iter().enumerate() {
@@ -620,6 +633,25 @@ fn apply_answer(
                 project=COALESCE(project, ?7), snippet=NULL, processed_at=?8 WHERE id=?1",
             params![p.id, category, importance, summary, action, due, a.proj, ts(Utc::now())],
         )?;
+    }
+    for it in &cal_items {
+        let Some(b) = it["b"].as_u64().map(|b| b as usize).filter(|b| (1..=batch.len()).contains(b)) else {
+            rep.rejected.push("calendar item without a valid mail number".into());
+            continue;
+        };
+        if minimal[b] {
+            rep.rejected.push("no suggestion from a private category".into());
+            continue;
+        }
+        match crate::agendas::propose::parse_draft(brain, it) {
+            Ok(d) => {
+                let p = &batch[b - 1].0;
+                let t = crate::agendas::propose::target(brain, &d, Some(&p.account))?;
+                crate::agendas::propose::add(&tx, "mail", Some(p.id), &d, &t, brain.now())?;
+                rep.cal_proposals += 1;
+            }
+            Err(e) => rep.rejected.push(e),
+        }
     }
     for it in &items {
         let b = it.block();

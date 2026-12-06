@@ -170,3 +170,213 @@ fn errors_stay_per_calendar_and_removed_calendars_free_their_time() {
     assert!(r.busy_changed);
     assert!(busy(&brain).iter().all(|(_, t)| t.is_some()));
 }
+
+// ---------------------------------------------------------------------------
+// Proposals: from mail or a request, applied only after acceptance, undoable.
+
+use second_brain::agendas::propose;
+use second_brain::config::MailCategory;
+use second_brain::inference::Request;
+use second_brain::mail::{self, gmail::FakeMail, gmail::Meta};
+use std::sync::Arc;
+
+fn edit_cfg() -> Config {
+    let mut c = cfg();
+    c.accounts[0].services.push("mail".into());
+    c.calendars[0].edit = true; // Courses; Exams stays read only
+    c
+}
+
+fn synced(d: &std::path::Path, c: Config, p: Provider) -> (Brain, FakeAgenda, FakeAgenda) {
+    let brain = Brain::open_with(d, c, p, now()).unwrap();
+    let (school, work) = setup();
+    run(&brain, &school, &work);
+    (brain, school, work)
+}
+
+fn draft(brain: &Brain, v: serde_json::Value) -> propose::Draft {
+    propose::parse_draft(brain, &v).unwrap()
+}
+
+fn queue(brain: &Brain, v: serde_json::Value) -> i64 {
+    let d = draft(brain, v);
+    let t = propose::target(brain, &d, Some("school")).unwrap();
+    propose::add(&brain.conn, "user", None, &d, &t, now()).unwrap()
+}
+
+fn start_of(api: &FakeAgenda, cal: &str, id: &str) -> Option<String> {
+    api.event(cal, id).unwrap().map(|e| e.start.format("%d %H:%M").to_string())
+}
+
+#[test]
+fn drafts_are_validated() {
+    let d = tempfile::tempdir().unwrap();
+    let brain = Brain::open_with(d.path(), edit_cfg(), Provider::None, now()).unwrap();
+    let bad = |v: serde_json::Value| propose::parse_draft(&brain, &v).unwrap_err();
+    assert!(bad(serde_json::json!({"op":"rename","title":"x"})).contains("op"));
+    assert!(bad(serde_json::json!({"op":"create","title":"x"})).contains("start"));
+    assert!(bad(serde_json::json!({"op":"create","title":"x","start":"2026-12-09"})).contains("time"));
+    assert!(bad(serde_json::json!({"op":"move","title":"x","start":"2026-12-09T10:00"})).contains("old"));
+    assert!(bad(serde_json::json!({"op":"cancel","title":"x","old":"2026-12-01"})).contains("past"));
+    assert!(
+        bad(serde_json::json!({"op":"create","title":"x","start":"2026-12-09T10:00","end":"2026-12-09T09:00"}))
+            .contains("end")
+    );
+    // Local time (Paris), one hour by default.
+    let ok =
+        draft(&brain, serde_json::json!({"op":"create","title":" Team  <b>meeting</b> ","start":"2026-12-09T10:00"}));
+    assert_eq!(ok.title, "Team b meeting /b");
+    assert_eq!(ok.start.unwrap().format("%H:%M").to_string(), "09:00");
+    assert_eq!((ok.end.unwrap() - ok.start.unwrap()).num_minutes(), 60);
+}
+
+#[test]
+fn a_moved_course_is_found_applied_and_undone() {
+    let d = tempfile::tempdir().unwrap();
+    let (brain, school, work) = synced(d.path(), edit_cfg(), Provider::None);
+    // Maths is on the 8th at 08:00 Paris (07:00 UTC), two hours.
+    let id = queue(
+        &brain,
+        serde_json::json!({"op":"move","title":"Cours de maths","kind":"course","old":"2026-12-08T08:00","start":"2026-12-10T15:00","place":"Room B"}),
+    );
+    let p = propose::pending(&brain).unwrap().pop().unwrap();
+    assert_eq!(p.event_id.as_deref(), Some("m1"));
+    assert!(p.note.is_none());
+    assert!(propose::describe(&brain, &p).starts_with("move: Cours de maths [school/Courses] 2026-12-08 08:00 -> "));
+    assert_eq!(start_of(&school, "c-courses", "m1").as_deref(), Some("08 07:00"), "nothing written before accept");
+
+    let api_for = |a: &str| match a {
+        "school" => Some(&school as &dyn AgendaApi),
+        "work" => Some(&work as &dyn AgendaApi),
+        _ => None,
+    };
+    let out = propose::accept(&brain, id, &api_for).unwrap();
+    assert!(out.contains("undo: sb undo"), "{out}");
+    let e = school.event("c-courses", "m1").unwrap().unwrap();
+    assert_eq!((e.start.format("%d %H:%M").to_string(), e.title.as_str()), ("10 14:00".into(), "Maths"));
+    assert_eq!((e.end - e.start).num_hours(), 2, "duration kept");
+    assert_eq!(e.location.as_deref(), Some("Room B"));
+    // Our own write is not reported as a change at the next read.
+    assert!(run(&brain, &school, &work).changes.is_empty());
+    assert!(propose::accept(&brain, id, &api_for).is_err(), "applied once");
+
+    let action: i64 =
+        brain.conn.query_row("SELECT action_id FROM cal_proposals WHERE id=?1", [id], |r| r.get(0)).unwrap();
+    assert!(propose::is_agenda_action(&brain, action).unwrap());
+    propose::undo(&brain, action, &api_for).unwrap();
+    assert_eq!(start_of(&school, "c-courses", "m1").as_deref(), Some("08 07:00"));
+    assert!(propose::undo(&brain, action, &api_for).is_err(), "undone once");
+    assert!(second_brain::actions::undo(&brain.conn, action).is_err());
+}
+
+#[test]
+fn cancel_create_and_refusals() {
+    let d = tempfile::tempdir().unwrap();
+    let (brain, school, work) = synced(d.path(), edit_cfg(), Provider::None);
+    let api_for = |a: &str| match a {
+        "school" => Some(&school as &dyn AgendaApi),
+        "work" => Some(&work as &dyn AgendaApi),
+        _ => None,
+    };
+    // Cancel, then undo: the event comes back (with a new id).
+    let id = queue(&brain, serde_json::json!({"op":"cancel","title":"Physics","old":"2026-12-09"}));
+    propose::accept(&brain, id, &api_for).unwrap();
+    assert!(school.event("c-courses", "p1").unwrap().is_none());
+    let action: i64 =
+        brain.conn.query_row("SELECT action_id FROM cal_proposals WHERE id=?1", [id], |r| r.get(0)).unwrap();
+    propose::undo(&brain, action, &api_for).unwrap();
+    let back = school.events("c-courses", now(), now() + Duration::days(7)).unwrap();
+    assert!(back.iter().any(|e| e.title == "Physics" && e.start.format("%d %H").to_string() == "09 13"));
+
+    // Create: goes to the editable calendar of that kind.
+    let id = queue(
+        &brain,
+        serde_json::json!({"op":"create","title":"Extra lab","kind":"course","start":"2026-12-11T09:00","end":"2026-12-11T11:00"}),
+    );
+    propose::accept(&brain, id, &api_for).unwrap();
+    assert!(
+        school.events("c-courses", now(), now() + Duration::days(7)).unwrap().iter().any(|e| e.title == "Extra lab")
+    );
+
+    // No editable calendar for exams: queued with a note, refused at accept.
+    let id = queue(&brain, serde_json::json!({"op":"create","title":"Oral","kind":"exam","start":"2026-12-11T14:00"}));
+    let p = propose::pending(&brain).unwrap().into_iter().find(|p| p.id == id).unwrap();
+    assert!(p.note.as_deref().unwrap().contains("no editable calendar"));
+    assert!(propose::accept(&brain, id, &api_for).unwrap_err().to_string().contains("cannot be applied"));
+
+    // Moving an event of a read-only calendar is refused, nothing written.
+    let mut c = edit_cfg();
+    c.calendars[0].edit = false;
+    drop(brain);
+    let brain = Brain::open_with(d.path(), c, Provider::None, now()).unwrap();
+    let id = queue(
+        &brain,
+        serde_json::json!({"op":"move","title":"Maths","old":"2026-12-08T08:00","start":"2026-12-12T08:00"}),
+    );
+    let err = propose::accept(&brain, id, &api_for).unwrap_err().to_string();
+    assert!(err.contains("read only"), "{err}");
+    assert_eq!(start_of(&school, "c-courses", "m1").as_deref(), Some("08 07:00"));
+
+    // No match, or two equally good ones: a note, never a guess.
+    let id = queue(&brain, serde_json::json!({"op":"cancel","title":"Biology","old":"2026-12-08"}));
+    let p = propose::pending(&brain).unwrap().into_iter().find(|p| p.id == id).unwrap();
+    assert!(p.note.as_deref().unwrap().contains("no matching event"));
+    school.put("c-courses", ev("m2", "Maths", 8, 15, 1));
+    run(&brain, &school, &work);
+    let id = queue(&brain, serde_json::json!({"op":"cancel","title":"Maths","old":"2026-12-08"}));
+    let p = propose::pending(&brain).unwrap().into_iter().find(|p| p.id == id).unwrap();
+    assert!(p.note.as_deref().unwrap().contains("several"));
+
+    let n = propose::pending(&brain).unwrap().len();
+    propose::reject(&brain, id).unwrap();
+    assert_eq!(propose::pending(&brain).unwrap().len(), n - 1);
+}
+
+#[test]
+fn mail_proposes_calendar_changes_only_after_acceptance() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = edit_cfg();
+    c.mail.categories = vec![
+        MailCategory { id: "school".into(), description: "courses".into(), minimal: false },
+        MailCategory { id: "private".into(), description: "health".into(), minimal: true },
+    ];
+    let prompts = Arc::new(std::sync::Mutex::new(vec![]));
+    let log = prompts.clone();
+    let provider = Provider::Mock(Arc::new(move |req: &Request| {
+        log.lock().unwrap().push(req.prompt.clone());
+        Ok(serde_json::json!({
+            "mails": [{"m":1,"cat":"school","sum":"Maths moved"},{"m":2,"cat":"private","sum":"appointment"}],
+            "items": [
+                {"t":"cal","b":1,"op":"move","title":"Maths","kind":"course","old":"2026-12-08T08:00","start":"2026-12-09T10:00"},
+                {"t":"cal","b":2,"op":"create","title":"Doctor","start":"2026-12-09T17:00"},
+                {"t":"cal","b":1,"op":"move","title":"Maths"}
+            ]
+        })
+        .to_string())
+    }));
+    let (brain, school, _work) = synced(d.path(), c, provider);
+    let mb = FakeMail::default();
+    let meta = |id: &str, subject: &str| Meta {
+        id: id.into(),
+        thread_id: id.into(),
+        from: "Teacher <t@school.example>".into(),
+        to: "me@school.example".into(),
+        subject: subject.into(),
+        internal_ms: now().timestamp_millis() - 3_600_000,
+        labels: vec!["INBOX".into()],
+        ..Default::default()
+    };
+    mb.push(meta("a1", "Maths class moved"), "The Monday maths class moves to Wednesday 10:00.");
+    mb.push(meta("a2", "Appointment"), "Your appointment on Wednesday 17:00.");
+    mail::sync_account(&brain, "school", &mb).unwrap();
+    let r = mail::process_pending(&brain, &|_| Some(&mb as &dyn mail::gmail::MailApi)).unwrap();
+    assert_eq!(r.cal_proposals, 1, "{:?}", r.rejected);
+    assert!(r.rejected.iter().any(|e| e.contains("private")));
+    assert!(r.rejected.iter().any(|e| e.contains("new start")));
+    assert!(prompts.lock().unwrap()[0].contains("<kinds>course, exam, work</kinds>"));
+
+    let p = propose::pending(&brain).unwrap().pop().unwrap();
+    assert_eq!((p.origin.as_str(), p.event_id.as_deref()), ("mail", Some("m1")));
+    assert_eq!(p.mail_subject.as_deref(), Some("Maths class moved"));
+    assert_eq!(start_of(&school, "c-courses", "m1").as_deref(), Some("08 07:00"), "never written by itself");
+}

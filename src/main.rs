@@ -255,6 +255,22 @@ enum AgendaCmd {
         #[arg(long, default_value_t = 7)]
         days: i64,
     },
+    /// Calendar changes waiting for you (from mail, requests, the planner)
+    Review,
+    /// Apply proposals <id>... in Google (only calendars with edit = true)
+    Accept {
+        #[arg(value_parser = proposal_id, required = true)]
+        ids: Vec<i64>,
+    },
+    /// Drop proposals <id>...
+    Reject {
+        #[arg(value_parser = proposal_id, required = true)]
+        ids: Vec<i64>,
+    },
+}
+
+fn proposal_id(v: &str) -> Result<i64, String> {
+    v.strip_prefix('c').unwrap_or(v).parse().map_err(|_| format!("not a proposal id: {v}"))
 }
 
 #[derive(Subcommand)]
@@ -1045,6 +1061,13 @@ undo: sb calendar restore {}",
                 );
             }
         }
+        Cmd::Undo { id } if agendas::propose::is_agenda_action(&brain, id)? => {
+            let apis = agendas::connect_all(&brain)?;
+            let api_for = |a: &str| apis.get(a).map(|x| x as &dyn agendas::AgendaApi);
+            let s = agendas::propose::undo(&brain, id, &api_for)?;
+            agendas::sync(&brain, &api_for)?;
+            println!("undone in Google Calendar: {s}");
+        }
         Cmd::Undo { id } => {
             let s = actions::undo(&brain.conn, id)?;
             second_brain::notes::regenerate_dirty(&brain)?;
@@ -1298,6 +1321,40 @@ fn agenda_cmd(brain: &Brain, c: AgendaCmd) -> Result<()> {
                 println!("No event stored for these days (run `sb agenda sync`).");
             }
         }
+        AgendaCmd::Review => {
+            let props = agendas::propose::pending(brain)?;
+            if props.is_empty() {
+                println!("No calendar change waiting.");
+            } else {
+                println!("Calendar changes (answer: sb agenda accept|reject <id>...):");
+            }
+            for p in &props {
+                println!("  c{:<4} {}", p.id, agendas::propose::describe(brain, p));
+            }
+        }
+        AgendaCmd::Accept { ids } => {
+            let apis = agendas::connect_all(brain)?;
+            let api_for = |id: &str| apis.get(id).map(|a| a as &dyn agendas::AgendaApi);
+            let mut done = 0;
+            for id in ids {
+                match agendas::propose::accept(brain, id, &api_for) {
+                    Ok(s) => {
+                        println!("applied c{id}: {s}");
+                        done += 1;
+                    }
+                    Err(e) => eprintln!("c{id}: {e:#}"),
+                }
+            }
+            if done > 0 {
+                agendas::sync(brain, &api_for)?;
+            }
+        }
+        AgendaCmd::Reject { ids } => {
+            for id in ids {
+                agendas::propose::reject(brain, id)?;
+                println!("rejected c{id}");
+            }
+        }
         AgendaCmd::Changes { days } => {
             let changes = agendas::changes_since(brain, brain.now() - chrono::Duration::days(days.max(1)))?;
             for c in &changes {
@@ -1334,8 +1391,8 @@ fn print_mail_sync(results: Vec<(String, Result<mail::SyncReport>)>) {
 
 fn print_mail_process(r: &mail::ProcessReport) {
     println!(
-        "mail: {} sorted · {} model call(s) · {} suggestion(s) · {} to confirm · {} still pending",
-        r.processed, r.llm_calls, r.suggestions, r.doubts, r.pending_left
+        "mail: {} sorted · {} model call(s) · {} suggestion(s) · {} calendar change(s) · {} to confirm · {} still pending",
+        r.processed, r.llm_calls, r.suggestions, r.cal_proposals, r.doubts, r.pending_left
     );
     for w in &r.warnings {
         eprintln!("warning: {w}");
@@ -1343,7 +1400,7 @@ fn print_mail_process(r: &mail::ProcessReport) {
     if !r.rejected.is_empty() {
         eprintln!("{} item(s) rejected by validation", r.rejected.len());
     }
-    if r.suggestions + r.doubts > 0 {
+    if r.suggestions + r.doubts + r.cal_proposals > 0 {
         println!("Answer with: sb mail review");
     }
 }
@@ -1468,7 +1525,14 @@ fn mail_cmd(brain: &Brain, c: MailCmd) -> Result<()> {
                 &mail::ListFilter { importance: Some("doubt"), ..Default::default() },
             )?;
             let sugg = mail::suggestions(brain)?;
-            if doubts.is_empty() && sugg.is_empty() {
+            let cal: Vec<_> = agendas::propose::pending(brain)?.into_iter().filter(|p| p.origin == "mail").collect();
+            if !cal.is_empty() {
+                println!("Calendar changes read in mail (answer: sb agenda accept|reject <id>...):");
+                for p in &cal {
+                    println!("  c{:<4} {}", p.id, agendas::propose::describe(brain, p));
+                }
+            }
+            if doubts.is_empty() && sugg.is_empty() && cal.is_empty() {
                 println!("Nothing to confirm.");
             }
             if !doubts.is_empty() {

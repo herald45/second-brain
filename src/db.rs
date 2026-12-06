@@ -329,6 +329,32 @@ CREATE TABLE cal_changes(
 );
 CREATE INDEX cal_changes_seen ON cal_changes(seen_at);
 "#,
+    r#"
+-- Calendar changes waiting for the user (from mail, from a request, from the
+-- planner). Nothing is written in Google before the user accepts.
+CREATE TABLE cal_proposals(
+  id INTEGER PRIMARY KEY,
+  origin TEXT NOT NULL,                 -- mail | user | plan
+  message_id INTEGER REFERENCES messages(id) ON DELETE SET NULL,
+  op TEXT NOT NULL CHECK(op IN ('create','move','cancel')),
+  title TEXT NOT NULL,
+  kind TEXT,
+  start TEXT,                           -- new times (create, move)
+  end TEXT,
+  location TEXT,
+  old_start TEXT,                       -- the event to change, as the source said it
+  account TEXT,                         -- target calendar (configured name)
+  calendar TEXT,
+  cal_id TEXT,
+  event_id TEXT,                        -- target event (move, cancel)
+  note TEXT,                            -- why it cannot be applied as is
+  status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','applied','rejected')),
+  action_id INTEGER,
+  created_at TEXT NOT NULL,
+  decided_at TEXT
+);
+CREATE INDEX cal_proposals_status ON cal_proposals(status);
+"#,
 ];
 
 pub fn open(path: &Path) -> Result<Connection> {

@@ -6,8 +6,10 @@
 //! (new, moved, renamed, cancelled) go to `cal_changes` for the briefings. With
 //! `titles = false` only free/busy is asked: no title is ever read.
 //!
-//! This module only reads. Writing (calendars with `edit = true`) goes through
-//! the dry-run / journal / undo path of the actions log.
+//! Writing (calendars with `edit = true` only) goes through proposals the user
+//! accepts, the actions log and undo: see `propose`.
+
+pub mod propose;
 
 use crate::brain::Brain;
 use crate::calendar::Google;
@@ -62,6 +64,33 @@ pub trait AgendaApi {
     fn event(&self, cal: &str, id: &str) -> Result<Option<Ev>>;
     /// Busy intervals only (no title).
     fn busy(&self, cal: &str, from: DateTime<Utc>, to: DateTime<Utc>) -> Result<Vec<Iv>>;
+    /// Create a timed event; returns its id.
+    fn insert(&self, cal: &str, ev: &NewEv) -> Result<String>;
+    /// Change the title, times and place of an event.
+    fn patch(&self, cal: &str, id: &str, ev: &NewEv) -> Result<()>;
+    /// Delete an event (already gone: Ok).
+    fn delete(&self, cal: &str, id: &str) -> Result<()>;
+}
+
+/// Fields the app writes. The description only says who wrote the event.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct NewEv {
+    pub title: String,
+    pub start: DateTime<Utc>,
+    pub end: DateTime<Utc>,
+    pub location: Option<String>,
+}
+
+impl NewEv {
+    fn json(&self) -> Value {
+        let mut v = serde_json::json!({
+            "summary": self.title,
+            "start": {"dateTime": ts(self.start)},
+            "end": {"dateTime": ts(self.end)},
+        });
+        v["location"] = self.location.clone().map(Value::from).unwrap_or(Value::Null);
+        v
+    }
 }
 
 /// Read an event of the Google API (None when it has no usable time).
@@ -190,6 +219,27 @@ impl AgendaApi for GoogleAgenda {
             })
             .collect()
     }
+
+    fn insert(&self, cal: &str, ev: &NewEv) -> Result<String> {
+        let mut body = ev.json();
+        body["description"] = "Added by Second Brain.".into();
+        body["extendedProperties"] = serde_json::json!({"private": {"sb": "1"}});
+        let v = self.google.req("POST", &url(&["calendars", cal, "events"], &[])?, Some(body))?;
+        Ok(v["id"].as_str().context("no event id")?.to_string())
+    }
+
+    fn patch(&self, cal: &str, id: &str, ev: &NewEv) -> Result<()> {
+        self.google.req("PATCH", &url(&["calendars", cal, "events", id], &[])?, Some(ev.json()))?;
+        Ok(())
+    }
+
+    fn delete(&self, cal: &str, id: &str) -> Result<()> {
+        match self.google.req("DELETE", &url(&["calendars", cal, "events", id], &[])?, None) {
+            Ok(_) => Ok(()),
+            Err(e) if e.to_string().contains("404") || e.to_string().contains("410") => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
 }
 
 /// In-memory calendars for tests: calendar id -> events.
@@ -261,6 +311,48 @@ impl AgendaApi for FakeAgenda {
             .filter(|e| e.busy)
             .map(|e| Iv { start: e.start, end: e.end })
             .collect())
+    }
+    fn insert(&self, cal: &str, ev: &NewEv) -> Result<String> {
+        if self.fail {
+            bail!("network unreachable");
+        }
+        let n = self.events.borrow().values().map(Vec::len).sum::<usize>() + 1;
+        let id = format!("new{n}");
+        self.put(
+            cal,
+            Ev {
+                id: id.clone(),
+                series_id: None,
+                title: ev.title.clone(),
+                location: ev.location.clone(),
+                start: ev.start,
+                end: ev.end,
+                all_day: false,
+                busy: true,
+                cancelled: false,
+                updated: None,
+            },
+        );
+        Ok(id)
+    }
+    fn patch(&self, cal: &str, id: &str, ev: &NewEv) -> Result<()> {
+        if self.fail {
+            bail!("network unreachable");
+        }
+        let mut m = self.events.borrow_mut();
+        let e = m.get_mut(cal).and_then(|l| l.iter_mut().find(|e| e.id == id)).context("404 no such event")?;
+        e.title = ev.title.clone();
+        e.start = ev.start;
+        e.end = ev.end;
+        e.location = ev.location.clone();
+        Ok(())
+    }
+    fn delete(&self, cal: &str, id: &str) -> Result<()> {
+        if self.fail {
+            bail!("network unreachable");
+        }
+        self.remove(cal, id);
+        Ok(())
     }
 }
 
