@@ -111,7 +111,8 @@ pub fn push(brain: &Brain, api_for: &AgendaFor) -> Result<PushReport> {
                     rep.removed += 1;
                     return Ok(true);
                 }
-                if r.ext.is_some() || r.gcal_id.is_some() || r.iv.start < now {
+                // A block under way is still written (it may have just left Second Brain).
+                if r.ext.is_some() || r.gcal_id.is_some() || r.iv.end <= now {
                     return Ok(false);
                 }
                 let (target, title) = if r.table == "routine_blocks" {
