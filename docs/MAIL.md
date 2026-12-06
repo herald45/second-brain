@@ -57,6 +57,9 @@ action and its due date.
 - Tasks and dated events (exams, interviews, filing deadlines) are
   **suggestions**: nothing reaches your tasks, Google Tasks or the calendar
   before `sb mail accept`.
+- Timed events and changes of existing ones (a course moved or cancelled)
+  become **calendar proposals** (`c12`), applied with `sb agenda accept`
+  ([details](AGENDAS.md#proposed-changes)).
 
 ```sh
 sb mail review                       # what waits for you

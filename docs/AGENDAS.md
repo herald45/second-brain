@@ -10,8 +10,8 @@
 - changes between two reads are recorded: an event **moved**, **renamed**,
   **cancelled** or **new** (`sb agenda changes`, daemon messages).
 
-This part only reads. Changing events (calendars with `edit = true`) comes with
-the next step and always goes through dry-run, the actions log and `sb undo`.
+Changes are **proposals** first: nothing is written in Google before you
+accept, only in calendars with `edit = true`, and every write can be undone.
 
 ## Setup
 
@@ -68,3 +68,33 @@ says so: run `sb account auth <id>` again.
 `autonomy.calendar_sync_minutes`. No model call. A calendar that fails (renamed,
 account disconnected) is reported and keeps its last busy time; the others are
 still read. A calendar removed from the config frees its time at the next read.
+
+## Proposed changes
+
+A proposal adds an event, moves one or cancels one. It comes from:
+
+- **mail**: while sorting mail the model may report a timed event (course,
+  exam, interview, meeting) or a change of an existing one (course moved,
+  cancelled, new room). Private categories never give proposals;
+- a request (next step) or the planner (step after).
+
+The model never chooses which event is meant. For a move or a cancellation the
+code looks in the stored events of that day: same time (±5 min, or ±90 min),
+shared title words ("Cours de maths" finds "MT09 - Maths"), same kind. No match,
+or two equally good ones: the proposal says so and cannot be applied as is.
+A new event goes to an editable calendar of its kind, preferably in the account
+the mail arrived in.
+
+```sh
+sb agenda review            # also listed by sb mail review
+sb agenda accept c3 c4      # written in Google, logged
+sb agenda reject c5
+sb undo <action id>         # puts the event back as it was (shown after accept)
+```
+
+- A move keeps the event's title and duration unless the source gives an end.
+- A calendar with `edit = false` (or `titles = false`) is never written, even
+  if a proposal points to it.
+- Proposals about a day already past are dropped.
+- The app's own writes are copied locally, so they are not reported as changes
+  at the next read.
