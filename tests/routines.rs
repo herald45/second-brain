@@ -130,6 +130,26 @@ fn days_already_past_are_not_reported_as_lacking_time() {
 }
 
 #[test]
+fn travel_time_is_booked_around_the_session() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = cfg();
+    c.routines[0].travel_minutes = 40;
+    c.routines[0].minutes = 60;
+    let b = Brain::open_with(d.path(), c, Provider::None, monday()).unwrap();
+    // Free from 18:00 only, until 21:00: 40 + 60 + 40 = 2h20 fits.
+    for day in 7..=13 {
+        add_busy(&b, at(day, 10, 0), at(day, 18, 0), "Courses");
+    }
+    let diff = planner::compute(&b).unwrap();
+    let sport = of(&diff, "Sport");
+    assert!(!sport.is_empty());
+    assert!(sport.iter().all(|iv| iv.minutes() == 140), "{sport:?}");
+    planner::apply(&b, &diff, "user").unwrap();
+    let text = planner::agenda_text(&b, local_day(&b, &sport[0])).unwrap();
+    assert!(text.contains("40 min travel each way"), "{text}");
+}
+
+#[test]
 fn conflicts_removed_routines_and_tasks() {
     let d = tempfile::tempdir().unwrap();
     let b = Brain::open_with(d.path(), cfg(), Provider::None, monday()).unwrap();

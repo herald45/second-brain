@@ -267,6 +267,11 @@ enum AgendaCmd {
         #[arg(long)]
         yes: bool,
     },
+    /// Revision tasks for the coming exams (kind = "exam"); --apply creates them
+    Revise {
+        #[arg(long)]
+        apply: bool,
+    },
     /// Calendar changes waiting for you (from mail, requests, the planner)
     Review,
     /// Apply proposals <id>... in Google (only calendars with edit = true)
@@ -1379,6 +1384,24 @@ fn agenda_cmd(brain: &Brain, c: AgendaCmd) -> Result<()> {
                     "Apply with: sb agenda accept {}",
                     ids.iter().map(|i| format!("c{i}")).collect::<Vec<_>>().join(" ")
                 );
+            }
+        }
+        AgendaCmd::Revise { apply } => {
+            let needs = agendas::revise::needs(brain)?;
+            if needs.is_empty() {
+                println!(
+                    "Nothing to add (schedule.exam_revision_minutes = {}).",
+                    brain.cfg.schedule.exam_revision_minutes
+                );
+            }
+            for n in &needs {
+                println!("  + {}", n.describe());
+            }
+            if apply && !needs.is_empty() {
+                agendas::revise::apply(brain, &needs)?;
+                println!("Created. Change one with `sb task edit <id> --est 60`; plan with `sb plan`.");
+            } else if !needs.is_empty() {
+                println!("Create them with: sb agenda revise --apply");
             }
         }
         AgendaCmd::Review => {

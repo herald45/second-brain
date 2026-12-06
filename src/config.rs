@@ -497,11 +497,21 @@ pub struct RoutineConfig {
     pub hours: Vec<String>,
     /// Days left free between two sessions of a weekly routine.
     pub rest_days: i64,
+    /// Travel time each way, booked before and after each session (in the same block).
+    pub travel_minutes: i64,
 }
 
 impl Default for RoutineConfig {
     fn default() -> Self {
-        RoutineConfig { name: String::new(), per_day: 0, per_week: 0, minutes: 30, hours: vec![], rest_days: 0 }
+        RoutineConfig {
+            name: String::new(),
+            per_day: 0,
+            per_week: 0,
+            minutes: 30,
+            hours: vec![],
+            rest_days: 0,
+            travel_minutes: 0,
+        }
     }
 }
 
@@ -522,6 +532,9 @@ impl RoutineConfig {
         }
         if !(0..=3).contains(&self.rest_days) {
             bail!("routine '{n}': rest_days must be between 0 and 3");
+        }
+        if !(0..=120).contains(&self.travel_minutes) {
+            bail!("routine '{n}': travel_minutes must be between 0 and 120");
         }
         for h in &self.hours {
             parse_window(h).with_context(|| format!("routine '{n}'"))?;
@@ -843,6 +856,7 @@ max_calls_per_pass = 6
 # per_week = 3
 # minutes = 90
 # rest_days = 1          # a free day between two sessions
+# travel_minutes = 40    # each way, booked around the session
 # hours = ["daily 10:00-21:00"]
 #
 # [[routines]]

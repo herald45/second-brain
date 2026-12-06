@@ -230,7 +230,8 @@ impl RoutineSpec {
             name: r.name.clone(),
             per_day: r.per_day,
             per_week: r.per_week,
-            minutes: r.minutes,
+            // The block covers the way there, the session and the way back.
+            minutes: r.minutes + 2 * r.travel_minutes,
             hours: r.windows(),
             rest_days: r.rest_days,
         }
@@ -811,10 +812,12 @@ pub fn agenda_text(brain: &Brain, date: NaiveDate) -> Result<String> {
         ));
     }
     for b in routine_blocks_between(brain, from, to, &["planned", "done"])? {
+        let travel = brain.cfg.routine(&b.routine).map(|r| r.travel_minutes).unwrap_or(0);
+        let note = if travel > 0 { format!(", {travel} min travel each way included") } else { String::new() };
         entries.push((
             b.iv.start,
             format!(
-                "{}-{}  ● {} (routine)",
+                "{}-{}  ● {} (routine{note})",
                 brain.local(b.iv.start).format("%H:%M"),
                 brain.local(b.iv.end).format("%H:%M"),
                 b.routine

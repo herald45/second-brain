@@ -896,8 +896,12 @@ pub fn sync(brain: &Brain, be: &Backend, push: bool) -> Result<SyncReport> {
             &cal,
             &b.routine,
             &format!(
-                "Routine planned by Second Brain (block #{}).\nDelete or move this event and the plan adapts.",
-                b.id
+                "Routine planned by Second Brain (block #{}).{}\nDelete or move this event and the plan adapts.",
+                b.id,
+                match brain.cfg.routine(&b.routine).map(|r| r.travel_minutes).unwrap_or(0) {
+                    0 => String::new(),
+                    t => format!("\nIncludes {t} min of travel before and after."),
+                }
             ),
             b.iv,
             -b.id,
