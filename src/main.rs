@@ -916,6 +916,7 @@ fn run(cli: Cli) -> Result<()> {
                     }
                     None => println!("calendar not connected: sessions stored locally only"),
                 }
+                agenda_push(&brain);
             }
         }
         Cmd::Briefing { date, llm } => {
@@ -1099,6 +1100,7 @@ undo: sb calendar restore {}",
             let s = actions::undo(&brain.conn, id)?;
             second_brain::notes::regenerate_dirty(&brain)?;
             println!("undone: {s}");
+            agenda_push(&brain);
         }
         Cmd::Consolidate { no_llm } => {
             let sp = Spinner::start("Maintaining memory");
@@ -1237,6 +1239,26 @@ fn account_cmd(brain: &Brain, c: AccountCmd) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Write sessions and routine blocks bound for your own calendars. Never fails the command.
+fn agenda_push(brain: &Brain) {
+    if agendas::agenda_accounts(brain).is_empty() {
+        return;
+    }
+    let r = agendas::connect_all(brain)
+        .and_then(|apis| agendas::push::push(brain, &|id| apis.get(id).map(|a| a as &dyn agendas::AgendaApi)));
+    match r {
+        Ok(r) => {
+            if r.created + r.removed > 0 {
+                println!("your calendars: {} event(s) created, {} removed", r.created, r.removed);
+            }
+            for e in &r.errors {
+                eprintln!("warning: {e}");
+            }
+        }
+        Err(e) => eprintln!("warning: your calendars not updated: {e:#}"),
+    }
 }
 
 /// Read the configured calendars before planning. Never fails the command.

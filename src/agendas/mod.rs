@@ -10,6 +10,7 @@
 //! accepts, the actions log and undo: see `propose`.
 
 pub mod propose;
+pub mod push;
 pub mod revise;
 
 use crate::brain::Brain;
@@ -457,11 +458,11 @@ pub fn sync(brain: &Brain, api_for: &AgendaFor) -> Result<SyncReport> {
                     "this is the Second Brain calendar, already read by `sb calendar sync`: remove it from [[calendars]]"
                 );
             }
-            let (busy, events, changes) = read_one(brain, api, src, &cal_id)?;
+            let (busy, events, changes, moved) = read_one(brain, api, src, &cal_id)?;
             cr.events = events;
             cr.busy = busy.len();
             rep.changes.extend(changes);
-            if store_busy(brain, &source_key(src), &busy)? {
+            if store_busy(brain, &source_key(src), &busy)? || moved {
                 rep.busy_changed = true;
             }
             Ok(())
@@ -496,13 +497,18 @@ fn read_one(
     api: &dyn AgendaApi,
     src: &CalendarSource,
     cal_id: &str,
-) -> Result<(Busy, usize, Vec<Change>)> {
+) -> Result<(Busy, usize, Vec<Change>, bool)> {
     let (from, to) = window(brain);
     if !src.titles {
         let busy = api.busy(cal_id, from, to)?.into_iter().map(|iv| (iv, None)).collect();
-        return Ok((busy, 0, vec![]));
+        return Ok((busy, 0, vec![], false));
     }
-    let events = api.events(cal_id, from, to)?;
+    // The app's own sessions and routine blocks are followed apart: never
+    // someone else's busy time, never reported as changes.
+    let own = push::own_ids(brain, &src.account, cal_id)?;
+    let (ours, events): (Vec<Ev>, Vec<Ev>) =
+        api.events(cal_id, from, to)?.into_iter().partition(|e| own.contains(&e.id));
+    let moved = push::reconcile(brain, api, &src.account, cal_id, &ours, from, to)?;
     let busy = events
         .iter()
         .filter(|e| e.busy && !e.all_day)
@@ -510,7 +516,7 @@ fn read_one(
         .collect();
     let n = events.len();
     let changes = store_events(brain, api, src, cal_id, &events, from, to)?;
-    Ok((busy, n, changes))
+    Ok((busy, n, changes, moved))
 }
 
 type Stored = (String, String, String, String);

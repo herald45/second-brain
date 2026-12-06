@@ -369,6 +369,16 @@ CREATE TABLE routine_blocks(
 );
 CREATE INDEX routine_blocks_start ON routine_blocks(start);
 "#,
+    r#"
+-- Work sessions and routine blocks written in one of your own calendars
+-- ([[calendars]] with edit = true) instead of the Second Brain calendar.
+ALTER TABLE sessions ADD COLUMN ext_account TEXT;
+ALTER TABLE sessions ADD COLUMN ext_cal_id TEXT;
+ALTER TABLE sessions ADD COLUMN ext_event_id TEXT;
+ALTER TABLE routine_blocks ADD COLUMN ext_account TEXT;
+ALTER TABLE routine_blocks ADD COLUMN ext_cal_id TEXT;
+ALTER TABLE routine_blocks ADD COLUMN ext_event_id TEXT;
+"#,
 ];
 
 pub fn open(path: &Path) -> Result<Connection> {

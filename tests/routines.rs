@@ -220,3 +220,101 @@ fn routine_blocks_go_to_the_calendar_and_a_deleted_one_is_not_put_back() {
     let left = planner::routine_blocks_between(&b, monday(), monday() + Duration::days(8), &["planned"]).unwrap();
     assert!(left.is_empty());
 }
+
+// ---------------------------------------------------------------------------
+// Blocks written in your own calendars instead of the Second Brain calendar.
+
+use second_brain::agendas::{self, AgendaApi, FakeAgenda};
+use second_brain::config::{AccountConfig, CalendarSource};
+
+fn own_cfg() -> Config {
+    let mut c = cfg();
+    c.accounts = vec![AccountConfig { id: "me".into(), services: vec!["calendar".into()], ..Default::default() }];
+    let cal = |name: &str, kind: &str, edit: bool| CalendarSource {
+        account: "me".into(),
+        name: name.into(),
+        kind: kind.into(),
+        titles: true,
+        edit,
+    };
+    c.calendars = vec![cal("Sport", "sport", true), cal("Self study", "work", true), cal("Courses", "course", false)];
+    c.routines[0].calendar = "me/sport".into();
+    c.schedule.sessions_calendar = "me/Self study".into();
+    c
+}
+
+fn fake() -> FakeAgenda {
+    FakeAgenda::with(&[("me@x", "me@x"), ("c-sport", "Sport"), ("c-study", "Self study"), ("c-courses", "Courses")])
+}
+
+#[test]
+fn routines_and_sessions_go_to_their_own_calendars() {
+    let d = tempfile::tempdir().unwrap();
+    let b = Brain::open_with(d.path(), own_cfg(), Provider::None, monday()).unwrap();
+    let me = fake();
+    let api_for = |a: &str| (a == "me").then_some(&me as &dyn AgendaApi);
+    agendas::sync(&b, &api_for).unwrap();
+    tasks::add(&b, "Revise chapter 2 by Friday ~2h").unwrap();
+    let diff = planner::compute(&b).unwrap();
+    planner::apply(&b, &diff, "user").unwrap();
+
+    // The Second Brain calendar only gets the routine without a calendar (Language).
+    let sb = Backend::Fake(RefCell::new(FakeCal::default()));
+    let rep = calendar::sync(&b, &sb, true).unwrap();
+    assert_eq!(rep.pushed, of(&diff, "Language").len());
+
+    let rep = agendas::push::push(&b, &api_for).unwrap();
+    assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+    let window = (monday(), monday() + Duration::days(8));
+    let sport = me.events("c-sport", window.0, window.1).unwrap();
+    let study = me.events("c-study", window.0, window.1).unwrap();
+    assert_eq!(sport.len(), of(&diff, "Sport").len());
+    assert!(sport.iter().all(|e| e.title == "Sport"));
+    assert_eq!(study.iter().map(|e| (e.end - e.start).num_minutes()).sum::<i64>(), 120);
+    assert!(study.iter().all(|e| e.title.contains("Revise chapter 2")));
+    assert!(me.events("c-courses", window.0, window.1).unwrap().is_empty(), "read-only calendar untouched");
+    assert_eq!(agendas::push::push(&b, &api_for).unwrap().created, 0, "written once");
+
+    // Reading those calendars: our events are neither busy time nor changes; the plan is stable.
+    let r = agendas::sync(&b, &api_for).unwrap();
+    assert!(r.changes.is_empty(), "{:?}", r.changes);
+    let again = planner::compute(&b).unwrap();
+    assert!(again.cancel.is_empty() && again.routine_cancel.is_empty(), "{again:?}");
+    assert!(again.create.is_empty() && again.routine_create.is_empty(), "{again:?}");
+
+    // Moved in Google: the block follows. Deleted in Google: cancelled, placed elsewhere.
+    let mut moved = sport[0].clone();
+    moved.start += Duration::hours(1);
+    moved.end += Duration::hours(1);
+    me.put("c-sport", moved.clone());
+    me.remove("c-sport", &sport[1].id);
+    let r = agendas::sync(&b, &api_for).unwrap();
+    assert!(r.busy_changed);
+    let blocks = planner::routine_blocks_between(&b, window.0, window.1, &["planned"]).unwrap();
+    assert!(blocks.iter().any(|x| x.iv.start == moved.start));
+    let diff = planner::compute(&b).unwrap();
+    let again = of(&diff, "Sport");
+    assert_eq!(again.len(), 1, "{:?}", diff.routine_shortfall);
+    assert!(!again[0].overlaps(&Iv { start: sport[1].start, end: sport[1].end }), "declined slot not reused");
+    planner::apply(&b, &diff, "user").unwrap();
+    assert_eq!(agendas::push::push(&b, &api_for).unwrap().created, 1);
+
+    // Undoing the first planning removes its events from the calendars.
+    let first: i64 = b
+        .conn
+        .query_row("SELECT id FROM actions WHERE kind='routine_planned' ORDER BY id LIMIT 1", [], |r| r.get(0))
+        .unwrap();
+    second_brain::actions::undo(&b.conn, first).unwrap();
+    let rep = agendas::push::push(&b, &api_for).unwrap();
+    assert!(rep.removed >= 2, "{rep:?}");
+}
+
+#[test]
+fn a_target_calendar_must_be_editable() {
+    let mut c = own_cfg();
+    c.routines[0].calendar = "me/Courses".into();
+    assert!(c.validate().unwrap_err().to_string().contains("edit = true"));
+    let mut c = own_cfg();
+    c.schedule.session_calendars.insert("Side".into(), "me/Nope".into());
+    assert!(c.validate().is_err());
+}

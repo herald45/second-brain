@@ -47,6 +47,19 @@ pub fn replan(brain: &Brain, be: Option<&calendar::Backend>) -> Result<Vec<Strin
                 Err(e) => msgs.push(format!("Calendar push failed, will retry: {e:#}")),
             }
         }
+        if !crate::agendas::agenda_accounts(brain).is_empty() {
+            let r = crate::agendas::connect_all(brain).and_then(|apis| {
+                crate::agendas::push::push(brain, &|id| apis.get(id).map(|a| a as &dyn crate::agendas::AgendaApi))
+            });
+            match r {
+                Ok(r) if r.created + r.removed > 0 => {
+                    msgs.push(format!("Your calendars: {} created, {} removed", r.created, r.removed))
+                }
+                Ok(r) if !r.errors.is_empty() => msgs.push(format!("Your calendars: {}", r.errors.join("; "))),
+                Ok(_) => {}
+                Err(e) => msgs.push(format!("Your calendars not updated, will retry: {e:#}")),
+            }
+        }
         Ok(msgs)
     } else {
         // Dry-run policy: propose once per distinct plan.

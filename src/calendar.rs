@@ -860,7 +860,8 @@ pub fn sync(brain: &Brain, be: &Backend, push: bool) -> Result<SyncReport> {
         rep.removed += 1;
     }
     for s in sessions_between(brain, now, horizon + Duration::days(60), &["planned"])? {
-        if s.gcal_id.is_some() || s.iv.start < now {
+        // Sessions bound for one of your calendars are written by `agendas::push`.
+        if s.gcal_id.is_some() || s.iv.start < now || crate::agendas::push::session_target(brain, s.task_id).is_some() {
             continue;
         }
         let title = task_title(brain, s.task_id);
@@ -889,7 +890,8 @@ pub fn sync(brain: &Brain, be: &Backend, push: bool) -> Result<SyncReport> {
         rep.removed += 1;
     }
     for b in crate::planner::routine_blocks_between(brain, now, horizon + Duration::days(60), &["planned"])? {
-        if b.gcal_id.is_some() || b.iv.start < now {
+        if b.gcal_id.is_some() || b.iv.start < now || crate::agendas::push::routine_target(brain, &b.routine).is_some()
+        {
             continue;
         }
         let gid = be.insert_event(

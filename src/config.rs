@@ -164,6 +164,11 @@ pub struct ScheduleConfig {
     pub exam_revision_minutes: i64,
     /// Exams this many days ahead get their revision task.
     pub exam_revision_days: i64,
+    /// Calendar of work sessions, "account/name" from [[calendars]] with edit = true
+    /// (empty: the Second Brain calendar).
+    pub sessions_calendar: String,
+    /// Per project: calendar of its work sessions (overrides `sessions_calendar`).
+    pub session_calendars: std::collections::BTreeMap<String, String>,
 }
 
 impl Default for ScheduleConfig {
@@ -181,6 +186,8 @@ impl Default for ScheduleConfig {
             max_blocks_per_task_per_day: 2,
             exam_revision_minutes: 0,
             exam_revision_days: 21,
+            sessions_calendar: String::new(),
+            session_calendars: Default::default(),
         }
     }
 }
@@ -499,6 +506,9 @@ pub struct RoutineConfig {
     pub rest_days: i64,
     /// Travel time each way, booked before and after each session (in the same block).
     pub travel_minutes: i64,
+    /// Calendar of the blocks, "account/name" from [[calendars]] with edit = true
+    /// (empty: the Second Brain calendar).
+    pub calendar: String,
 }
 
 impl Default for RoutineConfig {
@@ -511,6 +521,7 @@ impl Default for RoutineConfig {
             hours: vec![],
             rest_days: 0,
             travel_minutes: 0,
+            calendar: String::new(),
         }
     }
 }
@@ -628,14 +639,32 @@ impl Config {
                 bail!("calendar '{name}' is listed twice");
             }
         }
+        let writable = |what: &str, r: &str| -> Result<()> {
+            if r.is_empty() || self.calendar_ref(r).is_some_and(|c| c.edit) {
+                return Ok(());
+            }
+            bail!("{what}: '{r}' must be account/name of a [[calendars]] entry with edit = true")
+        };
+        writable("schedule.sessions_calendar", &self.schedule.sessions_calendar)?;
+        for (p, r) in &self.schedule.session_calendars {
+            writable(&format!("schedule.session_calendars.{p}"), r)?;
+        }
         let mut names = std::collections::HashSet::new();
         for r in &self.routines {
+            writable(&format!("routine '{}'", r.name), &r.calendar)?;
             r.validate()?;
             if !names.insert(r.name.as_str()) {
                 bail!("routine '{}' is listed twice", r.name);
             }
         }
         Ok(())
+    }
+
+    /// The [[calendars]] entry named "account/name" (calendar name without case or accents).
+    pub fn calendar_ref(&self, r: &str) -> Option<&CalendarSource> {
+        let (a, n) = r.split_once('/')?;
+        let fold = |s: &str| crate::gcal_admin::fold(s.trim());
+        self.calendars.iter().find(|c| c.account == a.trim() && fold(&c.name) == fold(n))
     }
 
     pub fn routine(&self, name: &str) -> Option<&RoutineConfig> {
@@ -771,6 +800,10 @@ plan_undated = false
 # Revision before each exam of a calendar with kind = "exam" (0: off): a task due the day before.
 exam_revision_minutes = 0
 exam_revision_days = 21
+# Calendar of work sessions: "account/name" of a [[calendars]] entry with edit = true
+# (empty: Second Brain), and per project.
+sessions_calendar = ""
+# session_calendars = { "Side project" = "work/Projects" }
 
 [calendar]
 # Connect with `sb calendar auth` (guided). Set to false to pause calendar use.
@@ -858,6 +891,7 @@ max_calls_per_pass = 6
 # rest_days = 1          # a free day between two sessions
 # travel_minutes = 40    # each way, booked around the session
 # hours = ["daily 10:00-21:00"]
+# calendar = "perso/Sport" # a [[calendars]] entry with edit = true (default: Second Brain)
 #
 # [[routines]]
 # name = "Language"
