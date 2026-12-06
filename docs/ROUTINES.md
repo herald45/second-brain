@@ -10,6 +10,7 @@ name = "Sport"
 per_week = 3                    # sessions per week, Monday to Sunday
 minutes = 90
 rest_days = 1                   # at least one free day between two sessions
+travel_minutes = 40             # each way: the block is 40 + 90 + 40 minutes
 hours = ["daily 17:00-21:00"]   # when it may be placed ([schedule] syntax)
 
 [[routines]]
@@ -58,6 +59,8 @@ Each event of a calendar with `kind = "exam"` ([[calendars]]) in the next
 The planner then books its sessions in free time like any dated task.
 
 - `sb plan` shows the tasks it would create; `sb plan --apply` creates them
-  (the daemon does it only with `calendar_writes = "auto"`).
+  (the daemon does it only with `calendar_writes = "auto"`). `sb agenda revise
+  --apply` creates them without applying the rest of the plan.
+- Less (or more) time for one exam: `sb task edit <id> --est 60`.
 - One task per exam: one you finish or cancel is never created again.
 - When the exam moves, the open task's due date follows (logged, undoable).
