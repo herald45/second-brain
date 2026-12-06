@@ -118,6 +118,18 @@ fn routines_fill_the_week_around_busy_time_and_stay_stable() {
 }
 
 #[test]
+fn days_already_past_are_not_reported_as_lacking_time() {
+    let d = tempfile::tempdir().unwrap();
+    // Saturday: two days left, sport needs 3 with a rest day between.
+    let sat = monday() + Duration::days(5);
+    let b = Brain::open_with(d.path(), cfg(), Provider::None, sat).unwrap();
+    let diff = planner::compute(&b).unwrap();
+    let next_week = Utc.with_ymd_and_hms(2026, 12, 13, 23, 0, 0).unwrap();
+    assert_eq!(of(&diff, "Sport").iter().filter(|iv| iv.start < next_week).count(), 1);
+    assert!(diff.routine_shortfall.iter().all(|(n, _, _)| n != "Sport"), "{:?}", diff.routine_shortfall);
+}
+
+#[test]
 fn conflicts_removed_routines_and_tasks() {
     let d = tempfile::tempdir().unwrap();
     let b = Brain::open_with(d.path(), cfg(), Provider::None, monday()).unwrap();
