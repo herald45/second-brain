@@ -1228,6 +1228,11 @@ fn agenda_cmd(brain: &Brain, c: AgendaCmd) -> Result<()> {
                     println!("{id}: not connected (sb account auth {id})");
                     continue;
                 };
+                let missing = accounts::missing_scopes(brain, &id)?;
+                if missing.iter().any(|s| s == accounts::CALENDAR_LIST) {
+                    println!("{id}: calendar access not granted yet: sb account auth {id}");
+                    continue;
+                }
                 let api = agendas::GoogleAgenda { google, tz: brain.tz };
                 println!("{id}:");
                 for cal in agendas::AgendaApi::calendars(&api)? {
@@ -1244,7 +1249,6 @@ fn agenda_cmd(brain: &Brain, c: AgendaCmd) -> Result<()> {
                     let name = if cal.primary { format!("{} (primary)", cal.name) } else { cal.name.clone() };
                     println!("  {:<32} {:<14}{mark}", name, cal.access);
                 }
-                let missing = accounts::missing_scopes(brain, &id)?;
                 if !missing.is_empty() {
                     println!("  note: the config needs more access than granted: sb account auth {id}");
                 }
