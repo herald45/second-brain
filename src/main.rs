@@ -36,6 +36,12 @@ enum Cmd {
         bind: String,
         #[arg(long)]
         allowed_origin: Vec<String>,
+        /// API only: do not run the daemon's schedule (evening pass, mail, calendars) in this process
+        #[arg(long)]
+        no_daemon: bool,
+        /// Folder of the built web app (default: <home>/web when it exists)
+        #[arg(long)]
+        web: Option<PathBuf>,
     },
     /// Create the vault layout, config and database
     Init,
@@ -582,7 +588,9 @@ fn run(cli: Cli) -> Result<()> {
                 google(&brain, true);
             }
         }
-        Cmd::Serve { bind, allowed_origin } => second_brain::server::run(&brain.home, &bind, allowed_origin)?,
+        Cmd::Serve { bind, allowed_origin, no_daemon, web } => {
+            second_brain::server::run(&brain.home, &bind, allowed_origin, !no_daemon, web)?
+        }
         Cmd::Daemon => daemon::run(&mut brain)?,
         Cmd::Sync { cmd } => {
             let rep = match cmd {

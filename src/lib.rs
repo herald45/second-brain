@@ -5,6 +5,7 @@ pub mod accounts;
 pub mod actions;
 pub mod agendas;
 pub mod api_reads;
+pub mod api_web;
 pub(crate) mod api_workspace;
 pub mod brain;
 pub mod briefing;
