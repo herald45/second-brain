@@ -77,3 +77,43 @@ fn the_week_lists_events_with_their_calendar() {
     let r = api_web::read(&b, "review", &Default::default()).unwrap().unwrap();
     assert!(r["proposals"].as_array().unwrap().is_empty());
 }
+
+#[test]
+fn knowledge_is_a_tree_with_totals_and_details() {
+    let d = tempfile::tempdir().unwrap();
+    let b = brain(d.path());
+    let now = "2026-12-07T08:00:00Z";
+    for (id, kind, name) in [(1, "area", "Engineering"), (2, "theme", "Testing"), (3, "project", "Course project")] {
+        b.conn
+            .execute(
+                "INSERT INTO entities(id, kind, name, norm, created_at, updated_at) VALUES (?1, ?2, ?3, ?3, ?4, ?4)",
+                rusqlite::params![id, kind, name, now],
+            )
+            .unwrap();
+    }
+    for (src, dst, rel) in [(2, 1, "in_area"), (3, 2, "in_theme")] {
+        b.conn
+            .execute(
+                "INSERT INTO links(src, dst, relation, created_at) VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![src, dst, rel, now],
+            )
+            .unwrap();
+    }
+    for (id, ent, text) in [(1, 3, "End-to-end tests run in CI"), (2, 2, "Prefer small tests")] {
+        b.conn
+            .execute(
+                "INSERT INTO memories(id, kind, content, norm_hash, status, recorded_at, origin) VALUES (?1, 'knowledge', ?2, ?2, 'active', ?3, 'user')",
+                rusqlite::params![id, text, now],
+            )
+            .unwrap();
+        b.conn.execute("INSERT INTO memory_entities(memory_id, entity_id) VALUES (?1, ?2)", [id, ent]).unwrap();
+    }
+    let v = api_web::read(&b, "knowledge", &Default::default()).unwrap().unwrap();
+    let area = v["nodes"].as_array().unwrap().iter().find(|n| n["id"] == 1).unwrap().clone();
+    assert_eq!((area["count"].as_i64(), area["total"].as_i64()), (Some(0), Some(2)));
+    let q = [("entity".to_string(), "2".to_string())].into_iter().collect();
+    let t = api_web::read(&b, "knowledge", &q).unwrap().unwrap();
+    assert_eq!(t["memories"].as_array().unwrap().len(), 2);
+    assert_eq!(t["children"][0]["name"], "Course project");
+    assert_eq!(t["parents"][0]["name"], "Engineering");
+}

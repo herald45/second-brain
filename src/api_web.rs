@@ -31,6 +31,10 @@ pub fn read(brain: &Brain, route: &str, query: &Query) -> Result<Option<Value>> 
         "mail" => mail_list(brain, query)?,
         "review" => review(brain)?,
         "routines" => routines(brain)?,
+        "knowledge" => match query.get("entity") {
+            Some(id) => knowledge_of(brain, id.parse().context("invalid entity id")?)?,
+            None => knowledge(brain)?,
+        },
         _ => return Ok(None),
     }))
 }
@@ -143,7 +147,19 @@ fn review(brain: &Brain) -> Result<Value> {
     )?;
     let suggestions: Vec<Value> = mail::suggestions(brain)?
         .into_iter()
-        .map(|s| json!({"id": s.id, "text": s.describe(), "mail_subject": s.mail_subject, "mail_from": s.mail_sender}))
+        .map(|s| {
+            let (kind, title, date, project) = match &s.item {
+                crate::memory::Item::Task { title, due, proj, .. } => {
+                    ("task", title.clone(), due.clone(), proj.clone())
+                }
+                crate::memory::Item::Deadline { title, date, proj, .. } => {
+                    ("event", title.clone(), Some(date.clone()), proj.clone())
+                }
+                _ => ("other", s.describe(), None, None),
+            };
+            json!({"id": s.id, "kind": kind, "title": title, "date": date, "project": project,
+                   "text": s.describe(), "mail_subject": s.mail_subject, "mail_from": s.mail_sender})
+        })
         .collect();
     let proposals: Vec<Value> = propose::pending(brain)?
         .iter()
@@ -174,6 +190,146 @@ fn routines(brain: &Brain) -> Result<Value> {
         })
         .collect();
     Ok(json!({"routines": list}))
+}
+
+/// Relations that place an entity under another (child -> parent), by preference.
+const PARENT_SQL: &str = "(SELECT l.dst FROM links l JOIN entities p ON p.id = l.dst AND p.status = 'active'
+    WHERE l.src = e.id AND l.relation IN ('in_theme','in_area','part_of')
+    ORDER BY CASE l.relation WHEN 'in_theme' THEN 0 WHEN 'in_area' THEN 1 ELSE 2 END LIMIT 1)";
+
+/// Everything Second Brain knows, as a tree: areas > themes > projects, and the
+/// notions under them. `count`: memories of the entity itself; `total`: with
+/// everything under it.
+fn knowledge(brain: &Brain) -> Result<Value> {
+    let sql = format!(
+        "SELECT e.id, e.name, e.kind, e.summary, {PARENT_SQL},
+           (SELECT count(*) FROM memory_entities me JOIN memories m ON m.id = me.memory_id
+             WHERE me.entity_id = e.id AND m.status = 'active'),
+           (SELECT max(coalesce(m.occurred_on, m.recorded_at)) FROM memory_entities me JOIN memories m ON m.id = me.memory_id
+             WHERE me.entity_id = e.id AND m.status = 'active'),
+           (SELECT count(*) FROM tasks t WHERE t.project_id = e.id AND t.status = 'open')
+         FROM entities e WHERE e.status = 'active'"
+    );
+    type Row = (i64, String, String, Option<String>, Option<i64>, i64, Option<String>, i64);
+    let mut st = brain.conn.prepare(&sql)?;
+    let rows: Vec<Row> = st
+        .query_map([], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let parent: HashMap<i64, i64> = rows.iter().filter_map(|r| r.4.map(|p| (r.0, p))).collect();
+    let mut total: HashMap<i64, i64> = HashMap::new();
+    let mut last: HashMap<i64, String> = HashMap::new();
+    for r in &rows {
+        // Up the chain (guarded against cycles).
+        let mut at = Some(r.0);
+        let mut seen = std::collections::HashSet::new();
+        while let Some(id) = at.filter(|id| seen.insert(*id)) {
+            *total.entry(id).or_default() += r.5;
+            if let Some(d) = &r.6
+                && last.get(&id).is_none_or(|x| x < d)
+            {
+                last.insert(id, d.clone());
+            }
+            at = parent.get(&id).copied();
+        }
+    }
+    let nodes: Vec<Value> = rows
+        .iter()
+        .map(|r| {
+            json!({"id": r.0, "name": r.1, "kind": r.2, "summary": r.3, "parent": r.4, "count": r.5,
+                   "total": total.get(&r.0).copied().unwrap_or(0), "last": last.get(&r.0), "open_tasks": r.7})
+        })
+        .collect();
+    let memories: i64 =
+        brain.conn.query_row("SELECT count(*) FROM memories WHERE status='active'", [], |r| r.get(0))?;
+    let recent = memory_rows(brain, None, 12)?;
+    Ok(json!({"nodes": nodes, "memories": memories, "recent": recent}))
+}
+
+/// Memories (newest first) linked to any of `ids` (all when None), with the names of their entities.
+fn memory_rows(brain: &Brain, ids: Option<&[i64]>, limit: i64) -> Result<Vec<Value>> {
+    let filter = match ids {
+        Some([]) => return Ok(vec![]),
+        Some(ids) => format!(
+            "AND m.id IN (SELECT memory_id FROM memory_entities WHERE entity_id IN ({}))",
+            ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",")
+        ),
+        None => String::new(),
+    };
+    let sql = format!(
+        "SELECT m.id, m.kind, m.content, m.epistemic, coalesce(m.occurred_on, m.recorded_at) AS d,
+           (SELECT group_concat(e.name, ' · ') FROM memory_entities me JOIN entities e ON e.id = me.entity_id WHERE me.memory_id = m.id)
+         FROM memories m WHERE m.status = 'active' {filter} ORDER BY d DESC, m.id DESC LIMIT ?1"
+    );
+    let mut st = brain.conn.prepare(&sql)?;
+    let out = st
+        .query_map([limit], |r| {
+            Ok(json!({"id": r.get::<_, i64>(0)?, "kind": r.get::<_, String>(1)?, "content": r.get::<_, String>(2)?,
+                      "epistemic": r.get::<_, Option<String>>(3)?, "date": r.get::<_, Option<String>>(4)?,
+                      "entities": r.get::<_, Option<String>>(5)?}))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(out)
+}
+
+/// One theme (or project, area, notion): what is known about it and everything under it.
+fn knowledge_of(brain: &Brain, id: i64) -> Result<Value> {
+    let (name, kind, summary): (String, String, Option<String>) = brain
+        .conn
+        .query_row("SELECT name, kind, summary FROM entities WHERE id=?1 AND status='active'", [id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .context("unknown theme")?;
+    // Everything under it, and the notions used in it.
+    let mut ids = vec![id];
+    let mut i = 0;
+    while i < ids.len() && ids.len() < 500 {
+        let mut st = brain.conn.prepare(
+            "SELECT DISTINCT l.src FROM links l JOIN entities e ON e.id = l.src AND e.status = 'active'
+             WHERE l.dst = ?1 AND l.relation IN ('in_theme','in_area','part_of','for_project','used_in')",
+        )?;
+        let kids: Vec<i64> = st.query_map([ids[i]], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        for k in kids {
+            if !ids.contains(&k) {
+                ids.push(k);
+            }
+        }
+        i += 1;
+    }
+    let names = |sql: &str| -> Result<Vec<Value>> {
+        let mut st = brain.conn.prepare(sql)?;
+        let out = st
+            .query_map([id], |r| {
+                Ok(json!({"id": r.get::<_, i64>(0)?, "name": r.get::<_, String>(1)?, "kind": r.get::<_, String>(2)?}))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(out)
+    };
+    let children = names(
+        "SELECT DISTINCT e.id, e.name, e.kind FROM links l JOIN entities e ON e.id = l.src AND e.status='active'
+         WHERE l.dst = ?1 AND l.relation IN ('in_theme','in_area','part_of','for_project','used_in') ORDER BY e.kind, e.name",
+    )?;
+    let related = names(
+        "SELECT DISTINCT e.id, e.name, e.kind FROM links l JOIN entities e ON e.status='active'
+           AND e.id = CASE WHEN l.src = ?1 THEN l.dst ELSE l.src END
+         WHERE (l.src = ?1 OR l.dst = ?1) AND l.relation = 'related' ORDER BY e.name",
+    )?;
+    let parents = names(
+        "SELECT DISTINCT e.id, e.name, e.kind FROM links l JOIN entities e ON e.id = l.dst AND e.status='active'
+         WHERE l.src = ?1 AND l.relation IN ('in_theme','in_area','part_of','for_project','used_in') ORDER BY e.name",
+    )?;
+    let list = ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+    let mut st = brain.conn.prepare(&format!(
+        "SELECT id, title, due FROM tasks WHERE status = 'open' AND project_id IN ({list}) ORDER BY due IS NULL, due, priority"
+    ))?;
+    let tasks: Vec<Value> = st
+        .query_map([], |r| Ok(json!({"id": r.get::<_, i64>(0)?, "title": r.get::<_, String>(1)?, "due": r.get::<_, Option<String>>(2)?})))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(json!({
+        "id": id, "name": name, "kind": kind, "summary": summary, "parents": parents, "children": children,
+        "related": related, "tasks": tasks, "memories": memory_rows(brain, Some(&ids), 300)?,
+    }))
 }
 
 #[derive(Debug, Deserialize)]
