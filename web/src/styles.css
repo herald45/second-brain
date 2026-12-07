@@ -214,3 +214,46 @@ button.tnode { padding: 6px 12px; }
 }
 .pad-text.small-pad { min-height: 20vh; }
 .pad-text[readonly] { opacity: 0.85; }
+
+/* Graphe */
+.graph .bar { align-items: center; gap: 10px; }
+.graph .bar .search { width: 200px; }
+.graph-body { position: relative; }
+.graph-canvas {
+  width: 100%; height: calc(100vh - 190px); min-height: 420px; display: block;
+  background: var(--card); border: 1px solid var(--line); border-radius: var(--r);
+  touch-action: none; cursor: grab; user-select: none;
+}
+.graph-canvas:active { cursor: grabbing; }
+.edge { stroke: var(--line); stroke-width: 1.4; }
+.edge.part_of { stroke: var(--muted); stroke-opacity: 0.55; }
+.edge.related { stroke: var(--idea); stroke-opacity: 0.6; stroke-dasharray: 4 4; }
+.edge.dim, .gnode.dim { opacity: 0.12; }
+.gnode { cursor: pointer; }
+.gnode circle { stroke: var(--card); stroke-width: 1.5; }
+.gnode text { font-size: 11px; fill: var(--ink); paint-order: stroke; stroke: var(--card); stroke-width: 3px; pointer-events: none; }
+.gnode.on circle { stroke: var(--gold); stroke-width: 3; }
+.gnode.sensitive circle { stroke-dasharray: 3 2; stroke: var(--muted); }
+.k-area circle, .dot.k-area { fill: var(--area); background: var(--area); }
+.k-theme circle, .dot.k-theme { fill: var(--theme); background: var(--theme); }
+.k-project circle, .dot.k-project { fill: var(--project); background: var(--project); }
+.k-goal circle, .dot.k-goal { fill: var(--goal); background: var(--goal); }
+.k-concept circle, .dot.k-concept { fill: var(--concept); background: var(--concept); }
+.k-idea circle, .dot.k-idea { fill: var(--idea); background: var(--idea); }
+.legend { display: flex; gap: 14px; flex-wrap: wrap; margin-top: 8px; }
+.legend .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; vertical-align: middle; }
+.graph-panel {
+  position: absolute; top: 10px; right: 10px; width: min(380px, 90%); max-height: calc(100% - 20px);
+  overflow: auto; box-shadow: 0 6px 24px #0002;
+}
+.graph-panel .close { position: absolute; top: 10px; right: 10px; text-decoration: none; }
+.graph-panel h3 { margin: 2px 0 8px; }
+.graph-panel h4 { margin: 14px 0 6px; }
+.graph-panel .mem { padding: 6px 0; border-top: 1px solid var(--line); }
+.graph-panel .refs { margin: 6px 0; }
+.graph-panel .chip { margin: 2px 4px 2px 0; padding: 2px 8px; }
+.proposals .item { gap: 8px; }
+@media (max-width: 760px) {
+  .graph-canvas { height: 60vh; }
+  .graph-panel { position: static; width: auto; margin-top: 10px; max-height: none; }
+}

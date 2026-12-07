@@ -3,6 +3,7 @@ import { ApiError, get, getToken, setToken } from "./api";
 import { flush, pending } from "./queue";
 import Capture from "./views/Capture";
 import KnowledgeView from "./views/Knowledge";
+import GraphView from "./views/Graph";
 import PadView from "./views/Pad";
 import { flushAdds, pendingAdds } from "./padQueue";
 import ReviewView from "./views/Review";
@@ -10,6 +11,7 @@ import ReviewView from "./views/Review";
 // Computer: what Second Brain knows, and the tasks to validate. Phone: also notes.
 const TABS = [
   { id: "know", label: "Ce que je sais", icon: "◉" },
+  { id: "graph", label: "Graphe", icon: "⋔" },
   { id: "review", label: "À valider", icon: "✓" },
   { id: "pad", label: "Bloc-notes", icon: "▤" },
   { id: "capture", label: "Note", icon: "✎", phone: true },
@@ -113,6 +115,7 @@ export default function App() {
           <div className="banner">Serveur injoignable (Mac en veille ?). Les notes restent en file d'attente.</div>
         )}
         {tab === "know" && <KnowledgeView />}
+        {tab === "graph" && <GraphView />}
         {tab === "review" && <ReviewView onChange={check} />}
         {tab === "capture" && <Capture online={online} onQueued={check} />}
         {tab === "pad" && <PadView online={online} onQueued={check} />}

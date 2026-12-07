@@ -49,6 +49,23 @@ export async function job(kind: string, payload: Record<string, unknown> = {}): 
 
 // ---- Shapes returned by the server ----
 
+export interface GNode {
+  id: number;
+  name: string;
+  kind: string;
+  parent: number | null;
+  count: number;
+  open_tasks: number;
+  last: string | null;
+  sensitive: boolean;
+  declared: boolean;
+}
+export interface GraphData {
+  nodes: GNode[];
+  edges: { source: number; target: number; kind: "part_of" | "related"; why: string | null }[];
+  proposals: { id: number; name: string; parent: string | null; seen: number; created_at: string }[];
+  themes_declared: boolean;
+}
 export interface Pad {
   path: string;
   content: string;
