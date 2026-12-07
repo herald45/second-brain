@@ -123,3 +123,7 @@ endings forgiven: "entretien" ~ "entretient", not "entre"), and the same hour
 when the title gives one ("19h"). When only the event word is shared, exactly
 one event of that day must have it. A task *about* the event ("Prepare my
 answers for the interview") is never touched.
+
+A task whose title starts with the name of an event of its day is a duplicate
+too, whatever its first word: "Summit26 in Lyon" for the all-day event
+"SUMMIT 26" (spaces, case and accents ignored; names of 5 letters or more).

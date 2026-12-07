@@ -72,6 +72,26 @@ fn an_event_in_the_calendar_cancels_its_task_not_the_preparation() {
 }
 
 #[test]
+fn a_task_named_after_an_event_of_its_day_is_cancelled() {
+    let d = tempfile::tempdir().unwrap();
+    let b = brain(d.path());
+    // All-day event on Saturday 2027-01-09 in Paris.
+    event(&b, "e1", "SUMMIT 26", "2027-01-08T23:00:00Z", "2027-01-10T23:00:00Z");
+    event(&b, "e2", "Lab", "2027-01-09T08:00:00Z", "2027-01-09T10:00:00Z");
+    let named = task(&b, "Summit26 in Lyon", "task", "2027-01-09");
+    let prep = task(&b, "Prepare Summit26", "task", "2027-01-09");
+    let before = task(&b, "Summit26 exercises before the weekend", "task", "2027-01-08");
+    let course = task(&b, "Lab report", "task", "2027-01-09");
+
+    let lines = dedup::cancel_covered_tasks(&b).unwrap();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(status(&b, named), "cancelled");
+    assert_eq!(status(&b, prep), "open");
+    assert_eq!(status(&b, before), "open");
+    assert_eq!(status(&b, course), "open");
+}
+
+#[test]
 fn the_suggestion_queue_keeps_only_what_needs_an_answer() {
     let d = tempfile::tempdir().unwrap();
     let b = brain(d.path());

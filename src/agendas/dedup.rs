@@ -6,6 +6,8 @@
 //! undoable with `sb undo`), mail suggestions are dropped. Matching is done by
 //! code: same local day, a shared title word (accents and endings forgiven,
 //! "entretien" ~ "entretient"), and the same hour when the title gives one.
+//! A task whose title starts with the event's own name ("Summit26 in Lyon"
+//! for the event "SUMMIT 26") is a duplicate too, whatever its first word.
 
 use crate::actions::{self, TaskSnapshot, Undo};
 use crate::brain::Brain;
@@ -190,6 +192,24 @@ pub fn covering_event(brain: &Brain, title: &str, day: NaiveDate) -> Result<Opti
     Ok(strong.or_else(|| (weak.len() == 1).then(|| weak.remove(0))))
 }
 
+/// Letters and digits only, folded: "WEFAH 26" and "Wefah26" give the same key.
+fn compact(s: &str) -> String {
+    fold(s).chars().filter(|c| c.is_alphanumeric()).collect()
+}
+
+/// Title of an event of `day` whose whole name starts the task title (5 letters or more,
+/// so a bare "Cours" or "TD" never matches). "Prepare Summit26" does not start with it.
+fn named_event(brain: &Brain, title: &str, day: NaiveDate) -> Result<Option<String>> {
+    let key = compact(title);
+    let (from, to) = (brain.day_start(day), brain.day_start(day + Duration::days(1)));
+    let mut st = brain.conn.prepare("SELECT title FROM cal_events WHERE start >= ?1 AND start < ?2")?;
+    let titles: Vec<String> = st.query_map([ts(from), ts(to)], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+    Ok(titles.into_iter().find(|ev| {
+        let name = compact(ev);
+        name.chars().count() >= 5 && key.starts_with(&name)
+    }))
+}
+
 /// Cancel open, dated, event-like tasks that an event of your calendars covers.
 /// Returns one line per cancelled task.
 pub fn cancel_covered_tasks(brain: &Brain) -> Result<Vec<String>> {
@@ -203,10 +223,8 @@ pub fn cancel_covered_tasks(brain: &Brain) -> Result<Vec<String>> {
     let mut out = vec![];
     for (id, title, kind, due) in rows {
         let Some(day) = crate::util::parse_date(&due) else { continue };
-        if kind != "deadline" && !event_like(&title) {
-            continue;
-        }
-        let Some(ev) = covering_event(brain, &title, day)? else { continue };
+        let ev = if kind == "deadline" || event_like(&title) { covering_event(brain, &title, day)? } else { None };
+        let Some(ev) = ev.map_or_else(|| named_event(brain, &title, day), |e| Ok(Some(e)))? else { continue };
         let tx = brain.conn.unchecked_transaction()?;
         let snapshot = TaskSnapshot::load(&tx, id)?;
         tx.execute("UPDATE tasks SET status='cancelled', updated_at=?2 WHERE id=?1", params![id, ts(brain.now())])?;
