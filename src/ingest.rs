@@ -61,6 +61,10 @@ pub fn journal_files(brain: &Brain) -> Result<Vec<PathBuf>> {
 /// Full pipeline over all journals: sync, extract pending, regenerate notes.
 pub fn ingest_all(brain: &Brain) -> Result<IngestReport> {
     let mut rep = IngestReport::default();
+    // themes.md and the notes' headers: the vault is the source of these edges.
+    if let Err(e) = crate::taxonomy::import_all(brain, false) {
+        rep.warnings.push(format!("themes: {e:#}"));
+    }
     for f in journal_files(brain)? {
         rep.files_scanned += 1;
         crate::ui::status(format!("Scanning {}", f.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()));
@@ -77,6 +81,9 @@ pub fn ingest_all(brain: &Brain) -> Result<IngestReport> {
 
 pub fn ingest_paths(brain: &Brain, paths: &[PathBuf]) -> Result<IngestReport> {
     let mut rep = IngestReport::default();
+    if let Err(e) = crate::taxonomy::sync_declared(brain, false) {
+        rep.warnings.push(format!("themes: {e:#}"));
+    }
     for f in paths {
         rep.files_scanned += 1;
         crate::ui::status(format!("Scanning {}", f.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()));

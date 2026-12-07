@@ -234,10 +234,15 @@ fn knowledge(brain: &Brain) -> Result<Value> {
             at = parent.get(&id).copied();
         }
     }
+    // Sensitive themes: one node each, no summary, nothing under them.
+    let hidden = crate::taxonomy::sensitive_ids(&brain.conn)?;
+    let tops = crate::taxonomy::sensitive_tops(&brain.conn)?;
     let nodes: Vec<Value> = rows
         .iter()
+        .filter(|r| !hidden.contains(&r.0) || tops.contains(&r.0))
         .map(|r| {
-            json!({"id": r.0, "name": r.1, "kind": r.2, "summary": r.3, "parent": r.4, "count": r.5,
+            let summary = if hidden.contains(&r.0) { None } else { r.3.clone() };
+            json!({"id": r.0, "name": r.1, "kind": r.2, "summary": summary, "parent": r.4, "count": r.5,
                    "total": total.get(&r.0).copied().unwrap_or(0), "last": last.get(&r.0), "open_tasks": r.7})
         })
         .collect();
@@ -257,6 +262,15 @@ fn memory_rows(brain: &Brain, ids: Option<&[i64]>, limit: i64) -> Result<Vec<Val
         ),
         None => String::new(),
     };
+    let hidden = crate::taxonomy::sensitive_ids(&brain.conn)?;
+    let filter = if hidden.is_empty() {
+        filter
+    } else {
+        format!(
+            "{filter} AND NOT EXISTS (SELECT 1 FROM memory_entities x WHERE x.memory_id = m.id AND x.entity_id IN ({}))",
+            hidden.iter().map(i64::to_string).collect::<Vec<_>>().join(",")
+        )
+    };
     let sql = format!(
         "SELECT m.id, m.kind, m.content, m.epistemic, coalesce(m.occurred_on, m.recorded_at) AS d,
            (SELECT group_concat(e.name, ' · ') FROM memory_entities me JOIN entities e ON e.id = me.entity_id WHERE me.memory_id = m.id)
@@ -274,7 +288,8 @@ fn memory_rows(brain: &Brain, ids: Option<&[i64]>, limit: i64) -> Result<Vec<Val
 }
 
 /// One theme (or project, area, notion): what is known about it and everything under it.
-fn knowledge_of(brain: &Brain, id: i64) -> Result<Value> {
+pub(crate) fn knowledge_of(brain: &Brain, id: i64) -> Result<Value> {
+    let hidden = crate::taxonomy::sensitive_ids(&brain.conn)?;
     let (name, kind, summary): (String, String, Option<String>) = brain
         .conn
         .query_row("SELECT name, kind, summary FROM entities WHERE id=?1 AND status='active'", [id], |r| {
@@ -291,7 +306,8 @@ fn knowledge_of(brain: &Brain, id: i64) -> Result<Value> {
         )?;
         let kids: Vec<i64> = st.query_map([ids[i]], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
         for k in kids {
-            if !ids.contains(&k) {
+            // A sensitive branch is never opened from above.
+            if !ids.contains(&k) && !hidden.contains(&k) {
                 ids.push(k);
             }
         }

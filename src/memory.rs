@@ -715,6 +715,8 @@ fn apply_task(
 
 /// Apply validated items in the caller's transaction.
 pub fn apply(conn: &Connection, items: &[Item], ctx: &ApplyCtx) -> Result<ApplyStats> {
+    // Declared themes (vault/contexte/themes.md): an unknown theme is proposed, never created.
+    let items = &crate::taxonomy::gate(conn, items)?;
     let mut st = ApplyStats::default();
     let actor = if ctx.origin == "llm" { "llm" } else { "system" };
     let entry = ctx.entry_date.to_string();

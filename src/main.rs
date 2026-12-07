@@ -196,6 +196,9 @@ enum Cmd {
         /// Only write the file, don't open the browser
         #[arg(long)]
         no_open: bool,
+        /// Recompute themes and links from the vault (contexte/themes.md, `theme:` / `liens:` headers)
+        #[arg(long)]
+        rebuild: bool,
         /// Output path (default: data/graph.html)
         #[arg(long)]
         out: Option<PathBuf>,
@@ -1146,7 +1149,15 @@ undo: sb calendar restore {}",
                 r.backup.unwrap_or_default()
             );
         }
-        Cmd::Graph { no_open, out } => {
+        Cmd::Graph { no_open, out, rebuild } => {
+            if rebuild {
+                let r = second_brain::taxonomy::import_all(&brain, true)?;
+                let n = second_brain::notes::regenerate_dirty(&brain)?;
+                println!(
+                    "From the vault: {} declared theme(s), {} note header(s), {} journal link(s) · {n} note(s) rewritten",
+                    r.themes, r.notes, r.journal_links
+                );
+            }
             let sp = Spinner::start("Building knowledge graph");
             let (path, n, e) = graph::write(&brain, out.as_deref())?;
             sp.done(&format!("Graph: {n} nodes, {e} links"));

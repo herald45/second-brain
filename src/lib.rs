@@ -4,6 +4,7 @@
 pub mod accounts;
 pub mod actions;
 pub mod agendas;
+pub mod api_graph;
 pub mod api_reads;
 pub mod api_web;
 pub(crate) mod api_workspace;
@@ -34,6 +35,7 @@ pub mod sync;
 pub mod synth;
 pub mod synth_page;
 pub mod tasks;
+pub mod taxonomy;
 pub mod theme;
 pub mod ui;
 pub mod util;

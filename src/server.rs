@@ -345,6 +345,23 @@ fn handle(mut req: Request, brain: &Brain, secret: &str, extra_origins: &[String
                 let (path, new) = crate::api_web::capture(brain, &note)?;
                 Ok((if new { 201 } else { 200 }, json!({"path": path, "new": new})))
             }
+            (Method::Get, p) if p.starts_with("node/") => {
+                let id: i64 = p[5..].parse().context("node id")?;
+                Ok((200, crate::api_graph::node(brain, id)?))
+            }
+            (Method::Post, p) if p.starts_with("graph/proposals/") => {
+                let rest = &p["graph/proposals/".len()..];
+                let (id, action) = rest.split_once('/').context("proposal action")?;
+                let id: i64 = id.parse().context("proposal id")?;
+                match action {
+                    "accept" => Ok((200, crate::taxonomy::accept(brain, id)?)),
+                    "reject" => {
+                        crate::taxonomy::reject(brain, id)?;
+                        Ok((200, json!({"rejected": id})))
+                    }
+                    _ => Ok((404, json!({"error":"Route not found"}))),
+                }
+            }
             (Method::Get, "pad") => Ok((200, crate::pad::read(brain)?)),
             (Method::Post, "pad/append") => {
                 let p: Value = serde_json::from_slice(&body(&mut req, MAX_BODY)?)?;

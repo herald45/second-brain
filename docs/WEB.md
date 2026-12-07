@@ -81,6 +81,44 @@ instructions) and checked against the same whitelist as the journal. A dated
 separator then marks the text as processed. Edit above it freely: only what is
 below the last separator is read.
 
+## Graphe
+
+Themes › sub-themes › items, as an interactive graph (d3-force, bundled: no
+CDN). Solid line: *fait partie de*; dashed: *lié à*. Drag the background to
+move, wheel to zoom, drag a node to pin it, click it for a panel with its notes,
+tasks and deadlines. Filter by theme or by date ("depuis"), search by name
+(Enter centres on the first match).
+
+**Your themes** live in `vault/contexte/themes.md`, an indented list you edit:
+
+```markdown
+# Thèmes
+- Making
+  - Woodwork
+    - Joinery
+- Wellbeing (sensible)
+```
+
+Top level = grand theme, below = themes and sub-themes. While this file exists
+the model **never creates a theme**: an unknown one becomes a proposal, shown
+above the graph; **Accepter** writes it into themes.md (under its parent when
+known) and creates it, **Refuser** sets it aside. Without the file, themes keep
+being created by the model as before.
+
+`(sensible)` marks a theme and everything under it: one node, counts only; its
+content is never shown, neither from the node nor from a theme above it.
+
+**Note headers.** Each note in `knowledge/` and `projects/` carries `theme:`
+(where it belongs) and `liens:` (related items, `;` between names). Second
+Brain writes them; change them in the file and your version wins at the next
+pass. A journal file may carry `theme:` too: what was learned from it hangs
+from that theme. With themes.md, these make the graph's edges recomputable from
+the vault alone: `sb graph --rebuild`.
+
+Routes: `GET /v1/graph?theme=<id|name>&since=YYYY-MM-DD` (nodes, edges, open
+proposals), `GET /v1/node/<id>`, `POST /v1/graph/proposals/<id>/accept`
+(or `/reject`).
+
 ## Security
 
 - Every `/v1/` call needs the token; the page itself holds no data.

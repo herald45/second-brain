@@ -196,7 +196,8 @@ pub fn reset_knowledge(brain: &Brain) -> Result<ResetReport> {
          DELETE FROM memory_entities; DELETE FROM links; DELETE FROM memories; DELETE FROM entities;
          DELETE FROM blocks; DELETE FROM sources; DELETE FROM syntheses; DELETE FROM llm_cache;
          DELETE FROM fts WHERE kind IN ('memory','journal','note');
-         DELETE FROM kv WHERE key IN ('last_connect_at','profile_dirty');",
+         DELETE FROM theme_meta; DELETE FROM note_fm;
+         DELETE FROM kv WHERE key IN ('last_connect_at','profile_dirty','themes_hash');",
     )?;
     crate::actions::log(&tx, "user", "reset_knowledge", &format!("knowledge reset (backup: {})", rep.backup), None)?;
     tx.commit()?;
