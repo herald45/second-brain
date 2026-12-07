@@ -68,6 +68,26 @@ fn recap_covers_mail_calendar_tomorrow_and_what_to_prepare() {
         Some("Exam room changed to B12"),
         Some(("check the new room", "2026-12-10")),
     );
+    mail(
+        &b,
+        "m7",
+        "2026-12-07T10:00:00Z",
+        "in",
+        "done",
+        "school",
+        "normal",
+        None,
+        false,
+        Some("Optional workshop"),
+        Some(("sign up for the workshop", "2026-12-10")),
+    );
+    b.conn
+        .execute(
+            "INSERT INTO mail_suggestions(message_id, item, status, created_at)
+             SELECT id, '{}', 'rejected', 'x' FROM messages WHERE ext_id='m7'",
+            [],
+        )
+        .unwrap();
     mail(&b, "m2", today, "in", "done", "newsletter", "low", None, false, Some("Weekly deals"), None);
     mail(&b, "m3", today, "in", "done", "private", "normal", None, true, Some("Very private details"), None);
     mail(&b, "m4", today, "in", "done", "employer", "normal", Some("employer"), false, None, None);
@@ -111,6 +131,7 @@ fn recap_covers_mail_calendar_tomorrow_and_what_to_prepare() {
     assert!(md.contains("09/12 · #1 Send the report"));
     assert!(md.contains("Late form · en retard"));
     assert!(md.contains("10/12 · check the new room [school] (mail)"));
+    assert!(!md.contains("sign up for the workshop"), "a rejected suggestion is not wanted");
     assert!(!md.contains("Far away") && !md.contains("Already done"));
 
     let (p, _) = second_brain::evening::generate(&b, b.today()).unwrap();

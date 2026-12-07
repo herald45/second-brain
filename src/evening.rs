@@ -289,11 +289,15 @@ fn prepare_section(brain: &Brain, l: &L, date: NaiveDate, md: &mut String) -> Re
         }
     }
     {
-        // Mail actions not turned into tasks (the suggestion is still waiting, or was never made).
+        // Mail actions not decided yet: an accepted suggestion is a task above, a rejected one
+        // is not wanted.
         let mut st = brain.conn.prepare(
-            "SELECT COALESCE(category,'other'), action, action_due FROM messages
+            "SELECT COALESCE(category,'other'), action, action_due FROM messages m
              WHERE action_due > ?1 AND action_due <= ?2 AND action IS NOT NULL AND action <> ''
-               AND importance='normal' AND watch IS NULL AND sensitive=0 ORDER BY action_due",
+               AND importance='normal' AND watch IS NULL AND sensitive=0
+               AND NOT EXISTS (SELECT 1 FROM mail_suggestions s
+                               WHERE s.message_id = m.id AND s.status IN ('accepted','rejected'))
+             ORDER BY action_due",
         )?;
         let rows = st.query_map(params![date.to_string(), until.to_string()], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
