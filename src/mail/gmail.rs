@@ -61,6 +61,10 @@ pub enum MailError {
 
 /// What the mail module needs from a mailbox.
 pub trait MailApi {
+    /// Stored in `messages.source` (`gmail`, `slack`).
+    fn source(&self) -> &'static str {
+        super::SOURCE_GMAIL
+    }
     /// Current checkpoint of the mailbox.
     fn history_id(&self) -> Result<String>;
     /// Ids of messages matching a Gmail search (`newer_than:60d`), all pages.

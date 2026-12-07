@@ -294,17 +294,31 @@ impl Default for SyncConfig {
 pub struct AccountConfig {
     /// Short name used in commands and storage (letters, digits, `-`, `_`).
     pub id: String,
-    /// Provider: `google` (others to come).
+    /// Provider: `google` or `slack` (Slack: mail service only, read with a user token).
     pub kind: String,
     /// What to use from it: `mail` (read only), `calendar` (busy times).
     pub services: Vec<String>,
     /// Free description shown in listings.
     pub label: String,
+    /// Slack only: conversations to read (names without `#`; a DM by the person's
+    /// name). Empty: every conversation the user is in.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub channels: Vec<String>,
+    /// Slack only: conversations never read.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ignore_channels: Vec<String>,
 }
 
 impl Default for AccountConfig {
     fn default() -> Self {
-        AccountConfig { id: String::new(), kind: "google".into(), services: vec!["mail".into()], label: String::new() }
+        AccountConfig {
+            id: String::new(),
+            kind: "google".into(),
+            services: vec!["mail".into()],
+            label: String::new(),
+            channels: vec![],
+            ignore_channels: vec![],
+        }
     }
 }
 
@@ -585,7 +599,8 @@ impl RoutineConfig {
     }
 }
 
-pub const ACCOUNT_KINDS: &[&str] = &["google"];
+pub const KIND_SLACK: &str = "slack";
+pub const ACCOUNT_KINDS: &[&str] = &["google", KIND_SLACK];
 pub const GOOGLE_SERVICES: &[&str] = &["mail", "calendar"];
 
 impl AccountConfig {
@@ -598,6 +613,12 @@ impl AccountConfig {
         }
         if !ACCOUNT_KINDS.contains(&self.kind.as_str()) {
             bail!("account '{}': unknown kind '{}' (supported: {})", self.id, self.kind, ACCOUNT_KINDS.join(", "));
+        }
+        if self.kind == KIND_SLACK && self.services.iter().any(|s| s != "mail") {
+            bail!("account '{}': a slack account only supports services = [\"mail\"]", self.id);
+        }
+        if self.kind != KIND_SLACK && !(self.channels.is_empty() && self.ignore_channels.is_empty()) {
+            bail!("account '{}': channels and ignore_channels are for slack accounts", self.id);
         }
         for s in &self.services {
             if !GOOGLE_SERVICES.contains(&s.as_str()) {

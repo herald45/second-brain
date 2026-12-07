@@ -213,7 +213,7 @@ pub fn target(brain: &Brain, d: &Draft, prefer: Option<&str>) -> Result<Target> 
             scored.push((score, i));
         }
     }
-    scored.sort_by(|a, b| b.0.cmp(&a.0));
+    scored.sort_by_key(|s| std::cmp::Reverse(s.0));
     let note = |n: &str| Ok(Target { note: Some(n.to_string()), ..Default::default() });
     match scored.as_slice() {
         [] => note(&format!("no matching event on {day} in your calendars")),

@@ -27,6 +27,41 @@ The Google OAuth client is the one created for the calendar
 Cloud project, and add each address as a test user while the app is in
 "Testing" mode (Google then asks to reconnect every 7 days).
 
+## Slack (read only)
+
+A Slack workspace can be read like a mailbox: each top-level message of a
+conversation you are in (channels, private channels, DMs, group DMs) is one
+"mail", read with its thread replies. Sorting, the model pass, suggestions and
+calendar proposals are the same as for mail. Only reading methods of the Slack
+Web API are called: nothing is ever posted, edited or deleted.
+
+```toml
+[[accounts]]
+id = "junior-slack"
+kind = "slack"
+services = ["mail"]
+ignore_channels = ["2_chill", "allez-liker-le-post"]  # optional
+# channels = ["pôle-dsi", "1_général"]                # optional: only these
+```
+
+```sh
+sb account auth junior-slack   # paste a user token (xoxp-…), or set SB_SLACK_TOKEN
+sb mail sync --account junior-slack
+```
+
+Create a Slack app in the workspace (api.slack.com/apps), add these **User
+Token Scopes**: `channels:history groups:history im:history mpim:history
+channels:read groups:read im:read mpim:read users:read users:read.email`,
+install it and copy the *User OAuth Token*. It is stored in
+`data/secrets/slack_<id>.token` (mode 600).
+
+- The sender is the author's name and Slack email, so `[[mail.rules]]` `from`
+  rules apply (`juniorutc.fr` → a category). The subject is the first line of
+  the message; the recipient is the conversation (`#pôle-dsi`, `DM Name`).
+- The first sync reads at most 7 days back. Messages of fewer than 4 words with
+  no replies ("ok", "merci"), joins and bot messages are skipped.
+- Replies posted later in an already read thread are not read again.
+
 ## How mail is sorted
 
 Rules first, without the model, in this order (first match wins):

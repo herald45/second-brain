@@ -20,6 +20,7 @@
 
 pub mod classify;
 pub mod gmail;
+pub mod slack;
 
 pub use classify::{address, rule_matches};
 
@@ -38,12 +39,16 @@ use rusqlite::{OptionalExtension, params};
 use std::collections::HashMap;
 
 pub const SOURCE_GMAIL: &str = "gmail";
+pub const SOURCE_SLACK: &str = "slack";
 const SENSITIVE_KEY: &str = "mail:sensitive";
 /// Model purpose of watched mail: kept out of the response cache.
 pub const WATCH_PURPOSE: &str = "mail-watch";
 
 /// Gives the mailbox of an account (None: not connected).
 pub type MailboxFor<'a> = dyn Fn(&str) -> Option<&'a dyn MailApi> + 'a;
+
+/// Connected mailboxes by account id (Gmail or Slack).
+pub type Mailboxes = HashMap<String, Box<dyn MailApi>>;
 
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct SyncReport {
@@ -114,7 +119,7 @@ impl Sorter {
     }
 }
 
-fn store(brain: &Brain, account: &str, m: &Meta, d: &Decision) -> Result<()> {
+fn store(brain: &Brain, account: &str, source: &str, m: &Meta, d: &Decision) -> Result<()> {
     let received = Utc.timestamp_millis_opt(m.internal_ms).single().unwrap_or_else(|| brain.now());
     let outgoing = m.labels.iter().any(|l| l == "SENT");
     let sensitive = d.status == "sensitive";
@@ -128,7 +133,7 @@ fn store(brain: &Brain, account: &str, m: &Meta, d: &Decision) -> Result<()> {
          VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21)",
         params![
             account,
-            SOURCE_GMAIL,
+            source,
             m.id,
             m.thread_id,
             if outgoing { "out" } else { "in" },
@@ -202,7 +207,7 @@ pub fn sync_account(brain: &Brain, account: &str, api: &dyn MailApi) -> Result<S
         let known = conn
             .query_row(
                 "SELECT 1 FROM messages WHERE account=?1 AND source=?2 AND ext_id=?3",
-                params![account, SOURCE_GMAIL, id],
+                params![account, api.source(), id],
                 |_| Ok(()),
             )
             .optional()?
@@ -218,7 +223,7 @@ pub fn sync_account(brain: &Brain, account: &str, api: &dyn MailApi) -> Result<S
         let d = sorter.decide(brain, &m);
         count(&mut rep, &d);
         if d.store {
-            store(brain, account, &m, &d)?;
+            store(brain, account, api.source(), &m, &d)?;
         }
     }
     if !new_checkpoint.is_empty() {
@@ -233,25 +238,32 @@ pub fn mail_accounts(brain: &Brain) -> Vec<String> {
     brain.cfg.accounts.iter().filter(|a| a.uses("mail")).map(|a| a.id.clone()).collect()
 }
 
-/// Gmail clients of the connected mail accounts.
-pub fn connect_all(brain: &Brain) -> Result<HashMap<String, gmail::Gmail>> {
-    let mut out = HashMap::new();
+/// Clients of the connected mail accounts: Gmail for `google`, Slack for `slack`.
+pub fn connect_all(brain: &Brain) -> Result<Mailboxes> {
+    let mut out: Mailboxes = HashMap::new();
     if !brain.cfg.mail.enabled {
         return Ok(out);
     }
     for id in mail_accounts(brain) {
-        if let Some(google) = crate::accounts::google(brain, &id)? {
-            out.insert(id, gmail::Gmail { google });
+        let Some(acct) = brain.cfg.account(&id) else { continue };
+        if acct.kind == crate::config::KIND_SLACK {
+            if let Some(token) = crate::accounts::slack_token(brain, &id)? {
+                let filter =
+                    slack::Filter { channels: acct.channels.clone(), ignore_channels: acct.ignore_channels.clone() };
+                out.insert(id, Box::new(slack::Slack::connect(&token, filter)?));
+            }
+        } else if let Some(google) = crate::accounts::google(brain, &id)? {
+            out.insert(id, Box::new(gmail::Gmail { google }));
         }
     }
     Ok(out)
 }
 
 /// Sync every connected mail account; one failure does not stop the others.
-pub fn sync_all(brain: &Brain, apis: &HashMap<String, gmail::Gmail>) -> Vec<(String, Result<SyncReport>)> {
+pub fn sync_all(brain: &Brain, apis: &Mailboxes) -> Vec<(String, Result<SyncReport>)> {
     let mut ids: Vec<&String> = apis.keys().collect();
     ids.sort();
-    ids.into_iter().map(|id| (id.clone(), sync_account(brain, id, &apis[id]))).collect()
+    ids.into_iter().map(|id| (id.clone(), sync_account(brain, id, apis[id].as_ref()))).collect()
 }
 
 struct Pending {

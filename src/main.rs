@@ -1235,7 +1235,8 @@ fn account_cmd(brain: &Brain, c: AccountCmd) -> Result<()> {
             }
         }
         AccountCmd::Add { id, kind, services, label } => {
-            let acct = second_brain::config::AccountConfig { id: id.clone(), kind, services, label };
+            let acct =
+                second_brain::config::AccountConfig { id: id.clone(), kind, services, label, ..Default::default() };
             accounts::add(brain, &acct)?;
             println!(
                 "Account '{id}' added to config.toml ({}).\nNext: sb account auth {id}",
@@ -1245,10 +1246,12 @@ fn account_cmd(brain: &Brain, c: AccountCmd) -> Result<()> {
         AccountCmd::Auth { id } => {
             accounts::authorize(brain, &id)?;
             if brain.cfg.account(&id).is_some_and(|a| a.uses("mail")) {
-                println!(
-                    "Next: sb mail sync --account {id}  (first sync reads {} days)",
+                let days = if brain.cfg.account(&id).is_some_and(|a| a.kind == second_brain::config::KIND_SLACK) {
+                    brain.cfg.mail.bootstrap_days.min(mail::slack::MAX_BOOTSTRAP_DAYS)
+                } else {
                     brain.cfg.mail.bootstrap_days
-                );
+                };
+                println!("Next: sb mail sync --account {id}  (first sync reads {days} days)");
             }
         }
     }
@@ -1530,12 +1533,9 @@ fn print_mail_process(r: &mail::ProcessReport) {
     }
 }
 
-fn run_mail_process(
-    brain: &Brain,
-    apis: &std::collections::HashMap<String, mail::gmail::Gmail>,
-) -> Result<mail::ProcessReport> {
+fn run_mail_process(brain: &Brain, apis: &mail::Mailboxes) -> Result<mail::ProcessReport> {
     let sp = Spinner::start("Reading mail");
-    let r = mail::process_pending(brain, &|id| apis.get(id).map(|g| g as &dyn mail::gmail::MailApi))?;
+    let r = mail::process_pending(brain, &|id| apis.get(id).map(|g| g.as_ref()))?;
     drop(sp);
     Ok(r)
 }
@@ -1723,7 +1723,7 @@ fn mail_cmd(brain: &Brain, c: MailCmd) -> Result<()> {
         MailCmd::Reclassify { refetch } => {
             let apis = if refetch { mail::connect_all(brain)? } else { Default::default() };
             let sp = Spinner::start("Sorting mail");
-            let lookup = |id: &str| apis.get(id).map(|g| g as &dyn mail::gmail::MailApi);
+            let lookup = |id: &str| apis.get(id).map(|g| g.as_ref());
             let r = mail::reclassify(brain, if refetch { Some(&lookup) } else { None })?;
             drop(sp);
             println!(

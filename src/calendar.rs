@@ -118,7 +118,7 @@ fn open_browser(url: &str) -> bool {
         .is_ok()
 }
 
-fn prompt(msg: &str) -> Result<String> {
+pub(crate) fn prompt(msg: &str) -> Result<String> {
     print!("{msg}");
     std::io::stdout().flush()?;
     let mut s = String::new();

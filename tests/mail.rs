@@ -389,3 +389,80 @@ fn a_mail_deleted_before_being_read_is_skipped() {
     assert_eq!(one::<i64>(&brain, "SELECT count(*) FROM messages WHERE ext_id='z1'"), 0);
     assert_eq!(one::<i64>(&brain, "SELECT count(*) FROM messages WHERE ext_id='z2'"), 1);
 }
+
+/// Slack read through the same pipeline: stored with source `slack`, sorted by the
+/// same sender rules, never read twice.
+#[test]
+fn slack_messages_are_sorted_like_mail() {
+    use second_brain::mail::slack::{Filter, Slack, SlackHttp};
+    struct FakeSlack;
+    impl SlackHttp for FakeSlack {
+        fn call(&self, method: &str, params: &[(&str, &str)]) -> anyhow::Result<serde_json::Value> {
+            let p: std::collections::HashMap<&str, &str> = params.iter().copied().collect();
+            let t = |h: i64| format!("{}.000100", now().timestamp() - h * 3600);
+            Ok(match method {
+                "auth.test" => serde_json::json!({"ok": true, "user_id": "UME"}),
+                "users.info" => serde_json::json!({"ok": true, "user": {"profile": {
+                    "display_name": "Lead", "email": "lead@school.example"}}}),
+                "users.conversations" => serde_json::json!({"ok": true, "channels": [
+                    {"id": "C1", "name": "team"}, {"id": "C2", "name": "random"}]}),
+                "conversations.history" if p["channel"] == "C1" => {
+                    let oldest: f64 = p["oldest"].parse().unwrap();
+                    let all = [
+                        serde_json::json!({"ts": t(5), "user": "UL", "text": "[AB12] meeting moved to Monday 6pm"}),
+                        serde_json::json!({"ts": t(4), "user": "UL", "text": "ok"}),
+                    ];
+                    let keep: Vec<_> = all
+                        .into_iter()
+                        .filter(|m| m["ts"].as_str().unwrap().parse::<f64>().unwrap() >= oldest)
+                        .collect();
+                    serde_json::json!({"ok": true, "messages": keep})
+                }
+                "conversations.history" => serde_json::json!({"ok": true, "messages": [
+                    {"ts": t(3), "user": "UL", "text": "lunch anyone today at noon?"}]}),
+                _ => anyhow::bail!("unexpected {method}"),
+            })
+        }
+    }
+    let d = tempfile::tempdir().unwrap();
+    let log: Log = Arc::default();
+    let mut c = cfg("local");
+    c.accounts.push(AccountConfig {
+        id: "team".into(),
+        kind: "slack".into(),
+        ignore_channels: vec!["random".into()],
+        ..Default::default()
+    });
+    c.validate().unwrap();
+    let brain = Brain::open_with(d.path(), c, provider(log.clone()), now()).unwrap();
+    let filter = Filter { channels: vec![], ignore_channels: vec!["random".into()] };
+    let api = Slack::new(FakeSlack, filter, Box::new(|| now().timestamp() as f64));
+    assert_eq!(api.source(), "slack");
+    let r = mail::sync_account(&brain, "team", &api).unwrap();
+    assert_eq!((r.fetched, r.bootstrap), (1, true));
+    let (source, sender, recipients, category): (String, String, String, Option<String>) = brain
+        .conn
+        .query_row("SELECT source, sender, recipients, category FROM messages WHERE account='team'", [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })
+        .unwrap();
+    assert_eq!(source, "slack");
+    assert_eq!(sender, "Lead <lead@school.example>");
+    assert_eq!(recipients, "#team");
+    assert_eq!(category.as_deref(), Some("courses"), "[AB12] in the first line: same subject rule as mail");
+    assert_eq!(mail::sync_account(&brain, "team", &api).unwrap().fetched, 0, "never stored twice");
+    assert!(log.lock().unwrap().is_empty(), "sync never calls the model");
+}
+
+#[test]
+fn slack_accounts_only_read_messages() {
+    let bad = AccountConfig {
+        id: "team".into(),
+        kind: "slack".into(),
+        services: vec!["calendar".into()],
+        ..Default::default()
+    };
+    assert!(bad.validate().is_err());
+    let not_slack = AccountConfig { id: "g".into(), channels: vec!["x".into()], ..Default::default() };
+    assert!(not_slack.validate().is_err());
+}

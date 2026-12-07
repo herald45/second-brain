@@ -11,11 +11,15 @@
 //!
 //! The Google OAuth client is shared with `sb calendar auth`
 //! (`data/secrets/google_client.json`). Other kinds (Discord, Slack…) plug in here.
+//!
+//! A `slack` account uses the `mail` service only: its user token (`xoxp-…`,
+//! read scopes listed in `mail::slack`) is pasted once by `sb account auth <id>`
+//! (or read from `SB_SLACK_TOKEN`) and stored in `data/secrets/slack_<id>.token`.
 
 use crate::actions;
 use crate::brain::Brain;
 use crate::calendar::{self, Google};
-use crate::config::{AccountConfig, CalendarSource};
+use crate::config::{AccountConfig, CalendarSource, KIND_SLACK};
 use anyhow::{Context, Result, bail};
 use std::path::PathBuf;
 
@@ -26,7 +30,51 @@ pub const EVENTS_READONLY: &str = "https://www.googleapis.com/auth/calendar.even
 pub const EVENTS: &str = "https://www.googleapis.com/auth/calendar.events";
 
 pub fn token_path(brain: &Brain, id: &str) -> PathBuf {
+    if brain.cfg.account(id).is_some_and(|a| a.kind == KIND_SLACK) {
+        return brain.secrets_dir().join(format!("slack_{id}.token"));
+    }
     brain.secrets_dir().join(format!("google_{id}.json"))
+}
+
+/// Stored token of a Slack account; None when it was never authorized.
+pub fn slack_token(brain: &Brain, id: &str) -> Result<Option<String>> {
+    let path = token_path(brain, id);
+    if !path.exists() {
+        return Ok(None);
+    }
+    let t = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+    Ok(Some(t.trim().to_string()).filter(|t| !t.is_empty()))
+}
+
+/// Store a Slack user token after checking it with `auth.test`.
+fn authorize_slack(brain: &Brain, id: &str) -> Result<()> {
+    use crate::mail::slack::SlackHttp;
+    let token = match std::env::var("SB_SLACK_TOKEN") {
+        Ok(t) if !t.trim().is_empty() => t,
+        _ => {
+            println!(
+                "Create a Slack app (api.slack.com/apps) in the workspace, add these User Token Scopes:\n  \
+                 channels:history groups:history im:history mpim:history channels:read groups:read \
+                 im:read mpim:read users:read users:read.email\n\
+                 then install it and paste the User OAuth Token (xoxp-...). Nothing is ever posted."
+            );
+            calendar::prompt("Slack user token: ")?
+        }
+    };
+    let token = token.trim().to_string();
+    if !token.starts_with("xoxp-") {
+        bail!("expected a user token starting with xoxp- (bot tokens cannot read your DMs)");
+    }
+    let who = crate::mail::slack::Http::new(&token)?.call("auth.test", &[])?;
+    calendar::write_secret(&token_path(brain, id), &token)?;
+    actions::log(&brain.conn, "user", "account_auth", &format!("account {id} authorized"), None)?;
+    println!(
+        "Account '{id}' connected to Slack workspace '{}' as {}. Token stored in {} (mode 600).",
+        who["team"].as_str().unwrap_or("?"),
+        who["user"].as_str().unwrap_or("?"),
+        token_path(brain, id).display()
+    );
+    Ok(())
 }
 
 /// Scopes needed by the account's services and its calendars (`cals`: the
@@ -56,6 +104,9 @@ fn account_scopes(brain: &Brain, acct: &AccountConfig) -> String {
 /// Scopes the configuration needs that the stored token lacks (empty: none, or not connected).
 pub fn missing_scopes(brain: &Brain, id: &str) -> Result<Vec<String>> {
     let acct = get(brain, id)?;
+    if acct.kind == KIND_SLACK {
+        return Ok(vec![]);
+    }
     let Some(g) = google(brain, id)? else { return Ok(vec![]) };
     Ok(account_scopes(brain, acct).split(' ').filter(|s| !s.is_empty() && !g.has_scope(s)).map(String::from).collect())
 }
@@ -77,6 +128,9 @@ pub fn is_connected(brain: &Brain, id: &str) -> bool {
 /// Browser consent for the account's services; stores its own token.
 pub fn authorize(brain: &Brain, id: &str) -> Result<()> {
     let acct = get(brain, id)?.clone();
+    if acct.kind == KIND_SLACK {
+        return authorize_slack(brain, id);
+    }
     let scopes = account_scopes(brain, &acct);
     if scopes.is_empty() {
         bail!("account '{id}' uses no service; set services = [\"mail\"] in config.toml");
@@ -110,6 +164,9 @@ pub fn authorize(brain: &Brain, id: &str) -> Result<()> {
 /// Plain-language list of what the account's services may do.
 pub fn describe(brain: &Brain, acct: &AccountConfig) -> String {
     let mut out = vec![];
+    if acct.kind == KIND_SLACK {
+        return "read Slack messages of your conversations (read only)".into();
+    }
     if acct.uses("mail") {
         out.push("read mail (read only)");
     }

@@ -14,6 +14,9 @@ minor versions).
   agenda, knowledge, and history. Analysis jobs survive service restarts.
 - Optional daemon mode that defers model calls while keeping journal sync and
   deterministic extraction active.
+- Slack accounts (`kind = "slack"`, read only): messages of your conversations
+  go through the mail pipeline, so dated events found in Slack become calendar
+  proposals at the next ingestion. See [docs/MAIL.md](docs/MAIL.md#slack-read-only).
 
 ### Changed
 
