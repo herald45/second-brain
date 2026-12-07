@@ -351,6 +351,25 @@ pub fn run_loop(
                 Err(e) => tracing::error!("briefing failed: {e:#}"),
             }
         }
+        // Bloc-notes: only what was added since the last pass; nothing new = nothing to do.
+        if due_today(brain, "last_pad_date", &brain.cfg.autonomy.pad_time)? {
+            kv_set(&brain.conn, "last_pad_date", &brain.today().to_string())?;
+            match crate::pad::evening(brain) {
+                Ok(r) if !r.is_empty() => {
+                    out.messages.push(r.summary());
+                    out.messages.extend(r.warnings.iter().map(|w| format!("Bloc-notes: {w}")));
+                    if let Some(note) = &r.note {
+                        match ingest::ingest_paths(brain, &[brain.vault().join(note)]) {
+                            Ok(rep) => after_ingest(brain, rep, &mut out),
+                            Err(e) => tracing::error!("bloc-notes ingest failed: {e:#}"),
+                        }
+                    }
+                    out.replan = true;
+                }
+                Ok(_) => {}
+                Err(e) => tracing::error!("bloc-notes pass failed: {e:#}"),
+            }
+        }
         if due_today(brain, "last_maintenance_date", &brain.cfg.autonomy.maintenance_time)? {
             match consolidate::run(brain, true) {
                 Ok(r) => tracing::info!("maintenance: {r:?}"),

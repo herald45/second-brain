@@ -243,6 +243,8 @@ pub struct AutonomyConfig {
     /// When the daily synthesis is written (weekly on Sundays, monthly on the last day).
     pub synthesis_time: String,
     pub maintenance_time: String,
+    /// Evening pass over the bloc-notes (`vault/inbox/bloc-notes.md`): new text only.
+    pub pad_time: String,
     pub calendar_sync_minutes: u64,
     pub debounce_secs: u64,
     /// false: the daemon never calls the model. It still syncs the journal, Google and
@@ -260,6 +262,7 @@ impl Default for AutonomyConfig {
             briefing_time: "07:00".into(),
             synthesis_time: "21:30".into(),
             maintenance_time: "03:00".into(),
+            pad_time: "20:00".into(),
             calendar_sync_minutes: 15,
             debounce_secs: 3,
             daemon_llm: true,
@@ -657,6 +660,7 @@ impl Config {
         parse_hhmm(&self.autonomy.briefing_time)?;
         parse_hhmm(&self.autonomy.synthesis_time)?;
         parse_hhmm(&self.autonomy.maintenance_time)?;
+        parse_hhmm(&self.autonomy.pad_time)?;
         if !["dry-run", "auto"].contains(&self.autonomy.calendar_writes.as_str()) {
             bail!("autonomy.calendar_writes must be 'dry-run' or 'auto'");
         }
@@ -876,6 +880,8 @@ briefing_time = "07:00"
 # Daily synthesis (weekly on Sundays, monthly on the last day of the month).
 synthesis_time = "21:30"
 maintenance_time = "03:00"
+# Evening pass over the bloc-notes: only the text added since the last pass.
+pad_time = "20:00"
 calendar_sync_minutes = 15
 # false: the daemon makes no model call (sync and explicit syntax only; `sb ingest` does the rest).
 daemon_llm = true

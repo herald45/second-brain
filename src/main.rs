@@ -154,6 +154,8 @@ enum Cmd {
         #[arg(long)]
         llm: bool,
     },
+    /// Process the bloc-notes now (vault/inbox/bloc-notes.md): only the text added since the last pass
+    Pad,
     /// Mark a work session done or missed
     Session {
         id: i64,
@@ -939,6 +941,21 @@ fn run(cli: Cli) -> Result<()> {
             let (p, md) = briefing::generate(&brain, d, llm)?;
             drop(sp);
             println!("{md}\nwritten to {}", p.display());
+        }
+        Cmd::Pad => {
+            let r = second_brain::pad::evening(&brain)?;
+            if r.is_empty() {
+                println!("Bloc-notes: nothing new since the last pass.");
+            } else {
+                println!("{}", r.summary());
+                for w in &r.warnings {
+                    eprintln!("warning: {w}");
+                }
+                if let Some(note) = &r.note {
+                    let rep = ingest::ingest_paths(&brain, &[brain.vault().join(note)])?;
+                    println!("{note}: {} block(s), {} model call(s)", rep.new_blocks, rep.llm_calls);
+                }
+            }
         }
         Cmd::Session { id, status } => println!("{}", planner::mark_session(&brain, id, &status)?),
         Cmd::Account(c) => account_cmd(&brain, c)?,

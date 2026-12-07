@@ -26,6 +26,7 @@ pub mod journal;
 pub mod mail;
 pub mod memory;
 pub mod notes;
+pub mod pad;
 pub mod planner;
 pub mod retrieval;
 pub mod server;
