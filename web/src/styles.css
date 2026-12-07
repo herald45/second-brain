@@ -205,3 +205,12 @@ button.tnode { padding: 6px 12px; }
   .item { flex-wrap: wrap; }
   .item > .row { width: 100%; justify-content: flex-end; }
 }
+
+/* Bloc-notes */
+.pad .bar { gap: 10px; align-items: center; }
+.pad-text {
+  width: 100%; min-height: 60vh; resize: vertical; font-size: 15px; line-height: 1.6;
+  font-family: ui-monospace, "SF Mono", Menlo, monospace; white-space: pre-wrap;
+}
+.pad-text.small-pad { min-height: 20vh; }
+.pad-text[readonly] { opacity: 0.85; }

@@ -26,6 +26,7 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
 
 export const get = <T>(path: string) => call<T>("GET", path);
 export const post = <T>(path: string, body: unknown) => call<T>("POST", path, body);
+export const put = <T>(path: string, body: unknown) => call<T>("PUT", path, body);
 
 export interface Job {
   id: string;
@@ -47,6 +48,13 @@ export async function job(kind: string, payload: Record<string, unknown> = {}): 
 }
 
 // ---- Shapes returned by the server ----
+
+export interface Pad {
+  path: string;
+  content: string;
+  revision: string;
+  unprocessed_chars: number;
+}
 
 export interface KNode {
   id: number;
