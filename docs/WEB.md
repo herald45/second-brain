@@ -61,7 +61,7 @@ One file, `vault/inbox/bloc-notes.md`, shown as a large text area.
 Offline, adding is the only operation: additions wait in IndexedDB and are sent
 in order at reconnection. The whole-text edit needs the server.
 
-**Evening pass** (`autonomy.pad_time`, 20:00; `sb pad` runs it now). It reads
+**Evening pass** (part of the evening routine, `autonomy.evening_time`, 20:00; `sb pad` runs it now). It reads
 only the text below the last `--- traité le YYYY-MM-DD HH:MM ---` line: nothing
 new, nothing done and no model call. Read by code, without the model:
 
