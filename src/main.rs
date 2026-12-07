@@ -156,6 +156,11 @@ enum Cmd {
     },
     /// Process the bloc-notes now (vault/inbox/bloc-notes.md): only the text added since the last pass
     Pad,
+    /// Evening recap now (no model): today's mail, calendar changes, tomorrow, what to prepare
+    Evening {
+        #[arg(long)]
+        date: Option<String>,
+    },
     /// Mark a work session done or missed
     Session {
         id: i64,
@@ -897,6 +902,12 @@ fn run(cli: Cli) -> Result<()> {
             };
             println!("{msg}");
             google(&brain, true);
+        }
+        Cmd::Evening { date } => {
+            let d = parse_day(&brain, date.as_deref())?;
+            let (p, md) = second_brain::evening::generate(&brain, d)?;
+            print!("{md}");
+            println!("\n→ {}", p.display());
         }
         Cmd::Today { date } => {
             google(&brain, false);

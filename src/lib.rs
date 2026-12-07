@@ -18,6 +18,7 @@ pub mod daemon;
 pub mod dash;
 pub mod dates;
 pub mod db;
+pub mod evening;
 pub mod gcal_admin;
 pub mod graph;
 pub mod gtasks;
