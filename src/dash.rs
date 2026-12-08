@@ -22,7 +22,9 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::symbols::Marker;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::canvas::{Canvas, Circle, Line as CLine, Points};
-use ratatui::widgets::{Block, BorderType, Borders, Clear, List, ListItem, ListState, Paragraph, Sparkline, Wrap};
+use ratatui::widgets::{
+    Block, BorderType, Borders, Clear, List, ListItem, ListState, Padding, Paragraph, Sparkline, Wrap,
+};
 use ratatui::{DefaultTerminal, Frame};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -118,6 +120,18 @@ fn RESOURCE() -> Color {
 #[allow(non_snake_case)]
 fn SEL_BG() -> Color {
     tc(crate::theme::current().sel)
+}
+/// Panels sit on a surface a step above the canvas, framed by a line barely
+/// lighter than the surface: blocks you can tell apart without heavy borders.
+#[allow(non_snake_case)]
+fn SURFACE() -> Color {
+    let t = crate::theme::current();
+    tm(t.bg, t.panel, 0.6)
+}
+#[allow(non_snake_case)]
+fn LINE() -> Color {
+    let t = crate::theme::current();
+    tm(t.panel, t.faint, 0.75)
 }
 /// Contribution levels 0..4: from the background to the theme's green.
 #[allow(non_snake_case)]
@@ -1937,16 +1951,47 @@ fn run_command(term: &mut DefaultTerminal, brain: &Brain, app: &mut App, cmd: &s
 // ---------------------------------------------------------------------------
 // Drawing
 
-fn panel(title: &str, focused: bool) -> Block<'_> {
+/// A panel: a block on the surface with a quiet frame and one column of padding.
+/// The title reads as a heading: its first segment in bold (accent when focused),
+/// a count like "(10)" and other context muted, and key hints ("a add",
+/// "Enter open") dropped since the help (?) lists every key.
+fn panel(title: &str, focused: bool) -> Block<'static> {
+    let is_hint = |seg: &str| {
+        let first = seg.split_whitespace().next().unwrap_or("");
+        let keyish = first.chars().count() == 1
+            || ["Enter", "Entrée", "Tab", "Esc", "Échap", "j/k", "hjkl", "Shift-Tab"].contains(&first);
+        keyish && seg.split_whitespace().count() > 1
+    };
+    let mut parts = title.split(" · ").filter(|p| !is_hint(p));
+    let head = parts.next().unwrap_or("").trim().to_string();
+    let (name, count) = match head.rsplit_once(" (") {
+        Some((n, c)) if c.ends_with(')') && c[..c.len() - 1].chars().all(|ch| ch.is_ascii_digit()) => {
+            (n.to_string(), Some(c[..c.len() - 1].to_string()))
+        }
+        _ => (head, None),
+    };
+    let name = {
+        let mut c = name.chars();
+        c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+    };
+    // The frame's cells take the canvas colour, so the surface starts inside the line.
+    let mut spans = vec![Span::styled(
+        format!(" {name} "),
+        Style::new().fg(if focused { ACCENT() } else { TEXT() }).bg(BG()).add_modifier(Modifier::BOLD),
+    )];
+    if let Some(c) = count {
+        spans.push(Span::styled(format!("{c} "), Style::new().fg(MUTED()).bg(BG())));
+    }
+    for p in parts {
+        spans.push(Span::styled(format!("{} ", p.trim()), Style::new().fg(MUTED()).bg(BG())));
+    }
     Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(Style::new().fg(if focused { ACCENT() } else { FAINT() }))
-        .style(Style::new().bg(BG()).fg(TEXT()))
-        .title(Span::styled(
-            format!(" {title} "),
-            if focused { Style::new().fg(ACCENT()).add_modifier(Modifier::BOLD) } else { Style::new().fg(MUTED()) },
-        ))
+        .border_style(Style::new().fg(if focused { ACCENT() } else { LINE() }).bg(BG()))
+        .style(Style::new().bg(SURFACE()).fg(TEXT()))
+        .padding(Padding::horizontal(1))
+        .title(Line::from(spans))
 }
 
 const SPIN: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -1956,6 +2001,13 @@ fn draw(f: &mut Frame, brain: &Brain, app: &mut App) {
     f.render_widget(Block::new().style(Style::new().bg(BG()).fg(TEXT())), f.area());
     let [head, body, foot] =
         Layout::vertical([Constraint::Length(1), Constraint::Min(10), Constraint::Length(1)]).areas(f.area());
+    // A one-cell margin around the content, like a window's inner padding.
+    let body = Rect {
+        x: body.x + 1,
+        y: body.y + 1,
+        width: body.width.saturating_sub(2),
+        height: body.height.saturating_sub(1),
+    };
     draw_header(f, brain, app, head);
     match app.view {
         View::Board => draw_board(f, brain, app, body),
@@ -2132,13 +2184,15 @@ fn draw_prompt(f: &mut Frame, app: &App) {
 
 fn draw_board(f: &mut Frame, brain: &Brain, app: &mut App, body: Rect) {
     let [c1, c2, c3] =
-        Layout::horizontal([Constraint::Percentage(32), Constraint::Percentage(36), Constraint::Percentage(32)])
+        Layout::horizontal([Constraint::Percentage(30), Constraint::Percentage(38), Constraint::Percentage(32)])
+            .spacing(1)
             .areas(body);
-    let [notes_a, recent_a] = Layout::vertical([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(c1);
+    let [notes_a, recent_a] =
+        Layout::vertical([Constraint::Percentage(50), Constraint::Percentage(50)]).spacing(1).areas(c1);
     // The day's programme takes the room it needs (up to 45%), tasks get the rest.
     let today_h = (app.snap.today.len() as u16 + 2).clamp(4, c2.height * 45 / 100);
-    let [today_a, tasks_a] = Layout::vertical([Constraint::Length(today_h), Constraint::Min(6)]).areas(c2);
-    let [cal_a, day_a] = Layout::vertical([Constraint::Length(9), Constraint::Min(5)]).areas(c3);
+    let [today_a, tasks_a] = Layout::vertical([Constraint::Length(today_h), Constraint::Min(6)]).spacing(1).areas(c2);
+    let [cal_a, day_a] = Layout::vertical([Constraint::Length(9), Constraint::Min(5)]).spacing(1).areas(c3);
     draw_notes(f, app, notes_a);
     draw_recent(f, app, recent_a);
     draw_today(f, brain, app, today_a);
@@ -2300,7 +2354,7 @@ fn draw_tasks(f: &mut Frame, brain: &Brain, app: &mut App, area: Rect, finished:
         return;
     }
     // Title on the left (cut with an ellipsis), due date, estimate and project aligned on the right.
-    let width = area.width.saturating_sub(4) as usize;
+    let width = area.width.saturating_sub(6) as usize;
     let items: Vec<ListItem> = rows
         .iter()
         .map(|t| {
@@ -2365,7 +2419,7 @@ fn draw_tasks(f: &mut Frame, brain: &Brain, app: &mut App, area: Rect, finished:
 
 fn draw_notes(f: &mut Frame, app: &mut App, area: Rect) {
     let focused = app.focus == Panel::Notes;
-    let w = area.width.saturating_sub(4) as usize;
+    let w = area.width.saturating_sub(6) as usize;
     let items: Vec<ListItem> = app
         .snap
         .notes
@@ -2400,7 +2454,7 @@ fn draw_notes(f: &mut Frame, app: &mut App, area: Rect) {
 
 fn draw_recent(f: &mut Frame, app: &mut App, area: Rect) {
     let focused = app.focus == Panel::Recent;
-    let room = area.width.saturating_sub(4) as usize;
+    let room = area.width.saturating_sub(6) as usize;
     let items: Vec<ListItem> = app
         .snap
         .recent
