@@ -121,6 +121,16 @@ fn RESOURCE() -> Color {
 fn SEL_BG() -> Color {
     tc(crate::theme::current().sel)
 }
+/// 0 late, 1 due today, 2 due within three days, 3 the rest.
+fn urgency(t: &TaskRow, today: NaiveDate) -> u8 {
+    match t.due.map(|d| (d - today).num_days()) {
+        Some(n) if n < 0 => 0,
+        Some(0) => 1,
+        Some(n) if n <= 3 => 2,
+        _ => 3,
+    }
+}
+
 /// The selected row of any list: the selection colour, bold, with an accent bar.
 fn sel_style() -> Style {
     Style::new().bg(SEL_BG()).add_modifier(Modifier::BOLD)
@@ -1038,6 +1048,9 @@ impl App {
         let s = &mut self.snap;
         s.open = tasks::ranked(brain)?;
         s.open.extend(tasks::open_tasks(brain)?.into_iter().filter(|t| t.kind == "deadline"));
+        // What is late or due soon comes first; the ranking still orders each group.
+        let today = brain.today();
+        s.open.sort_by_key(|t| urgency(t, today));
         s.finished = finished_tasks(brain)?;
         let item_sql = "coalesce((SELECT e.name FROM memory_entities me JOIN entities e ON e.id=me.entity_id
                                     WHERE me.memory_id=m.id LIMIT 1), '')";
@@ -1974,7 +1987,7 @@ fn run_command(term: &mut DefaultTerminal, brain: &Brain, app: &mut App, cmd: &s
 fn panel(title: &str, focused: bool) -> Block<'static> {
     let is_hint = |seg: &str| {
         let first = seg.split_whitespace().next().unwrap_or("");
-        let keyish = first.chars().count() == 1
+        let keyish = (first.chars().count() == 1 && !first.chars().all(|c| c.is_ascii_digit()))
             || ["Enter", "Entrée", "Tab", "Esc", "Échap", "j/k", "hjkl", "Shift-Tab", "↑↓"].contains(&first);
         keyish && seg.split_whitespace().count() > 1
     };
@@ -1998,8 +2011,10 @@ fn panel(title: &str, focused: bool) -> Block<'static> {
     if let Some(c) = count {
         spans.push(Span::styled(format!("{c} "), Style::new().fg(MUTED()).bg(BG())));
     }
-    for p in parts {
-        spans.push(Span::styled(format!("{} ", p.trim()), Style::new().fg(MUTED()).bg(BG())));
+    for (i, p) in parts.enumerate() {
+        // Context after a count reads "10 · 3 late"; right after the name, "Schedule Tuesday".
+        let sep = if i > 0 || spans.len() > 1 { "· " } else { "" };
+        spans.push(Span::styled(format!("{sep}{} ", p.trim()), Style::new().fg(MUTED()).bg(BG())));
     }
     Block::default()
         .borders(Borders::ALL)
@@ -2402,7 +2417,12 @@ fn draw_tasks(f: &mut Frame, brain: &Brain, app: &mut App, area: Rect, finished:
     let title = if finished {
         trf!("terminées ({}) · x rouvrir", "finished ({}) · x reopen", app.snap.finished.len())
     } else {
-        trf!("tâches ({}) · a ajouter", "tasks ({}) · a add", app.snap.open.len())
+        let late = app.snap.open.iter().filter(|t| urgency(t, today) == 0).count();
+        let mut t = trf!("tâches ({})", "tasks ({})", app.snap.open.len());
+        if late > 0 {
+            t.push_str(&trf!(" · {late} en retard", " · {late} late"));
+        }
+        t
     };
     let rows: &[TaskRow] = if finished { &app.snap.finished } else { &app.snap.open };
     if rows.is_empty() {
@@ -2433,7 +2453,14 @@ fn draw_tasks(f: &mut Frame, brain: &Brain, app: &mut App, area: Rect, finished:
                     3 => ("○ ", MUTED()),
                     _ => ("○ ", FAINT()),
                 };
-                (Span::styled(dot, Style::new().fg(col)), Style::new().fg(TEXT()))
+                // Late tasks read in red, today's in amber, the next three days in bold.
+                let title = match urgency(t, today) {
+                    0 => Style::new().fg(DUE()).add_modifier(Modifier::BOLD),
+                    1 => Style::new().fg(WARN()).add_modifier(Modifier::BOLD),
+                    2 => Style::new().fg(TEXT()).add_modifier(Modifier::BOLD),
+                    _ => Style::new().fg(TEXT()),
+                };
+                (Span::styled(dot, Style::new().fg(col)), title)
             };
             let mut meta: Vec<Span> = vec![];
             if finished {
@@ -2447,12 +2474,18 @@ fn draw_tasks(f: &mut Frame, brain: &Brain, app: &mut App, area: Rect, finished:
                 if let Some(d) = t.due {
                     let days = (d - today).num_days();
                     let txt = match days {
-                        i64::MIN..=-1 => trf!("  en retard ({})", "  overdue ({})", d.format("%d/%m")),
+                        i64::MIN..=-1 => trf!("  {} j de retard", "  {}d late", -days),
                         0 => tr("  aujourd'hui", "  today").into(),
                         1 => tr("  demain", "  tomorrow").into(),
-                        n => trf!("  dans {n} j", "  in {n} d"),
+                        n if n <= 6 => trf!("  dans {n} j", "  in {n}d"),
+                        _ => format!("  {}", d.format("%d/%m")),
                     };
-                    meta.push(Span::styled(txt, Style::new().fg(if days <= 1 { DUE() } else { WARN() })));
+                    let col = match days {
+                        i64::MIN..=0 => DUE(),
+                        1..=3 => WARN(),
+                        _ => MUTED(),
+                    };
+                    meta.push(Span::styled(txt, Style::new().fg(col)));
                 }
                 if let Some(e) = t.estimate_min {
                     meta.push(Span::styled(format!("  ~{}", tasks::fmt_min(e)), Style::new().fg(MUTED())));
