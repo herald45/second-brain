@@ -52,19 +52,23 @@ views.today = async () => {
         ${learned.length ? `<ul class="mem">${learned.map((m) => `<li><span class="glyph" style="background:${kindColor(m.kind)}"></span><div class="body"><div>${esc(m.content)}</div><div class="meta">${esc(kindName(m.kind))}, ${esc(m.date ? fmtDate(m.date, { day: "numeric", month: "short" }) : "")}</div></div></li>`).join("")}</ul>` : `<div class="empty">${esc(t("nothingLearned"))}</div>`}
       </section>
     </div>
-    <div class="col">
+    <div class="col side">
+      <div class="stack">
       <section class="sec"><h2>${esc(t("schedule"))}</h2>
         ${items.length ? `<ul class="timeline">${items.map((i) => `<li><span class="when">${i.all_day ? esc(t("allDay")) : `${fmtTime(i.start)}–${fmtTime(i.end)}`}</span><span class="what ${i.kind}">${esc(i.title)}</span></li>`).join("")}</ul>` : `<div class="empty">${esc(t("nothingPlanned"))}</div>`}
       </section>
       <section class="sec"><h2>${esc(t("deadlines"))}</h2>
         ${soon.length ? `<ul class="timeline">${soon.slice(0, 6).map((x) => `<li><span class="when">${esc(fmtDate(x.due, { day: "numeric", month: "short" }))}</span><span class="what ${x.due <= today ? "deadline" : ""}">${esc(x.title)}</span></li>`).join("")}</ul>` : `<div class="empty">${esc(t("noDeadline"))}</div>`}
       </section>
+      </div>
+      <div class="stack">
       <section class="sec"><h2>${esc(t("activity"))}<a class="right" href="#/activity">${esc(t("details"))}</a></h2>
         ${heatmap(metric("activity"), 18)}
       </section>
       <section class="sec"><h2>${esc(t("synthesis"))}<button class="ghost small right" id="gen-synth">${esc(synth.content ? t("regenerate") : t("generate"))}</button></h2>
         <div class="md" id="synth-body">${synth.content ? md(synth.content.replace(/^# .*\n/, "")) : `<div class="empty">${esc(t("noSynthesis"))}</div>`}</div>
       </section>
+      </div>
     </div>
   </div>`;
   const refresh = () => views.today();
