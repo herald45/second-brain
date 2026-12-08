@@ -1,12 +1,15 @@
 // Graph: a force-directed layout on a canvas, settled before the first frame.
 "use strict";
 
+Object.assign(STRINGS.en, { graphCount: "{n} nodes, {e} connections" });
+Object.assign(STRINGS.fr, { graphCount: "{n} nœuds, {e} connexions" });
+
 views.graph = async () => {
   main().innerHTML = skeleton();
   const g = await api.get("graph");
   main().innerHTML = `
-  <div class="page-head"><div><h1>${esc(t("graph"))}</h1><div class="sub">${g.nodes.length} · ${g.edges.length} ${esc(t("connections")).toLowerCase()}</div></div></div>
-  <section class="card graph-wrap">
+  <div class="page-head"><div><h1>${esc(t("graph"))}</h1><div class="sub">${esc(t("graphCount", { n: g.nodes.length, e: g.edges.length }))}</div></div></div>
+  <section class="graph-wrap">
     <canvas id="graph-canvas"></canvas>
     <div class="graph-tools"><input class="input" id="g-find" placeholder="${esc(t("graphFilter"))}"></div>
     <div class="graph-legend" id="g-legend"></div>
