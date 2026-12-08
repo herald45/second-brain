@@ -877,8 +877,8 @@ struct App {
     recent: ListState,
     tree: ListState,
     /// Themes view: the search text, and whether keys go to the search bar.
-    tree_filter: String,
-    tree_typing: bool,
+    find_text: String,
+    finding: bool,
     history_list: ListState,
     done: ListState,
     today_list: ListState,
@@ -945,8 +945,8 @@ impl App {
             notes: ListState::default(),
             recent: ListState::default(),
             tree: ListState::default(),
-            tree_filter: String::new(),
-            tree_typing: false,
+            find_text: String::new(),
+            finding: false,
             history_list: ListState::default(),
             done: ListState::default(),
             today_list: ListState::default(),
@@ -1452,28 +1452,32 @@ fn entity_note(brain: &Brain, name: &str) -> Option<PathBuf> {
 
 fn normal_key(term: &mut DefaultTerminal, brain: &Brain, app: &mut App, k: KeyEvent) -> Result<()> {
     // Themes: `/` types in the search bar; Enter keeps the filter, Esc clears it.
-    if app.view == View::Themes && app.tree_typing {
+    let finder = matches!(app.view, View::Themes | View::Graph);
+    if finder && app.finding {
         match k.code {
             KeyCode::Esc => {
-                app.tree_filter.clear();
-                app.tree_typing = false;
+                app.find_text.clear();
+                app.finding = false;
             }
-            KeyCode::Enter | KeyCode::Down | KeyCode::Tab => app.tree_typing = false,
+            KeyCode::Enter | KeyCode::Down | KeyCode::Tab => app.finding = false,
             KeyCode::Backspace => {
-                app.tree_filter.pop();
+                app.find_text.pop();
             }
-            KeyCode::Char(c) => app.tree_filter.push(c),
+            KeyCode::Char(c) => app.find_text.push(c),
             _ => {}
         }
         app.tree.select((!visible_tree(app).is_empty()).then_some(0));
+        if app.view == View::Graph {
+            graph_find(app);
+        }
         return Ok(());
     }
-    if app.view == View::Themes && k.code == KeyCode::Char('/') {
-        app.tree_typing = true;
+    if finder && k.code == KeyCode::Char('/') {
+        app.finding = true;
         return Ok(());
     }
-    if app.view == View::Themes && k.code == KeyCode::Esc && !app.tree_filter.is_empty() {
-        app.tree_filter.clear();
+    if finder && k.code == KeyCode::Esc && !app.find_text.is_empty() {
+        app.find_text.clear();
         app.tree.select(Some(0));
         return Ok(());
     }
@@ -3031,30 +3035,13 @@ fn md_wrap(text: &str, first: &str, hang: &str, width: usize) -> Vec<Line<'stati
 /// a header (name, kind, place in the tree, counts) above what the brain knows about it,
 /// what it contains and what it connects to.
 fn draw_themes(f: &mut Frame, brain: &Brain, app: &mut App, body: Rect) {
-    let [left, right] =
-        Layout::horizontal([Constraint::Percentage(36), Constraint::Percentage(64)]).spacing(1).areas(body);
-    let [search_a, tree_a] = Layout::vertical([Constraint::Length(3), Constraint::Min(5)]).spacing(1).areas(left);
-
-    // Search bar.
-    let typing = app.tree_typing;
-    let block = panel(tr("chercher", "search"), typing);
-    let line = if app.tree_filter.is_empty() && !typing {
-        Line::from(vec![
-            Span::styled("⌕ ", Style::new().fg(MUTED())),
-            Span::styled(tr("/ pour filtrer les thèmes", "/ to filter themes"), Style::new().fg(FAINT())),
-        ])
-    } else {
-        Line::from(vec![
-            Span::styled("⌕ ", Style::new().fg(ACCENT())),
-            Span::styled(app.tree_filter.clone(), Style::new().fg(TEXT())),
-            Span::styled(if typing { "▏" } else { "" }, Style::new().fg(ACCENT())),
-        ])
-    };
-    f.render_widget(Paragraph::new(line).block(block), search_a);
+    let (search_a, tree_a, right) = finder_columns(body);
+    let typing = app.finding;
+    draw_find(f, app, search_a, tr("/ pour filtrer les thèmes", "/ to filter themes"), None);
 
     // Tree, filtered; guides show depth.
     let visible = visible_tree(app);
-    let q = crate::util::normalize(app.tree_filter.trim());
+    let q = crate::util::normalize(app.find_text.trim());
     let items: Vec<ListItem> = visible
         .iter()
         .map(|&i| {
@@ -3127,11 +3114,12 @@ fn draw_themes(f: &mut Frame, brain: &Brain, app: &mut App, body: Rect) {
         );
         return;
     };
-    let [head_a, rest_a] = Layout::vertical([Constraint::Length(6), Constraint::Min(6)]).spacing(1).areas(right);
-    let [knows_a, side_a] =
-        Layout::horizontal([Constraint::Percentage(58), Constraint::Percentage(42)]).spacing(1).areas(rest_a);
+    let [head_a, knows_a, side_a] =
+        Layout::vertical([Constraint::Length(6), Constraint::Min(6), Constraint::Percentage(30)])
+            .spacing(1)
+            .areas(right);
     let [contains_a, links_a] =
-        Layout::vertical([Constraint::Percentage(50), Constraint::Percentage(50)]).spacing(1).areas(side_a);
+        Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)]).spacing(1).areas(side_a);
 
     let (glyph, color) = kind_icon(&e.kind);
     let mut crumb: Vec<Span> = vec![];
@@ -3217,10 +3205,57 @@ fn draw_themes(f: &mut Frame, brain: &Brain, app: &mut App, body: Rect) {
     );
 }
 
+/// Graph: select and centre the first node whose label matches the search, as you type.
+fn graph_find(app: &mut App) {
+    let q = crate::gcal_admin::fold(app.find_text.trim());
+    if q.is_empty() {
+        return;
+    }
+    let found = app
+        .graph
+        .as_ref()
+        .and_then(|g| g.order.iter().copied().find(|i| crate::gcal_admin::fold(&g.nodes[*i].label).contains(&q)));
+    if let Some(i) = found {
+        app.gview.sel = Some(i);
+        app.gview.anchor = Some(i);
+        app.center_on_selected();
+    }
+}
+
+/// The search bar shared by the themes and graph views (`/` to type, Esc to clear).
+fn draw_find(f: &mut Frame, app: &App, area: Rect, hint: &str, matches: Option<usize>) {
+    let typing = app.finding;
+    let title = match matches {
+        Some(n) if !app.find_text.trim().is_empty() => trf!("chercher · {n} résultats", "search · {n} matches"),
+        _ => tr("chercher", "search").to_string(),
+    };
+    let line = if app.find_text.is_empty() && !typing {
+        Line::from(vec![
+            Span::styled("⌕ ", Style::new().fg(MUTED())),
+            Span::styled(hint.to_string(), Style::new().fg(FAINT())),
+        ])
+    } else {
+        Line::from(vec![
+            Span::styled("⌕ ", Style::new().fg(ACCENT())),
+            Span::styled(app.find_text.clone(), Style::new().fg(TEXT())),
+            Span::styled(if typing { "▏" } else { "" }, Style::new().fg(ACCENT())),
+        ])
+    };
+    f.render_widget(Paragraph::new(line).block(panel(&title, typing)), area);
+}
+
+/// Left: search over the navigator (tree or graph). Right: details. Same split in both views.
+fn finder_columns(body: Rect) -> (Rect, Rect, Rect) {
+    let [left, right] =
+        Layout::horizontal([Constraint::Percentage(58), Constraint::Percentage(42)]).spacing(1).areas(body);
+    let [search, nav] = Layout::vertical([Constraint::Length(3), Constraint::Min(5)]).spacing(1).areas(left);
+    (search, nav, right)
+}
+
 /// Rows of the theme tree to show: all of them, or those matching the search with
 /// their parents, so a match is always seen in its place.
 fn visible_tree(app: &App) -> Vec<usize> {
-    let q = crate::util::normalize(app.tree_filter.trim());
+    let q = crate::util::normalize(app.find_text.trim());
     if q.is_empty() {
         return (0..app.snap.tree.len()).collect();
     }
@@ -3577,8 +3612,8 @@ pub fn preview(brain: &Brain, commands: Vec<(String, String, String)>, view: u8,
     }
     if view == 15 {
         app.view = View::Themes;
-        app.tree_filter = "learn".into();
-        app.tree_typing = true;
+        app.find_text = "learn".into();
+        app.finding = true;
     }
     let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, h))?;
     term.draw(|f| draw(f, brain, &mut app))?;
@@ -3926,7 +3961,8 @@ fn graph_key(term: &mut DefaultTerminal, brain: &Brain, app: &mut App, k: KeyEve
 }
 
 fn draw_graph(f: &mut Frame, brain: &Brain, app: &mut App, body: Rect) {
-    let [left, right] = Layout::horizontal([Constraint::Min(60), Constraint::Length(46)]).areas(body);
+    let (search_a, left, right) = finder_columns(body);
+    draw_find(f, app, search_a, tr("/ pour trouver un nœud", "/ to find a node"), None);
     let Some(g) = &app.graph else {
         f.render_widget(
             Paragraph::new(tr("graphe indisponible", "graph unavailable")).block(panel(tr("graphe", "graph"), true)),
