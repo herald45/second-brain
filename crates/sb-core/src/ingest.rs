@@ -346,7 +346,7 @@ pub fn process_pending(brain: &Brain, rep: &mut IngestReport) -> Result<()> {
                 let mut v = extract_json(&resp.text)?;
                 let texts: Vec<&str> = batch.iter().map(|p| p.text.as_str()).collect();
                 fix_block_refs(&mut v, &texts);
-                let (items, rejected) = memory::parse_items(&v, batch.len(), brain.today());
+                let (items, rejected) = memory::parse_items(&v, batch.len(), brain.today(), &brain.cfg.types);
                 rep.rejected.extend(rejected);
                 let mut ids = vec![0];
                 ids.extend(batch.iter().map(|p| p.id));

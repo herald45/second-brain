@@ -43,6 +43,13 @@ pub enum Undo {
     RestoreSessions {
         ids: Vec<i64>,
     },
+    /// Undo recording an item of a declared type: put back its previous type and
+    /// fields (or archive it when it was new) and retract the memory it produced.
+    RestoreItem {
+        entity: i64,
+        previous: Option<(String, String)>,
+        memory: Option<i64>,
+    },
     /// Put back a deleted task (all its columns) and its work sessions.
     RestoreDeletedTask {
         task: Vec<(String, serde_json::Value)>,
@@ -235,6 +242,30 @@ pub fn undo(conn: &Connection, id: i64) -> Result<String> {
             for s in ids {
                 tx.execute("UPDATE sessions SET status='cancelled' WHERE id=?1 AND status='planned'", [s])?;
             }
+        }
+        Undo::RestoreItem { entity, previous, memory } => {
+            match previous {
+                Some((kind, props)) => {
+                    tx.execute(
+                        "UPDATE items SET type=?2, props=?3, updated_at=?4 WHERE entity_id=?1",
+                        params![entity, kind, props, now],
+                    )?;
+                }
+                None => {
+                    tx.execute("DELETE FROM items WHERE entity_id=?1", [entity])?;
+                    let only_item: bool =
+                        tx.query_row("SELECT kind='item' FROM entities WHERE id=?1", [entity], |r| r.get(0))?;
+                    if only_item {
+                        tx.execute("UPDATE entities SET status='archived' WHERE id=?1", [entity])?;
+                        crate::db::fts_delete(&tx, crate::db::DocKind::Entity, *entity)?;
+                    }
+                }
+            }
+            if let Some(m) = memory {
+                tx.execute("UPDATE memories SET status='retracted' WHERE id=?1", [m])?;
+                crate::db::fts_delete(&tx, crate::db::DocKind::Memory, *m)?;
+            }
+            tx.execute("UPDATE entities SET dirty=1 WHERE id=?1", [entity])?;
         }
         Undo::RemoveLinks { links } => {
             for (s, d, r) in links {

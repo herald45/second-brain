@@ -5,6 +5,7 @@
 
 use crate::actions::{self, TaskSnapshot, Undo};
 use crate::db::{DocKind, fts_upsert, kv_set};
+use crate::types::TypeDef;
 use crate::util::{norm_name, normalize, sha256_hex, similarity, truncate_chars, ts};
 use anyhow::Result;
 use chrono::{Duration, NaiveDate, Utc};
@@ -111,6 +112,22 @@ pub enum Item {
         b: usize,
         name: String,
     },
+    /// An item of a type declared in config.toml (`[[types]]`), e.g. a recipe or a book.
+    #[serde(rename = "item")]
+    Custom {
+        b: usize,
+        #[serde(rename = "type")]
+        kind: String,
+        title: String,
+        #[serde(default)]
+        fields: serde_json::Map<String, serde_json::Value>,
+        #[serde(default)]
+        proj: Option<String>,
+        #[serde(default)]
+        area: Option<String>,
+        #[serde(default)]
+        theme: Option<String>,
+    },
     /// A meaningful connection between two things (new or already known).
     Link {
         b: usize,
@@ -138,7 +155,8 @@ impl Item {
             | Item::Goal { b, .. }
             | Item::Project { b, .. }
             | Item::Resource { b, .. }
-            | Item::Link { b, .. } => *b,
+            | Item::Link { b, .. }
+            | Item::Custom { b, .. } => *b,
         }
     }
 }
@@ -242,15 +260,48 @@ pub fn validate(item: Item, nblocks: usize, today: NaiveDate) -> Result<Item, St
             Item::Goal { b, title: clean(&title, 80)?, text: text.and_then(|t| clean(&t, 400).ok()) }
         }
         Item::Project { b, name } => Item::Project { b, name: clean(&name, 80)? },
+        Item::Custom { b, kind, title, fields, proj, area, theme } => Item::Custom {
+            b,
+            kind: kind.trim().to_lowercase(),
+            title: clean(&title, 120)?,
+            fields,
+            proj: opt(proj),
+            area: opt_short(area),
+            theme: opt_theme(theme),
+        },
         Item::Link { b, from, to, why } => {
             Item::Link { b, from: clean(&from, 80)?, to: clean(&to, 80)?, why: why.and_then(|w| clean(&w, 200).ok()) }
         }
     })
 }
 
+/// Check an item of a declared type against its declaration (other items pass through).
+pub fn check_type(item: Item, types: &[TypeDef], today: NaiveDate) -> Result<Item, String> {
+    let Item::Custom { b, kind, title, fields, proj, area, theme } = item else { return Ok(item) };
+    let def = types.iter().find(|t| t.name == kind).ok_or_else(|| format!("unknown item type '{kind}'"))?;
+    let fields = def.check_fields(&fields, today)?;
+    Ok(Item::Custom { b, kind, title, fields, proj, area, theme })
+}
+
+/// "Carbonara (recipe): ingredients: eggs, pecorino; time: 30", the searchable memory of an item.
+fn item_summary(kind: &str, title: &str, props: &serde_json::Map<String, serde_json::Value>) -> String {
+    let fields =
+        props.iter().map(|(k, v)| format!("{}: {}", k.replace('_', " "), crate::types::show(v))).collect::<Vec<_>>();
+    if fields.is_empty() {
+        format!("{title} ({kind})")
+    } else {
+        truncate_chars(&format!("{title} ({kind}): {}", fields.join("; ")), 1200)
+    }
+}
+
 /// Parse a model's `{"items":[...]}` leniently: each item is decoded and
 /// validated independently so one bad item doesn't discard the batch.
-pub fn parse_items(v: &serde_json::Value, nblocks: usize, today: NaiveDate) -> (Vec<Item>, Vec<String>) {
+pub fn parse_items(
+    v: &serde_json::Value,
+    nblocks: usize,
+    today: NaiveDate,
+    types: &[TypeDef],
+) -> (Vec<Item>, Vec<String>) {
     let mut ok = vec![];
     let mut rejected = vec![];
     let Some(arr) = v["items"].as_array() else {
@@ -258,7 +309,7 @@ pub fn parse_items(v: &serde_json::Value, nblocks: usize, today: NaiveDate) -> (
     };
     for raw in arr.iter().take(60) {
         match serde_json::from_value::<Item>(raw.clone()) {
-            Ok(item) => match validate(item, nblocks, today) {
+            Ok(item) => match validate(item, nblocks, today).and_then(|i| check_type(i, types, today)) {
                 Ok(i) => ok.push(i),
                 Err(e) => rejected.push(format!("{e}: {}", truncate_chars(&raw.to_string(), 120))),
             },
@@ -990,6 +1041,58 @@ pub fn apply(conn: &Connection, items: &[Item], ctx: &ApplyCtx) -> Result<ApplyS
                     )?;
                 }
             }
+            Item::Custom { kind, title, fields, proj, area, theme, .. } => {
+                let eid = ensure_entity(conn, "item", title, &mut st)?;
+                let previous: Option<(String, String)> = conn
+                    .query_row("SELECT type, props FROM items WHERE entity_id=?1", [eid], |r| {
+                        Ok((r.get(0)?, r.get(1)?))
+                    })
+                    .optional()?;
+                // Later mentions complete or correct the fields; they never erase them.
+                let mut props: serde_json::Map<String, serde_json::Value> = previous
+                    .as_ref()
+                    .filter(|(t, _)| t == kind)
+                    .and_then(|(_, p)| serde_json::from_str(p).ok())
+                    .unwrap_or_default();
+                for (k, v) in fields {
+                    props.insert(k.clone(), v.clone());
+                }
+                let json = serde_json::Value::Object(props.clone()).to_string();
+                let changed = previous.as_ref().is_none_or(|(t, p)| t != kind || *p != json);
+                conn.execute(
+                    "INSERT INTO items(entity_id, type, props, updated_at) VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT(entity_id) DO UPDATE SET type=excluded.type, props=excluded.props, updated_at=excluded.updated_at",
+                    params![eid, kind, json, ts(Utc::now())],
+                )?;
+                let mut ents = vec![eid];
+                place(conn, eid, area, theme, block_id, &mut st)?;
+                if let Some(p) = project_id(conn, proj)? {
+                    ents.push(p);
+                    link(conn, eid, p, "for_project", block_id)?;
+                }
+                touch(conn, Some(eid))?;
+                let memory = insert_memory(
+                    conn,
+                    "item",
+                    None,
+                    &item_summary(kind, title, &props),
+                    "fact",
+                    Some(&entry),
+                    block_id,
+                    ctx.origin,
+                    &ents,
+                    &mut st,
+                )?;
+                if changed || memory.is_some() {
+                    actions::log(
+                        conn,
+                        actor,
+                        "item_recorded",
+                        &truncate_chars(&format!("[{kind}] {title}"), 90),
+                        Some(Undo::RestoreItem { entity: eid, previous, memory }),
+                    )?;
+                }
+            }
             Item::Resource { title, note, url, area, theme, .. } => {
                 // Attach to the most specific hub (theme, else area), and to a matching concept.
                 let mut ents = vec![];
@@ -1077,6 +1180,80 @@ mod tests {
 
     fn today() -> NaiveDate {
         NaiveDate::from_ymd_opt(2026, 11, 7).unwrap()
+    }
+
+    fn recipe_type() -> TypeDef {
+        toml::from_str(
+            r#"
+            name = "recipe"
+            fields = [{ name = "ingredients", type = "list" }, { name = "time", type = "number" }]"#,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn declared_items_are_checked_merged_and_undoable() {
+        let types = [recipe_type()];
+        let v = serde_json::json!({"items":[
+            {"t":"item","type":"recipe","b":1,"title":"Carbonara","fields":{"ingredients":"eggs, pecorino","time":"25"},"area":"Home","theme":"Cooking"},
+            {"t":"item","type":"book","b":1,"title":"Dune"},
+            {"t":"item","type":"recipe","b":1,"title":"Ramen","fields":{"time":"later"}}
+        ]});
+        let (ok, rej) = parse_items(&v, 1, today(), &types);
+        assert_eq!(ok.len(), 1);
+        assert_eq!(rej.len(), 2, "{rej:?}");
+        assert!(rej[0].starts_with("unknown item type 'book'"));
+
+        let c = crate::db::open_memory().unwrap();
+        let ctx = ApplyCtx { block_ids: &[0], entry_date: today(), origin: "llm" };
+        apply(&c, &ok, &ctx).unwrap();
+        let props = |c: &Connection| -> String {
+            c.query_row("SELECT props FROM items JOIN entities e ON e.id=entity_id WHERE e.name='Carbonara'", [], |r| {
+                r.get(0)
+            })
+            .unwrap()
+        };
+        assert_eq!(props(&c), r#"{"ingredients":["eggs","pecorino"],"time":25.0}"#);
+        let placed: i64 = c
+            .query_row(
+                "SELECT count(*) FROM links l JOIN entities t ON t.id=l.dst WHERE l.relation='in_theme' AND t.name='Cooking'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(placed, 1);
+
+        // A later mention completes the fields without erasing the others.
+        let later = Item::Custom {
+            b: 1,
+            kind: "recipe".into(),
+            title: "Carbonara".into(),
+            fields: serde_json::json!({"time": 30.0}).as_object().unwrap().clone(),
+            proj: None,
+            area: None,
+            theme: None,
+        };
+        apply(&c, &[later], &ctx).unwrap();
+        assert_eq!(props(&c), r#"{"ingredients":["eggs","pecorino"],"time":30.0}"#);
+        let summary: String = c
+            .query_row("SELECT content FROM memories WHERE kind='item' ORDER BY id DESC LIMIT 1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(summary, "Carbonara (recipe): ingredients: eggs, pecorino; time: 30");
+
+        // Undo the correction, then the creation.
+        let last: i64 =
+            c.query_row("SELECT max(id) FROM actions WHERE kind='item_recorded'", [], |r| r.get(0)).unwrap();
+        actions::undo(&c, last).unwrap();
+        assert_eq!(props(&c), r#"{"ingredients":["eggs","pecorino"],"time":25.0}"#);
+        let first: i64 =
+            c.query_row("SELECT min(id) FROM actions WHERE kind='item_recorded'", [], |r| r.get(0)).unwrap();
+        actions::undo(&c, first).unwrap();
+        let (items, status): (i64, String) = c
+            .query_row("SELECT (SELECT count(*) FROM items), status FROM entities WHERE name='Carbonara'", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!((items, status.as_str()), (0, "archived"));
     }
 
     #[test]
@@ -1176,7 +1353,7 @@ mod tests {
             {"t":"launch_missiles","b":1},
             {"t":"profile","b":1,"key":"Productive Time","value":"mornings"}
         ]});
-        let (ok, rej) = parse_items(&v, 1, today());
+        let (ok, rej) = parse_items(&v, 1, today(), &[]);
         assert_eq!(ok.len(), 2);
         assert_eq!(rej.len(), 3);
         assert!(matches!(&ok[0], Item::Task { est: None, .. }));
