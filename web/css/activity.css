@@ -1,5 +1,5 @@
 /* Sparkline bars */
-.bars { display: flex; align-items: flex-end; gap: 3px; height: 90px; }
+.bars { display: flex; align-items: flex-end; gap: 3px; height: 160px; }
 .bars span { flex: 1; background: var(--heat-3); opacity: .9; border-radius: 3px 3px 0 0; min-height: 2px; }
 .bars span:hover { opacity: 1; }
 
@@ -9,6 +9,8 @@ th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--bor
 th { color: var(--muted); font-weight: 500; font-size: 12.5px; }
 td.num, th.num { text-align: right; }
 
-.grid.wide { gap: 32px 48px; }
+.grid.wide { gap: 20px; }
 .sec table th:first-child, .sec table td:first-child { padding-left: 0; }
 .sec table th:last-child, .sec table td:last-child { padding-right: 0; }
+.grid.wide .stats { grid-column: span 12; gap: 20px; }
+.grid.wide .stat { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px 20px; }
