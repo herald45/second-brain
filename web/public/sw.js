@@ -1,6 +1,6 @@
 // App shell offline: the page and its files come from the cache when the
 // server cannot be reached. The API (/v1/) is never cached (private data).
-const CACHE = "sb-shell-v1";
+const CACHE = "sb-shell-v2";
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(["/", "/manifest.webmanifest", "/icon.svg"])));
   self.skipWaiting();

@@ -38,9 +38,12 @@ export default function Capture({ online, onQueued }: { online: boolean; onQueue
   }
 
   return (
-    <section>
-      <header className="bar">
-        <h2>Note</h2>
+    <section className="page">
+      <header className="page-head">
+        <div>
+          <div className="eyebrow">Marche hors ligne</div>
+          <h1>Note rapide</h1>
+        </div>
       </header>
       <div className="card capture">
         <textarea

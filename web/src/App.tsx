@@ -1,26 +1,30 @@
 import { useCallback, useEffect, useState } from "react";
 import { ApiError, get, getToken, setToken } from "./api";
 import { flush, pending } from "./queue";
-import Capture from "./views/Capture";
-import KnowledgeView from "./views/Knowledge";
-import GraphView from "./views/Graph";
-import PadView from "./views/Pad";
 import { flushAdds, pendingAdds } from "./padQueue";
-import ReviewView from "./views/Review";
+import TodayView from "./views/Today";
+import EveningView from "./views/Evening";
+import GoalsView from "./views/Goals";
+import PadView from "./views/Pad";
+import MemoryView from "./views/Memory";
+import Capture from "./views/Capture";
 
-// Computer: what Second Brain knows, and the tasks to validate. Phone: also notes.
 const TABS = [
-  { id: "know", label: "Ce que je sais", icon: "◉" },
-  { id: "graph", label: "Graphe", icon: "⋔" },
-  { id: "review", label: "À valider", icon: "✓" },
-  { id: "pad", label: "Bloc-notes", icon: "▤" },
-  { id: "capture", label: "Note", icon: "✎", phone: true },
+  { id: "today", label: "Aujourd'hui", icon: "☀" },
+  { id: "evening", label: "Ce soir", icon: "☾" },
+  { id: "goals", label: "Objectifs", icon: "◎" },
+  { id: "pad", label: "Bloc-notes", icon: "✎" },
+  { id: "memory", label: "Mémoire", icon: "✳" },
+  { id: "capture", label: "Note", icon: "+", phone: true },
 ] as const;
 type Tab = (typeof TABS)[number]["id"];
 
 const fromHash = (): Tab => {
   const h = location.hash.slice(1);
-  return (TABS.find((t) => t.id === h)?.id ?? "know") as Tab;
+  const found = TABS.find((t) => t.id === h)?.id;
+  if (found) return found;
+  // After 17:00 the evening comes first.
+  return new Date().getHours() >= 17 ? "evening" : "today";
 };
 
 export default function App() {
@@ -28,7 +32,7 @@ export default function App() {
   const [token, setTok] = useState(getToken());
   const [online, setOnline] = useState(true);
   const [waiting, setWaiting] = useState(0);
-  const [toReview, setToReview] = useState(0);
+  const [toDecide, setToDecide] = useState(0);
   const [authError, setAuthError] = useState(false);
 
   useEffect(() => {
@@ -37,14 +41,14 @@ export default function App() {
     return () => window.removeEventListener("hashchange", on);
   }, []);
 
-  // Server reachable? Send the waiting notes when it is.
+  // Server reachable? Send what waits on the device when it is.
   const check = useCallback(async () => {
     if (!getToken()) return;
     try {
-      const r = await get<{ suggestions: unknown[] }>("review");
+      const r = await get<{ suggestions: unknown[]; proposals: unknown[] }>("review");
       setOnline(true);
       setAuthError(false);
-      setToReview(r.suggestions.length);
+      setToDecide(r.suggestions.length + r.proposals.length);
       setWaiting((await flush(getToken())) + (await flushAdds(getToken())));
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) setAuthError(true);
@@ -86,39 +90,42 @@ export default function App() {
   };
 
   return (
-    <div className="shell">
+    <div className={`shell ${tab === "memory" ? "wide" : ""}`}>
       <nav className="nav">
         <div className="brand">
-          <span className="logo">◎</span> Second Brain
+          <span className="logo">◎</span>
+          <span className="lbl">Second Brain</span>
         </div>
         {TABS.map((t) => (
           <button
             key={t.id}
-            className={`${tab === t.id ? "on" : ""} ${"phone" in t ? "phone-only" : ""}`}
+            className={`tab ${tab === t.id ? "on" : ""} ${"phone" in t ? "phone-only" : ""}`}
             onClick={() => go(t.id)}
           >
             <span className="ico">{t.icon}</span>
             <span className="lbl">{t.label}</span>
-            {t.id === "review" && toReview > 0 && <span className="badge">{toReview}</span>}
-            {t.id === "capture" && waiting > 0 && <span className="badge warn">{waiting}</span>}
+            {t.id === "evening" && toDecide > 0 && <span className="badge">{toDecide}</span>}
+            {(t.id === "capture" || t.id === "pad") && waiting > 0 && <span className="badge warn">{waiting}</span>}
           </button>
         ))}
         <div className="status">
-          <span className={online ? "dot ok" : "dot off"} /> {online ? "connecté" : "hors ligne"}
-          <button className="link" onClick={() => setAuthError(true)}>
+          <span className={online ? "dot ok" : "dot off"} />
+          <span className="lbl">{online ? "connecté" : "hors ligne"}</span>
+          <button className="link lbl" onClick={() => setAuthError(true)}>
             jeton
           </button>
         </div>
       </nav>
       <main className="main">
         {!online && tab !== "capture" && tab !== "pad" && (
-          <div className="banner">Serveur injoignable (Mac en veille ?). Les notes restent en file d'attente.</div>
+          <div className="banner">Serveur injoignable (Mac en veille ?). Les notes restent sur l'appareil en attendant.</div>
         )}
-        {tab === "know" && <KnowledgeView />}
-        {tab === "graph" && <GraphView />}
-        {tab === "review" && <ReviewView onChange={check} />}
-        {tab === "capture" && <Capture online={online} onQueued={check} />}
+        {tab === "today" && <TodayView />}
+        {tab === "evening" && <EveningView onChange={check} />}
+        {tab === "goals" && <GoalsView />}
         {tab === "pad" && <PadView online={online} onQueued={check} />}
+        {tab === "memory" && <MemoryView />}
+        {tab === "capture" && <Capture online={online} onQueued={check} />}
       </main>
     </div>
   );
@@ -139,7 +146,7 @@ function Login({ onSave, error }: { onSave: (t: string) => void; error: boolean 
           <span className="logo">◎</span> Second Brain
         </h1>
         <p className="muted">
-          Colle le jeton <code>SB_API_TOKEN</code> du serveur. Il reste sur cet appareil.
+          Colle le jeton du serveur (<code>data/secrets/api_token</code>). Il reste sur cet appareil.
         </p>
         {error && <p className="err">Jeton refusé.</p>}
         <input
