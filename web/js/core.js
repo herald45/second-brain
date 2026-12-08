@@ -93,12 +93,15 @@ function toast(msg, kind = "") {
   setTimeout(() => el.remove(), kind === "err" ? 7000 : 3500);
 }
 
+// The muted, earthy kind colours of the `sb graph` page, shared by every view.
 const KIND_COLOR = {
-  area: "#8b7cf6", theme: "#b3a8ff", concept: "#5fb3f6", idea: "#f2b84b", resource: "#4fd1a1",
-  project: "#f48fb1", goal: "#ff9f6e", task: "#f46b7a", journal: "#6f7487", person: "#7dd3c0",
-  knowledge: "#5fb3f6", decision: "#ff9f6e", episodic: "#a9adbd", profile: "#7dd3c0", semantic: "#5fb3f6",
+  area: "#9b6470", theme: "#c2a0a6", project: "#b99a62", goal: "#7f9a7a", concept: "#6886a3", idea: "#8c80ab",
+  deadline: "#b07a66", task: "#6a9a95", resource: "#9aa77a", journal: "#999ca1",
+  knowledge: "#6886a3", semantic: "#6886a3", decision: "#b99a62", episodic: "#999ca1", profile: "#7f9a7a", item: "#a08a6e",
 };
-const kindColor = (k) => KIND_COLOR[k] || "#8a8d9c";
+// Declared item types ("book", "recipe") get the same stable hue as on the graph page.
+const kindColor = (k) =>
+  KIND_COLOR[k] || `hsl(${[...String(k)].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7)} 55% 62%)`;
 
 // ---------------------------------------------------------------- API
 const api = {
