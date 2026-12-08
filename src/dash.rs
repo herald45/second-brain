@@ -2204,6 +2204,8 @@ fn draw_prompt(f: &mut Frame, app: &App) {
 }
 
 fn draw_board(f: &mut Frame, brain: &Brain, app: &mut App, body: Rect) {
+    let [summary_a, body] = Layout::vertical([Constraint::Length(1), Constraint::Min(5)]).spacing(1).areas(body);
+    draw_summary(f, brain, app, summary_a);
     let [c1, c2, c3] =
         Layout::horizontal([Constraint::Percentage(30), Constraint::Percentage(38), Constraint::Percentage(32)])
             .spacing(1)
@@ -2220,6 +2222,43 @@ fn draw_board(f: &mut Frame, brain: &Brain, app: &mut App, body: Rect) {
     draw_tasks(f, brain, app, tasks_a, app.focus == Panel::Done);
     draw_calendar(f, brain, app, cal_a);
     draw_day(f, brain, app, day_a);
+}
+
+/// The day at a glance, as figures: what is late, due today, open, and on the agenda.
+fn draw_summary(f: &mut Frame, brain: &Brain, app: &App, area: Rect) {
+    let today = brain.today();
+    let open: Vec<&TaskRow> = app.snap.open.iter().filter(|t| t.kind == "task").collect();
+    let late = open.iter().filter(|t| t.due.is_some_and(|d| d < today)).count();
+    let due_today = app.snap.open.iter().filter(|t| t.due == Some(today)).count();
+    let events = app.snap.today.len();
+    let fig = |n: usize, label: &str, col: Color| -> Vec<Span<'static>> {
+        vec![
+            Span::styled(n.to_string(), Style::new().fg(if n > 0 { col } else { MUTED() }).add_modifier(Modifier::BOLD)),
+            Span::styled(format!(" {label}"), Style::new().fg(MUTED())),
+            Span::raw("     "),
+        ]
+    };
+    let mut spans = vec![Span::raw(" ")];
+    spans.extend(fig(late, tr("en retard", "late"), DUE()));
+    spans.extend(fig(due_today, tr("pour aujourd'hui", "due today"), WARN()));
+    spans.extend(fig(open.len(), tr("tâches ouvertes", "open tasks"), TEXT()));
+    spans.extend(fig(events, tr("au programme", "on the agenda"), SESSION()));
+    if let Some(next) = app.snap.open.iter().filter(|t| t.due.is_some_and(|d| d > today)).min_by_key(|t| t.due) {
+        spans.push(Span::styled(tr("ensuite ", "next "), Style::new().fg(MUTED())));
+        spans.push(Span::styled(next.title.clone(), Style::new().fg(TEXT())));
+        if let Some(d) = next.due {
+            spans.push(Span::styled(format!("  {}", short_day(brain, d)), Style::new().fg(MUTED())));
+        }
+    }
+    f.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
+fn short_day(brain: &Brain, d: NaiveDate) -> String {
+    match (d - brain.today()).num_days() {
+        1 => tr("demain", "tomorrow").to_string(),
+        n if n < 7 => trf!("dans {n} j", "in {n} d"),
+        _ => d.format("%d/%m").to_string(),
+    }
 }
 
 fn day_list(items: &[DayItem]) -> Vec<ListItem<'static>> {
