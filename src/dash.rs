@@ -2857,10 +2857,16 @@ fn entity_info(brain: &Brain, id: i64) -> Option<EntityInfo> {
     .into_iter()
     .map(|(k, n)| (k, n.unwrap_or_default()))
     .collect();
+    // A grand theme or theme knows what its contents know (two levels down).
     let knows = c
         .prepare(
-            "SELECT m.content FROM memories m JOIN memory_entities me ON me.memory_id=m.id
-             WHERE me.entity_id=?1 AND m.status='active' ORDER BY m.id DESC LIMIT 12",
+            "WITH RECURSIVE sub(id, depth) AS (
+               SELECT ?1, 0
+               UNION SELECT l.src, sub.depth + 1 FROM links l JOIN sub ON l.dst = sub.id
+               WHERE l.relation IN ('part_of','in_theme','in_area') AND sub.depth < 2
+             )
+             SELECT DISTINCT m.content FROM memories m JOIN memory_entities me ON me.memory_id=m.id
+             WHERE me.entity_id IN (SELECT id FROM sub) AND m.status='active' ORDER BY m.id DESC LIMIT 12",
         )
         .and_then(|mut st| st.query_map([id], |r| r.get(0))?.collect())
         .unwrap_or_default();
