@@ -31,7 +31,12 @@ function applyTheme(theme) {
 }
 
 async function health() {
-  try { const d = await api.get("doctor"); $("#status").innerHTML = `<span class="dot ok"></span>${esc(t("connected"))} · ${esc(d.provider)}`; return d; }
+  try {
+    const d = await api.get("doctor");
+    $("#status").innerHTML = `<span class="dot ok"></span>${esc(t("connected"))}, ${esc(d.provider)}`;
+    $("#brand-sub").textContent = new Date().toLocaleDateString(locale(), { weekday: "long", day: "numeric", month: "long" });
+    return d;
+  }
   catch { $("#status").innerHTML = `<span class="dot bad"></span>${esc(t("offline"))}`; return null; }
 }
 
