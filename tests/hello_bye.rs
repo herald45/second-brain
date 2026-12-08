@@ -225,7 +225,7 @@ fn bye_asks_before_every_write_and_never_sends() {
 
     // Plan: yes. Event proposal: no. First suggestion: yes. Then quit.
     let mut ask = daily::Scripted::new(&[Yes, No, Yes, Quit]);
-    let r = daily::bye(&b, Some(&mf), None, &mut ask).unwrap();
+    let r = daily::bye(&b, Some(&mf), None, &mut ask, true).unwrap();
     let out = &ask.out;
     println!("{out}\n{:#?}", ask.questions);
 
@@ -252,9 +252,19 @@ fn bye_asks_before_every_write_and_never_sends() {
     assert_eq!(r.drafts, 2);
     assert!(mb.drafts.borrow().is_empty());
 
-    // The evening pass is done for today; nothing needed the model.
+    // The evening pass is done for today; the only call is the synthesis, without mail.
     assert_eq!(second_brain::db::kv_get(&b.conn, "last_pad_date").unwrap().as_deref(), Some("2026-12-08"));
-    assert!(log.lock().unwrap().is_empty());
+    let calls = log.lock().unwrap().clone();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(r.llm_calls, 1);
+    assert_eq!(calls[0].0, "bye");
+    assert!(calls[0].1.contains("<recap>") && calls[0].1.contains("## Demain"));
+    for never in ["Créneau", "Mails du jour", "Alertes", "Question sur le stage"] {
+        assert!(!calls[0].1.contains(never), "{never} reached the model");
+    }
+    assert!(out.contains("\n> Commence par relire"));
+    let recap = std::fs::read_to_string(r.recap.as_ref().unwrap()).unwrap();
+    assert!(recap.contains("## Synthèse\nCommence par relire"));
     assert!(r.recap.as_ref().is_some_and(|p| p.ends_with("summaries/evening/2026-12-08.md") && p.exists()));
 }
 
@@ -265,7 +275,7 @@ fn bye_without_answers_writes_nothing_but_the_recap() {
     let b = brain(d.path(), cfg(), log.clone(), evening());
     evening_data(&b);
     let mut ask = daily::Scripted::new(&[]);
-    let r = daily::bye(&b, None, None, &mut ask).unwrap();
+    let r = daily::bye(&b, None, None, &mut ask, false).unwrap();
     assert!(!r.plan_applied);
     assert_eq!((r.accepted, r.rejected), (0, 0));
     assert_eq!(r.left, 4, "proposal, two suggestions, proposed task");
@@ -330,18 +340,18 @@ fn auto_mode_is_offered_after_seven_days_of_right_proposals_only() {
         add(day, "applied");
     }
     assert_eq!(proposal_streak(&b).unwrap(), 6);
-    let r = daily::bye(&b, None, None, &mut daily::Scripted::new(&[])).unwrap();
+    let r = daily::bye(&b, None, None, &mut daily::Scripted::new(&[]), false).unwrap();
     assert!(!r.auto_offered, "6 days are not enough");
 
     add(8, "applied");
     add(8, "applied");
     assert_eq!(proposal_streak(&b).unwrap(), 7);
     let mut ask = daily::Scripted::new(&[]);
-    let r = daily::bye(&b, None, None, &mut ask).unwrap();
+    let r = daily::bye(&b, None, None, &mut ask, false).unwrap();
     assert!(r.auto_offered);
     assert!(ask.out.contains("`calendar_writes = \"auto\"`") && ask.out.contains("Rien n'est changé sans toi"));
     assert_eq!(b.cfg.autonomy.calendar_writes, "dry-run");
-    let again = daily::bye(&b, None, None, &mut daily::Scripted::new(&[])).unwrap();
+    let again = daily::bye(&b, None, None, &mut daily::Scripted::new(&[]), false).unwrap();
     assert!(!again.auto_offered, "offered once a week at most");
 
     // An undone proposal is a correction: the run starts again.

@@ -163,7 +163,11 @@ enum Cmd {
     },
     /// Evening routine: the evening pass (journals, mail, reply drafts), then calendar
     /// changes, proposals and tasks to confirm one by one; nothing is sent
-    Bye,
+    Bye {
+        /// Without the evening synthesis call (the evening pass keeps its own)
+        #[arg(long)]
+        no_llm: bool,
+    },
     /// Process the bloc-notes now (vault/inbox/bloc-notes.md): only the text added since the last pass
     Pad,
     /// Evening recap now (no model): today's mail, calendar changes, tomorrow, what to prepare
@@ -572,7 +576,7 @@ fn run(cli: Cli) -> Result<()> {
             | Cmd::Plan { apply: true }
             | Cmd::Briefing { .. }
             | Cmd::Hello { .. }
-            | Cmd::Bye
+            | Cmd::Bye { .. }
             | Cmd::Session { .. }
             | Cmd::Calendar(_)
             | Cmd::Agenda(_)
@@ -985,7 +989,7 @@ fn run(cli: Cli) -> Result<()> {
             print!("{}", r.markdown);
             println!("\n{} model call(s) · nothing written outside", r.llm_calls);
         }
-        Cmd::Bye => {
+        Cmd::Bye { no_llm } => {
             let mail_apis = connect_mail(&brain);
             let agenda_apis = connect_agendas(&brain);
             let mf =
@@ -1000,6 +1004,7 @@ fn run(cli: Cli) -> Result<()> {
                 mail_apis.as_ref().map(|_| &mf as &mail::MailboxFor),
                 agenda_apis.as_ref().map(|_| &af as &agendas::AgendaFor),
                 &mut term,
+                !no_llm,
             )?;
             if r.plan_applied
                 && let Some(be) = calendar::Backend::google(&brain)?

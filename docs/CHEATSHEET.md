@@ -270,7 +270,7 @@ souvenirs pertinents.
   révisions d'examen et plan (montrés d'abord sans rien écrire), propositions d'événements,
   suggestions issues des mails et tâches proposées, une par une (`o`ui, `n`on, `p`asser,
   `q`uitter). Liste les brouillons du jour par sujet ; **aucun envoi**. Écrit le récap en
-  dernier. Hors terminal, elle liste sans rien changer. Après 7 jours de propositions d'agenda
+  dernier, avec une courte synthèse (1 appel IA, sans aucun mail ; `--no-llm` pour s'en passer). Hors terminal, elle liste sans rien changer. Après 7 jours de propositions d'agenda
   acceptées telles quelles (un refus ou une annulation remet à zéro), elle propose le passage en
   `calendar_writes = "auto"`, pour les cas sûrs seulement ; elle ne change jamais la config.
 
