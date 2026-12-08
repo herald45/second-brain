@@ -67,6 +67,7 @@ crates/sb-core/src/          the engine, usable as a library
   briefing.rs     daily briefing, proactive alerts (shown once per state)
   consolidate.rs  deferred maintenance, VACUUM INTO backups
   connect.rs      reflection pass: links new items to the graph, taxonomy routing
+  types.rs        declared item types ([[types]]): schema checks, field validation, prefix syntax
   synth.rs        daily / weekly / monthly syntheses (+ synth_page.rs, synth.html)
   graph.rs        self-contained HTML knowledge graph (graph.html template, no network)
   actions.rs      audit log + undo
@@ -97,6 +98,27 @@ web/                         the browser UI: index.html, css/ and one js/ file p
 | Knowledge | `memories(kind='knowledge')` + concept `entities` + `links` | Markdown notes in `knowledge/`, `epistemic` = fact / opinion / hypothesis |
 | Decisions, ideas, goals | `memories` + entities | ideas are stored as hypotheses |
 | Operational | `tasks`, `sessions`, `busy` | status is authoritative; proposed (“maybe”) ≠ open; planned ≠ done |
+| Declared items | entity `kind='item'` + `items(type, props)` + `memories(kind='item')` | types and fields come from `[[types]]`; notes in `items/<Plural>/` |
+
+### Declared item types
+
+`[[types]]` in `config.toml` (parsed and checked by `types.rs`) adds item types without
+code. The extraction prompt lists each type with its description and typed fields, and
+the model answers with `{"t":"item","type":"book","title":…,"fields":{…}}`. Rust then:
+
+- rejects unknown types and invalid values (number out of range, choice not listed,
+  bad date or url), normalises the rest (lists split, numbers parsed, dates resolved);
+- reuses the entity with the same name, merges fields (new values win, a vaguer string
+  contained in the stored one does not), stores them as JSON in `items.props`;
+- places the item in the theme tree, links it to a project, and writes a memory
+  ("Dune (book): author: Frank Herbert") for provenance and full-text search;
+- logs `item_recorded` with an undo that restores the previous fields or archives a
+  new item.
+
+A type with a `prefix` is also parsed deterministically
+(`Book: Dune | author: Frank Herbert`), with the same validation. The graph shows items
+by their type, `sb items` and `GET /v1/types` / `GET /v1/items` list them, and the web
+UI's Collections page shows one sortable table per type.
 
 Every memory and task keeps `block_id` → `blocks` → `sources` (file + line):
 `sb search` shows `journal/2026-11-07.md:3`, notes link `[[2026-11-07]]`.
@@ -246,3 +268,4 @@ adapter through a fake executable. CI runs the same checks on Linux and macOS.
 | 3 Productivity: Google OAuth, Calendar + Tasks sync, scheduler, conflicts, replanning, briefing | done |
 | 5 Interface: terminal dashboard, themes, nvim plugin, English/French UI | done |
 | 4 Autonomy: watcher, timers, alerts, maintenance, audit, recovery, token reporting | done |
+| 6 Open core: `sb-core` crate, `[taxonomy]`, declared item types, web UI | done |
