@@ -2093,16 +2093,18 @@ fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
             (None, Mode::Search(_)) => (tr(" RECHERCHE ", " SEARCH "), OK()),
             _ => (" NORMAL ", ACCENT()),
         };
+        // A status line on the surface: mode pill, message, then what needs attention and help.
+        let bar = Style::new().bg(SURFACE());
         let mut spans = vec![Span::styled(mode, Style::new().fg(BG()).bg(color).add_modifier(Modifier::BOLD))];
         match &app.job {
             Some(j) => {
                 let i = (j.started.elapsed().as_millis() / 100) as usize % SPIN.len();
                 spans.push(Span::styled(
                     format!(" {} {} · {:.0}s", SPIN[i], j.label, j.started.elapsed().as_secs_f32()),
-                    Style::new().fg(WARN()),
+                    bar.fg(WARN()),
                 ));
             }
-            None => spans.push(Span::styled(format!(" {}", app.status), Style::new().fg(TEXT()))),
+            None => spans.push(Span::styled(format!(" {}", app.status), bar.fg(TEXT()))),
         }
         // Only a pointer to the help, except in the calendar's range mode, which needs its keys.
         let keys = match (app.view, app.focus) {
@@ -2110,8 +2112,9 @@ fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
                 "   hjkl étendre · a événement sur la période · b bloquer (B lun-ven) · d supprimer · Échap annuler",
                 "   hjkl extend · a event over range · b block (B mon-fri) · d delete · Esc cancel",
             ),
-            _ => tr("   ? aide", "   ? help"),
+            _ => "",
         };
+        let help = tr(" ? aide ", " ? help ");
         let used: usize = spans.iter().map(|s| s.content.chars().count()).sum();
         // Integrations speak only when something needs attention.
         let (google, gcol) = match (&app.google, &app.google_err) {
@@ -2123,16 +2126,18 @@ fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
             crate::sync::Status::Review(f) => (trf!("sync ⚠ {} à relire · ", "sync ⚠ {} to check · ", f.len()), WARN()),
             crate::sync::Status::Error(_) => (tr("sync ✗ hors ligne · ", "sync ✗ offline · ").to_string(), DUE()),
         };
-        let room = (area.width as usize).saturating_sub(used + sync.chars().count() + google.chars().count());
+        let room = (area.width as usize)
+            .saturating_sub(used + sync.chars().count() + google.chars().count() + help.chars().count());
         let k: String = keys.chars().take(room).collect();
         let pad = room.saturating_sub(k.chars().count());
-        spans.push(Span::styled(k, Style::new().fg(MUTED())));
-        spans.push(Span::raw(" ".repeat(pad)));
-        spans.push(Span::styled(sync, Style::new().fg(scol)));
-        spans.push(Span::styled(google, Style::new().fg(gcol)));
+        spans.push(Span::styled(k, bar.fg(MUTED())));
+        spans.push(Span::styled(" ".repeat(pad), bar));
+        spans.push(Span::styled(sync, bar.fg(scol)));
+        spans.push(Span::styled(google, bar.fg(gcol)));
+        spans.push(Span::styled(help, Style::new().fg(TEXT()).bg(LINE())));
         Line::from(spans)
     };
-    f.render_widget(Paragraph::new(line), area);
+    f.render_widget(Paragraph::new(line).style(Style::new().bg(SURFACE())), area);
 }
 
 /// Centered command / search box: the input line on top, matching commands below.
