@@ -48,6 +48,8 @@ const KINDS: &[&str] = &[
     "agenda_accept",
     "agenda_reject",
     "agenda_add",
+    "evening_plan",
+    "pad_push",
 ];
 
 /// Held until dropped, including when a process exits unexpectedly.
@@ -447,6 +449,33 @@ fn git(brain: &Brain, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8(output.stdout)?.trim().to_string())
 }
 
+/// Write the applied plan to the calendars: the legacy Second Brain calendar, then the
+/// blocks bound for your own calendars. `legacy`: the plan changed something.
+fn push_plan(brain: &Brain, messages: &mut Vec<String>, legacy: bool) -> Result<()> {
+    let sync = if legacy {
+        calendar::Backend::google(brain)
+            .and_then(|backend| backend.map(|backend| calendar::sync(brain, &backend, true)).transpose())
+    } else {
+        Ok(None)
+    };
+    match sync {
+        Ok(Some(report)) => {
+            messages.push(format!("Google Calendar : {} ajouté(s), {} retiré(s)", report.pushed, report.removed))
+        }
+        Ok(None) => {}
+        Err(error) => messages.push(format!("Plan enregistré. Synchronisation Google à relancer : {error}")),
+    }
+    // Blocks bound for your own calendars (sport, work sessions).
+    if !crate::agendas::agenda_accounts(brain).is_empty() {
+        let apis = crate::agendas::connect_all(brain)?;
+        let r = crate::agendas::push::push(brain, &|a| apis.get(a).map(|x| x as &dyn crate::agendas::AgendaApi))?;
+        messages
+            .push(format!("Vos agendas : {} ajouté(s), {} renommé(s), {} retiré(s)", r.created, r.renamed, r.removed));
+        messages.extend(r.errors);
+    }
+    Ok(())
+}
+
 fn execute(mut brain: Brain, kind: &str, p: &Value) -> Result<Value> {
     let mut messages = Vec::new();
     let result = match kind {
@@ -550,33 +579,43 @@ fn execute(mut brain: Brain, kind: &str, p: &Value) -> Result<Value> {
                 ensure!(text(p, "version")? == version, "Plan changed. Preview the current plan before applying.");
                 if !diff.is_empty() {
                     planner::apply(&brain, &diff, "user")?;
-                    let sync = calendar::Backend::google(&brain)
-                        .and_then(|backend| backend.map(|backend| calendar::sync(&brain, &backend, true)).transpose());
-                    match sync {
-                        Ok(Some(report)) => messages.push(format!(
-                            "Google Calendar : {} ajouté(s), {} retiré(s)",
-                            report.pushed, report.removed
-                        )),
-                        Ok(None) => {}
-                        Err(error) => {
-                            messages.push(format!("Plan enregistré. Synchronisation Google à relancer : {error}"))
-                        }
-                    }
                 }
-                // Blocks bound for your own calendars (sport, work sessions).
-                if !crate::agendas::agenda_accounts(&brain).is_empty() {
-                    let apis = crate::agendas::connect_all(&brain)?;
-                    let r = crate::agendas::push::push(&brain, &|a| {
-                        apis.get(a).map(|x| x as &dyn crate::agendas::AgendaApi)
-                    })?;
-                    messages.push(format!(
-                        "Vos agendas : {} ajouté(s), {} renommé(s), {} retiré(s)",
-                        r.created, r.renamed, r.removed
-                    ));
-                    messages.extend(r.errors);
-                }
+                push_plan(&brain, &mut messages, !diff.is_empty())?;
             }
             json!({"text":preview,"version":version,"applied":flag(p,"apply")})
+        }
+        "evening_plan" => {
+            // What `sb bye` asks first: revision tasks, then the plan, exactly as shown.
+            let (_, _, empty, version) = crate::api_day::plan_preview(&brain)?;
+            ensure!(text(p, "version")? == version, "Plan changed. Reload it before applying.");
+            let needs = crate::agendas::revise::needs(&brain)?;
+            let revised = if needs.is_empty() { 0 } else { crate::agendas::revise::apply(&brain, &needs)? };
+            let diff = planner::compute(&brain)?;
+            if !diff.is_empty() {
+                planner::apply(&brain, &diff, "user")?;
+            }
+            if revised > 0 || !empty {
+                push_plan(&brain, &mut messages, true)?;
+            }
+            json!({"revised": revised, "applied": !empty})
+        }
+        "pad_push" => {
+            // Sort the bloc-notes now (tasks, ideas, questions, journal note), read the note
+            // without the model (it waits for the evening pass), then push the vault.
+            let r = crate::pad::evening(&brain)?;
+            messages.extend(r.warnings.iter().map(|w| format!("bloc-notes : {w}")));
+            if let Some(note) = &r.note {
+                brain.llm_deferred = true;
+                ingest::ingest_paths(&brain, &[brain.vault().join(note)])?;
+            }
+            match crate::api_day::push_vault(&brain) {
+                Ok(Some(m)) => messages.push(m),
+                Ok(None) => messages.push("vault non poussé : pas de scripts/sync.sh".into()),
+                Err(e) => messages.push(format!("{e:#}")),
+            }
+            json!({"summary": if r.is_empty() { "Rien de nouveau.".to_string() } else { r.summary() },
+                   "tasks": r.tasks, "ideas": r.ideas, "questions": r.questions,
+                   "backlog": r.backlog, "note": r.note})
         }
         "session" => {
             ensure!(["done", "missed"].contains(&text(p, "status")?), "session status must be done or missed");
@@ -888,6 +927,37 @@ mod tests {
         assert!(controller_lock(home.path()).is_err());
         drop(guard);
         assert!(controller_lock(home.path()).is_ok());
+    }
+    #[test]
+    fn pad_push_sorts_the_new_text_without_the_model_and_pushes_through_the_vault_script() {
+        let (home, brain) = fixture();
+        crate::pad::append(&brain, "note-0001", "- [ ] Appeler la mairie\n! Une idée de projet\nTexte libre du jour")
+            .unwrap();
+        // A fictitious vault script: proves it runs, from the vault, after the sorting.
+        let scripts = brain.vault().join("scripts");
+        std::fs::create_dir_all(&scripts).unwrap();
+        std::fs::write(scripts.join("sync.sh"), "#!/bin/sh\nls journal/inbox > pushed.txt\n").unwrap();
+        let r = execute(brain, "pad_push", &json!({})).unwrap();
+        assert_eq!((r["tasks"].as_u64(), r["ideas"].as_u64()), (Some(1), Some(1)), "{r}");
+        let note = r["note"].as_str().unwrap().to_string();
+        assert!(r["messages"].to_string().contains("vault synchronisé"), "{r}");
+        let brain = Brain::open(home.path()).unwrap();
+        let pushed = std::fs::read_to_string(brain.vault().join("pushed.txt")).unwrap();
+        assert!(note.ends_with(pushed.trim()), "{note} / {pushed}");
+        let calls: i64 = brain.conn.query_row("SELECT count(*) FROM llm_calls", [], |r| r.get(0)).unwrap();
+        assert_eq!(calls, 0);
+        // Nothing new: nothing sorted again.
+        let r = execute(brain, "pad_push", &json!({})).unwrap();
+        assert_eq!(r["summary"], "Rien de nouveau.");
+    }
+    #[test]
+    fn evening_plan_applies_only_the_plan_that_was_shown() {
+        let (_home, brain) = fixture();
+        assert!(execute(brain, "evening_plan", &json!({"version": "old"})).is_err());
+        let (_home, brain) = fixture();
+        let (_, _, _, version) = crate::api_day::plan_preview(&brain).unwrap();
+        let r = execute(brain, "evening_plan", &json!({"version": version})).unwrap();
+        assert_eq!(r["revised"], 0);
     }
     #[test]
     fn completed_task_survives_reingesting_the_same_daily() {

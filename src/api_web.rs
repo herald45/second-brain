@@ -31,6 +31,9 @@ pub fn read(brain: &Brain, route: &str, query: &Query) -> Result<Option<Value>> 
         "mail" => mail_list(brain, query)?,
         "review" => review(brain)?,
         "routines" => routines(brain)?,
+        "today" => crate::api_day::today(brain)?,
+        "evening" => crate::api_day::evening(brain)?,
+        "objectives" => crate::api_day::objectives(brain)?,
         "knowledge" => match query.get("entity") {
             Some(id) => knowledge_of(brain, id.parse().context("invalid entity id")?)?,
             None => knowledge(brain)?,

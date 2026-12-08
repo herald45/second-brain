@@ -4,6 +4,7 @@
 pub mod accounts;
 pub mod actions;
 pub mod agendas;
+pub mod api_day;
 pub mod api_graph;
 pub mod api_reads;
 pub mod api_web;
