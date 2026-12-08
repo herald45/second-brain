@@ -475,6 +475,7 @@ pub fn reject(brain: &Brain, id: i64) -> Result<()> {
     if n == 0 {
         bail!("no pending calendar proposal c{id}");
     }
+    actions::log(&brain.conn, "user", "agenda_reject", &format!("calendar proposal c{id} rejected"), None)?;
     Ok(())
 }
 
