@@ -3441,6 +3441,7 @@ fn draw_graph(f: &mut Frame, brain: &Brain, app: &mut App, body: Rect) {
     );
     let canvas = Canvas::default()
         .block(panel(&title, true))
+        .background_color(SURFACE())
         .marker(Marker::Braille)
         .x_bounds([x0, x1])
         .y_bounds([y0, y1])
