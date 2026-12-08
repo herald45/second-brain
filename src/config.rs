@@ -305,7 +305,8 @@ pub struct AccountConfig {
     pub id: String,
     /// Provider: `google` or `slack` (Slack: mail service only, read with a user token).
     pub kind: String,
-    /// What to use from it: `mail` (read only), `calendar` (busy times).
+    /// What to use from it: `mail` (read only), `calendar` (busy times), `drafts` (with
+    /// `mail`: reply drafts created in Gmail, never sent).
     pub services: Vec<String>,
     /// Free description shown in listings.
     pub label: String,
@@ -610,7 +611,7 @@ impl RoutineConfig {
 
 pub const KIND_SLACK: &str = "slack";
 pub const ACCOUNT_KINDS: &[&str] = &["google", KIND_SLACK];
-pub const GOOGLE_SERVICES: &[&str] = &["mail", "calendar"];
+pub const GOOGLE_SERVICES: &[&str] = &["mail", "calendar", "drafts"];
 
 impl AccountConfig {
     pub fn validate(&self) -> Result<()> {
@@ -633,6 +634,9 @@ impl AccountConfig {
             if !GOOGLE_SERVICES.contains(&s.as_str()) {
                 bail!("account '{}': unknown service '{s}' (supported: {})", self.id, GOOGLE_SERVICES.join(", "));
             }
+        }
+        if self.uses("drafts") && !self.uses("mail") {
+            bail!("account '{}': the drafts service needs \"mail\" in services too", self.id);
         }
         Ok(())
     }
@@ -947,7 +951,7 @@ suggestion_days = 21
 # [[accounts]]
 # id = "perso"
 # kind = "google"
-# services = ["mail"]
+# services = ["mail"]      # add "drafts" for reply drafts in Gmail (never sent)
 
 # Calendars of these accounts (the account needs "calendar" in its services).
 # Every listed calendar counts as busy time for the planner.

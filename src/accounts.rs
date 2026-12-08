@@ -4,6 +4,9 @@
 //! it ("mail", "calendar"). Every account gets its own token file in
 //! `data/secrets/` (mode 600), with only the scopes its services need:
 //! - `mail`: `gmail.readonly` (read only: no sending, no deletion, no labels);
+//! - `drafts` (with `mail`): `gmail.compose`, used for one thing only: creating reply
+//!   drafts (`mail::drafts`). Google has no narrower scope; the code never sends, never
+//!   deletes, and only calls the drafts endpoint;
 //! - `calendar`: `calendar.freebusy` (busy times only, no titles) and the list of
 //!   calendars (names), plus, following its `[[calendars]]` entries,
 //!   `calendar.events.readonly` (one keeps titles) or `calendar.events` (one has
@@ -24,6 +27,7 @@ use anyhow::{Context, Result, bail};
 use std::path::PathBuf;
 
 pub const GMAIL_READONLY: &str = "https://www.googleapis.com/auth/gmail.readonly";
+pub const GMAIL_COMPOSE: &str = "https://www.googleapis.com/auth/gmail.compose";
 pub const FREEBUSY: &str = "https://www.googleapis.com/auth/calendar.freebusy";
 pub const CALENDAR_LIST: &str = "https://www.googleapis.com/auth/calendar.calendarlist.readonly";
 pub const EVENTS_READONLY: &str = "https://www.googleapis.com/auth/calendar.events.readonly";
@@ -83,6 +87,9 @@ pub fn scopes(acct: &AccountConfig, cals: &[&CalendarSource]) -> String {
     let mut s = vec![];
     if acct.uses("mail") {
         s.push(GMAIL_READONLY);
+        if acct.uses("drafts") {
+            s.push(GMAIL_COMPOSE);
+        }
     }
     if acct.uses("calendar") {
         s.push(FREEBUSY);
@@ -169,6 +176,9 @@ pub fn describe(brain: &Brain, acct: &AccountConfig) -> String {
     }
     if acct.uses("mail") {
         out.push("read mail (read only)");
+        if acct.uses("drafts") {
+            out.push("create reply drafts (never sent by the app)");
+        }
     }
     if acct.uses("calendar") {
         out.push("busy times and names of the calendars");
@@ -226,6 +236,8 @@ mod tests {
         let edit = CalendarSource { edit: true, ..Default::default() };
         let s = scopes(&a, &[&read, &edit]);
         assert!(s.ends_with(EVENTS) && !s.contains(EVENTS_READONLY));
+        a.services = vec!["mail".into(), "drafts".into()];
+        assert_eq!(scopes(&a, &[]), format!("{GMAIL_READONLY} {GMAIL_COMPOSE}"));
         a.services.clear();
         assert_eq!(scopes(&a, &[&edit]), "");
     }
