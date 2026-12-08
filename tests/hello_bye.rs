@@ -125,7 +125,10 @@ fn hello_shows_the_important_items_first_with_one_call_at_most() {
     assert!(md.contains("- #2 Réviser la thermodynamique · échéance lundi 7 décembre (hier, en retard)"));
     assert!(md.contains("- #4 Appeler la banque · échéance mercredi 9 décembre (demain)"));
     assert!(md.contains("> Commence par relire la thermodynamique"));
-    assert!(md.contains("## Alertes mails"));
+    // Mail: what matters and counts, never the list.
+    assert!(md.contains("## Mails\n- Alerte [employer]"));
+    assert!(!md.contains("Salle changée"), "an ordinary mail is counted, not listed");
+    assert!(md.contains("- Reçus en 24 h : 2 (à trier 1 · employer 1)"), "{md}");
 
     // The journal's explicit syntax was read; the free paragraph waits for the model.
     let task: i64 =
@@ -271,4 +274,82 @@ fn bye_without_answers_writes_nothing_but_the_recap() {
     assert_eq!(count(&b, "SELECT count(*) FROM mail_suggestions WHERE status='pending'"), 2);
     assert_eq!(r.drafts, 1, "the app's own drafts are known without the mailbox");
     assert!(r.recap.is_some());
+}
+
+#[test]
+fn meetings_are_found_by_word_or_teams_link_and_mail_shows_due_dates_and_requests() {
+    let d = tempfile::tempdir().unwrap();
+    let log: Log = Arc::default();
+    let mut b = brain(d.path(), cfg(), log.clone(), morning());
+    b.conn
+        .execute_batch(
+            "INSERT INTO cal_events(account, calendar, cal_id, event_id, title, location, start, end, all_day, kind, seen_at) VALUES
+              ('pro','primary','c','t1','Synchro hebdo','https://teams.microsoft.com/l/meetup-join/abc','2026-12-08T09:00:00Z','2026-12-08T09:30:00Z',0,'other','x'),
+              ('pro','primary','c','t2','Point d''avancement','Bâtiment 2','2026-12-08T13:00:00Z','2026-12-08T13:30:00Z',0,'other','x'),
+              ('pro','primary','c','t3','Déjeuner','Cafétéria','2026-12-08T11:00:00Z','2026-12-08T12:00:00Z',0,'other','x');
+             INSERT INTO messages(account, source, ext_id, direction, sender, subject, received_at, status, summary,
+                sensitive, fetched_at, category, importance, action, action_due) VALUES
+              ('perso','gmail','a1','in','Office <office@school.example>','Dossier à rendre','2026-12-06T10:00:00Z','done',
+                'Dossier demandé',0,'x','school','normal','envoyer le dossier','2026-12-10'),
+              ('perso','gmail','a2','in','Club <club@example.org>','Question','2026-12-08T05:00:00Z','done',
+                'Une question',0,'x','asso','normal','répondre sur la date',NULL),
+              ('perso','gmail','a3','in','Shop <news@shop.example>','Promo','2026-12-08T04:00:00Z','done',
+                'Promo',0,'x','newsletter','low',NULL,NULL);",
+        )
+        .unwrap();
+    let md = daily::hello(&mut b, None, None, false).unwrap().markdown;
+    println!("{md}");
+    let teams = md.lines().find(|l| l.contains("**Synchro hebdo**")).unwrap();
+    assert!(teams.contains("(rendez-vous) · Teams —") && !md.contains("teams.microsoft"), "{teams}");
+    let point = md.lines().find(|l| l.contains("**Point d'avancement**")).unwrap();
+    assert!(point.contains("présentiel"), "{point}");
+    assert!(!md.contains("**Déjeuner**"));
+    assert!(md.contains("- Échéance 10/12 : envoyer le dossier [school]"));
+    assert!(md.contains("- Demande : répondre sur la date [asso]"));
+    assert!(md.contains("- Reçus en 24 h : 2 (asso 1 · newsletter 1)"), "{md}");
+    assert!(!md.contains("Promo") && !md.contains("Dossier à rendre"), "subjects never listed");
+}
+
+#[test]
+fn auto_mode_is_offered_after_seven_days_of_right_proposals_only() {
+    use second_brain::actions::proposal_streak;
+    let d = tempfile::tempdir().unwrap();
+    let log: Log = Arc::default();
+    let b = brain(d.path(), cfg(), log.clone(), evening());
+    let add = |day: u32, status: &str| {
+        b.conn
+            .execute(
+                "INSERT INTO cal_proposals(origin, op, title, status, created_at, decided_at)
+                 VALUES ('mail','create','Événement', ?1, 'x', ?2)",
+                rusqlite::params![status, format!("2026-12-{day:02}T12:00:00Z")],
+            )
+            .unwrap();
+    };
+    add(1, "rejected");
+    for day in 2..=7 {
+        add(day, "applied");
+    }
+    assert_eq!(proposal_streak(&b).unwrap(), 6);
+    let r = daily::bye(&b, None, None, &mut daily::Scripted::new(&[])).unwrap();
+    assert!(!r.auto_offered, "6 days are not enough");
+
+    add(8, "applied");
+    add(8, "applied");
+    assert_eq!(proposal_streak(&b).unwrap(), 7);
+    let mut ask = daily::Scripted::new(&[]);
+    let r = daily::bye(&b, None, None, &mut ask).unwrap();
+    assert!(r.auto_offered);
+    assert!(ask.out.contains("`calendar_writes = \"auto\"`") && ask.out.contains("Rien n'est changé sans toi"));
+    assert_eq!(b.cfg.autonomy.calendar_writes, "dry-run");
+    let again = daily::bye(&b, None, None, &mut daily::Scripted::new(&[])).unwrap();
+    assert!(!again.auto_offered, "offered once a week at most");
+
+    // An undone proposal is a correction: the run starts again.
+    b.conn
+        .execute_batch(
+            "INSERT INTO actions(ts, actor, kind, summary, undone_at) VALUES ('x','user','agenda_write','x','x');
+             UPDATE cal_proposals SET action_id = last_insert_rowid() WHERE decided_at LIKE '2026-12-08%';",
+        )
+        .unwrap();
+    assert_eq!(proposal_streak(&b).unwrap(), 0);
 }

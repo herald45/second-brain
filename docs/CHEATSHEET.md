@@ -258,17 +258,21 @@ souvenirs pertinents.
 
 - `sb hello` (le matin) : lit les journaux (syntaxe explicite seulement, le reste attend le soir),
   récupère les nouveaux mails et les agendas en lecture seule, puis affiche d'abord l'important
-  (réunions et RDV, évaluations, présentations, rendus ; ceux de demain aussi, sauf les réunions)
+  (réunions et RDV, repérés par mot-clé comme « réunion », « RDV », « point », « meeting » ou par un
+  lien Teams ; évaluations, présentations, rendus ; ceux de demain aussi, sauf les réunions)
   avec des remarques calculées par le programme : temps restant, chevauchement, trajet après
   l'événement précédent, tâche de préparation ou son absence. Ensuite l'agenda du jour, les
-  échéances à 7 jours et les alertes mails. **1 appel IA au plus** (un court conseil, jamais
+  échéances à 7 jours. Côté mails, jamais la liste : seulement les alertes des expéditeurs
+  surveillés, les échéances et demandes trouvées au tri du soir, et un compteur par catégorie. **1 appel IA au plus** (un court conseil, jamais
   le contenu des mails), 0 avec `--no-llm` ou un budget épuisé. Rien n'est écrit à l'extérieur.
 - `sb bye` (le soir) : fait le passage du soir (bloc-notes, journaux, tri des mails, brouillons
   de réponse ; le démon ne le refait pas le même jour), puis demande avant chaque écriture :
   révisions d'examen et plan (montrés d'abord sans rien écrire), propositions d'événements,
   suggestions issues des mails et tâches proposées, une par une (`o`ui, `n`on, `p`asser,
   `q`uitter). Liste les brouillons du jour par sujet ; **aucun envoi**. Écrit le récap en
-  dernier. Hors terminal, elle liste sans rien changer.
+  dernier. Hors terminal, elle liste sans rien changer. Après 7 jours de propositions d'agenda
+  acceptées telles quelles (un refus ou une annulation remet à zéro), elle propose le passage en
+  `calendar_writes = "auto"`, pour les cas sûrs seulement ; elle ne change jamais la config.
 
 ---
 
