@@ -286,7 +286,6 @@ struct Snapshot {
     open: Vec<TaskRow>,
     finished: Vec<TaskRow>,
     recent: Vec<(String, String, String)>, // (kind, item, text)
-    memory: Option<(String, String, String)>,
     notes: Vec<NoteFile>,
     metrics: Vec<Metric>,
     tree: Vec<TreeRow>,
@@ -737,7 +736,6 @@ enum View {
 #[derive(Clone, Copy, PartialEq)]
 enum Panel {
     // avant
-    Activity,
     Done,
     Notes,
     Recent,
@@ -749,10 +747,9 @@ enum Panel {
     Day,
 }
 
-/// Tab order: left to right (past → today → future), top to bottom.
-const PANELS: [Panel; 8] = [
-    Panel::Activity,
-    Panel::Done,
+/// Tab order: left to right, top to bottom. Finished tasks are not a panel of their
+/// own: `f` swaps the task list between open and finished.
+const PANELS: [Panel; 6] = [
     Panel::Notes,
     Panel::Recent,
     Panel::Today,
@@ -1038,17 +1035,6 @@ impl App {
             ))?
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
             .collect::<rusqlite::Result<_>>()?;
-        let pool: Vec<(String, String, String)> = c
-            .prepare(&format!(
-                "SELECT coalesce(m.occurred_on, date(m.recorded_at)), {item_sql}, m.content FROM memories m
-                 WHERE m.status='active' AND m.kind IN ('knowledge','idea') ORDER BY m.recorded_at, m.id"
-            ))?
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-            .collect::<rusqlite::Result<_>>()?;
-        s.memory = (!pool.is_empty()).then(|| {
-            let older = pool.len().div_ceil(2).max(1);
-            pool[(brain.today().num_days_from_ce() as usize).wrapping_mul(7919) % older].clone()
-        });
         s.notes = recent_notes(brain, 40);
         s.metrics = metrics(c, en())?;
         s.tree = tree(c)?;
@@ -1677,11 +1663,6 @@ fn board_key(term: &mut DefaultTerminal, brain: &Brain, app: &mut App, k: KeyEve
                 open_in_editor(term, brain, app, p)?;
             }
         }
-        Panel::Activity => {
-            if k.code == KeyCode::Enter {
-                app.view = View::Activity;
-            }
-        }
     }
     Ok(())
 }
@@ -2116,10 +2097,6 @@ fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
                 "   j/k choisir · Entrée ouvrir dans l'éditeur · Tab panneau",
                 "   j/k select · Enter open in editor · Tab panel",
             ),
-            (View::Board, _) => tr(
-                "   Tab panneau · : commande · / chercher · u historique · ? aide",
-                "   Tab panel · : command · / search · u history · ? help",
-            ),
             (View::Activity, _) => tr(
                 "   Tab ou [ ] changer de mesure · : commande · ? aide",
                 "   Tab or [ ] change metric · : command · ? help",
@@ -2230,22 +2207,16 @@ fn draw_board(f: &mut Frame, brain: &Brain, app: &mut App, body: Rect) {
             Rect { y: labels.y, height: 1, ..a },
         );
     }
-    let [act_a, done_a, notes_a, recent_a] =
-        Layout::vertical([Constraint::Length(13), Constraint::Length(7), Constraint::Min(5), Constraint::Min(5)])
-            .areas(c1);
+    let [notes_a, recent_a] = Layout::vertical([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(c1);
     // The day's programme takes the room it needs (up to 45%), tasks get the rest.
     let today_h = (app.snap.today.len() as u16 + 2).clamp(4, c2.height * 45 / 100);
-    let [today_a, tasks_a, mem_a] =
-        Layout::vertical([Constraint::Length(today_h), Constraint::Min(6), Constraint::Length(6)]).areas(c2);
+    let [today_a, tasks_a] = Layout::vertical([Constraint::Length(today_h), Constraint::Min(6)]).areas(c2);
     let [cal_a, day_a, up_a] =
         Layout::vertical([Constraint::Length(10), Constraint::Min(5), Constraint::Length(9)]).areas(c3);
-    draw_mini_activity(f, brain, app, act_a);
-    draw_tasks(f, brain, app, done_a, true);
     draw_notes(f, app, notes_a);
     draw_recent(f, app, recent_a);
     draw_today(f, brain, app, today_a);
-    draw_tasks(f, brain, app, tasks_a, false);
-    draw_memory(f, app, mem_a);
+    draw_tasks(f, brain, app, tasks_a, app.focus == Panel::Done);
     draw_calendar(f, brain, app, cal_a);
     draw_day(f, brain, app, day_a);
     draw_upcoming(f, brain, app, up_a);
@@ -2533,51 +2504,6 @@ fn draw_notes(f: &mut Frame, app: &mut App, area: Rect) {
     f.render_stateful_widget(list, area, &mut app.notes);
 }
 
-fn draw_mini_activity(f: &mut Frame, brain: &Brain, app: &App, area: Rect) {
-    let today = brain.today();
-    let block = panel(tr("activité · Entrée détails", "activity · Enter details"), app.focus == Panel::Activity);
-    let inner = block.inner(area);
-    f.render_widget(block, area);
-    let Some(m) = app.snap.metrics.first() else { return };
-    let weeks = (inner.width.saturating_sub(4) / 2).clamp(4, 53) as i64;
-    let [map_a, l1, l2, l3] =
-        Layout::vertical([Constraint::Length(8), Constraint::Length(1), Constraint::Length(1), Constraint::Length(1)])
-            .areas(inner);
-    heatmap(f, map_a, &m.days, today, weeks);
-    let (cur, best) = streaks(&m.days, today);
-    let get = |name: &str, days: i64| -> u64 {
-        app.snap
-            .metrics
-            .iter()
-            .find(|x| x.name == name)
-            .map(|x| (0..days).map(|i| x.days.get(&(today - Duration::days(i))).copied().unwrap_or(0)).sum())
-            .unwrap_or(0)
-    };
-    let stat = |label: &str, v: u64| {
-        vec![
-            Span::styled(format!("{v}"), Style::new().fg(TEXT()).add_modifier(Modifier::BOLD)),
-            Span::styled(format!(" {label}   "), Style::new().fg(MUTED())),
-        ]
-    };
-    f.render_widget(
-        Paragraph::new(Line::from(vec![
-            Span::styled(tr("série ", "streak "), Style::new().fg(MUTED())),
-            Span::styled(trf!("{cur} j", "{cur} d"), Style::new().fg(OK()).add_modifier(Modifier::BOLD)),
-            Span::styled(trf!("   record {best} j", "   best {best} d"), Style::new().fg(MUTED())),
-        ])),
-        l1,
-    );
-    let mut t = vec![Span::styled(tr("aujourd'hui  ", "today        "), Style::new().fg(FAINT()))];
-    t.extend(stat(tr("mots", "words"), get(tr("Mots écrits", "Words written"), 1)));
-    t.extend(stat(tr("idées", "ideas"), get(tr("Idées & savoirs", "Ideas & knowledge"), 1)));
-    t.extend(stat(tr("liens", "links"), get(tr("Connexions", "Connections"), 1)));
-    f.render_widget(Paragraph::new(Line::from(t)), l2);
-    let mut w = vec![Span::styled(tr("7 jours      ", "7 days       "), Style::new().fg(FAINT()))];
-    w.extend(stat(tr("mots", "words"), get(tr("Mots écrits", "Words written"), 7)));
-    w.extend(stat(tr("idées", "ideas"), get(tr("Idées & savoirs", "Ideas & knowledge"), 7)));
-    w.extend(stat(tr("faites", "done"), get(tr("Tâches faites", "Tasks done"), 7)));
-    f.render_widget(Paragraph::new(Line::from(w)), l3);
-}
 
 fn draw_recent(f: &mut Frame, app: &mut App, area: Rect) {
     let focused = app.focus == Panel::Recent;
@@ -2608,28 +2534,6 @@ fn draw_recent(f: &mut Frame, app: &mut App, area: Rect) {
     f.render_stateful_widget(list, area, &mut app.recent);
 }
 
-fn draw_memory(f: &mut Frame, app: &App, area: Rect) {
-    let mem = match &app.snap.memory {
-        Some((d, item, text)) => vec![
-            Line::from(vec![
-                Span::styled(item.clone(), Style::new().fg(ACCENT()).add_modifier(Modifier::BOLD)),
-                Span::styled(format!("  {d}"), Style::new().fg(FAINT())),
-            ]),
-            Line::from(Span::styled(text.replace(['\n', '\r'], " "), Style::new().fg(TEXT()))),
-        ],
-        None => vec![Line::from(Span::styled(
-            tr(
-                "écris dans ton journal (:e) pour nourrir tes souvenirs",
-                "write in your journal (:e) to feed your memories",
-            ),
-            Style::new().fg(MUTED()),
-        ))],
-    };
-    f.render_widget(
-        Paragraph::new(mem).block(panel(tr("souvenir du jour", "memory of the day"), false)).wrap(Wrap { trim: true }),
-        area,
-    );
-}
 
 fn level(v: u64, max: u64) -> usize {
     if v == 0 || max == 0 {
