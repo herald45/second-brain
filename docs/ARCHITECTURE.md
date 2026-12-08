@@ -19,6 +19,15 @@ configured `language`. The daemon writes them at `synthesis_time` (weekly on
 Sundays, monthly on the last day) and catches up missed ones; unchanged periods
 cost nothing.
 
+**Evening routine.** At `autonomy.evening_time` (20:00 by default) the daemon runs
+the bloc-notes pass, then the day's batch with the model (changed journals, then
+mail: sync and sorting, incremental), then writes the evening recap to
+`vault/summaries/evening/` from the database only: today's mail (counts, important
+ones by their stored summary, alerts), calendar changes seen today, tomorrow's
+events and what is due in the next 3 days. With `daemon_llm = false`,
+`evening_llm = true` still allows that single batch. `sb evening` writes the recap
+now, without the model.
+
 **The model does the understanding.** A changed note is read in one call
 (up to `max_batch_tokens`, 12k by default), together with a compact map of everything
 the brain already knows grouped by area, so it can group what belongs together and

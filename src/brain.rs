@@ -21,7 +21,7 @@ pub struct Brain {
     pub llm_deferred: bool,
 }
 
-pub const VAULT_DIRS: &[&str] = &["journal", "knowledge", "projects", "summaries", "archive"];
+pub const VAULT_DIRS: &[&str] = &["journal", "knowledge", "projects", "summaries", "archive", "inbox"];
 
 impl Brain {
     /// Create the directory layout and default config (idempotent, never overwrites).

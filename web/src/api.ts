@@ -26,6 +26,7 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
 
 export const get = <T>(path: string) => call<T>("GET", path);
 export const post = <T>(path: string, body: unknown) => call<T>("POST", path, body);
+export const put = <T>(path: string, body: unknown) => call<T>("PUT", path, body);
 
 export interface Job {
   id: string;
@@ -47,6 +48,30 @@ export async function job(kind: string, payload: Record<string, unknown> = {}): 
 }
 
 // ---- Shapes returned by the server ----
+
+export interface GNode {
+  id: number;
+  name: string;
+  kind: string;
+  parent: number | null;
+  count: number;
+  open_tasks: number;
+  last: string | null;
+  sensitive: boolean;
+  declared: boolean;
+}
+export interface GraphData {
+  nodes: GNode[];
+  edges: { source: number; target: number; kind: "part_of" | "related"; why: string | null }[];
+  proposals: { id: number; name: string; parent: string | null; seen: number; created_at: string }[];
+  themes_declared: boolean;
+}
+export interface Pad {
+  path: string;
+  content: string;
+  revision: string;
+  unprocessed_chars: number;
+}
 
 export interface KNode {
   id: number;

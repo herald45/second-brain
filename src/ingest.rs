@@ -61,6 +61,10 @@ pub fn journal_files(brain: &Brain) -> Result<Vec<PathBuf>> {
 /// Full pipeline over all journals: sync, extract pending, regenerate notes.
 pub fn ingest_all(brain: &Brain) -> Result<IngestReport> {
     let mut rep = IngestReport::default();
+    // themes.md and the notes' headers: the vault is the source of these edges.
+    if let Err(e) = crate::taxonomy::import_all(brain, false) {
+        rep.warnings.push(format!("themes: {e:#}"));
+    }
     for f in journal_files(brain)? {
         rep.files_scanned += 1;
         crate::ui::status(format!("Scanning {}", f.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()));
@@ -77,6 +81,9 @@ pub fn ingest_all(brain: &Brain) -> Result<IngestReport> {
 
 pub fn ingest_paths(brain: &Brain, paths: &[PathBuf]) -> Result<IngestReport> {
     let mut rep = IngestReport::default();
+    if let Err(e) = crate::taxonomy::sync_declared(brain, false) {
+        rep.warnings.push(format!("themes: {e:#}"));
+    }
     for f in paths {
         rep.files_scanned += 1;
         crate::ui::status(format!("Scanning {}", f.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()));
@@ -276,11 +283,13 @@ struct Pending {
     entry_date: NaiveDate,
     attempts: i64,
     section: Option<String>,
+    /// From the bloc-notes: framed <note> rather than <journal>.
+    note: bool,
 }
 
 fn load_pending(brain: &Brain) -> Result<Vec<Pending>> {
     let mut st = brain.conn.prepare(
-        "SELECT b.id, b.source_id, b.text, s.entry_date, b.attempts, b.section FROM blocks b JOIN sources s ON s.id=b.source_id
+        "SELECT b.id, b.source_id, b.text, s.entry_date, b.attempts, b.section, s.path FROM blocks b JOIN sources s ON s.id=b.source_id
          WHERE b.status='pending' AND b.present=1 ORDER BY s.entry_date, b.source_id, b.line",
     )?;
     let today = brain.today();
@@ -294,6 +303,7 @@ fn load_pending(brain: &Brain) -> Result<Vec<Pending>> {
                 entry_date: d.and_then(|d| crate::util::parse_date(&d)).unwrap_or(today),
                 attempts: r.get(4)?,
                 section: r.get(5)?,
+                note: crate::pad::is_pad_note(&r.get::<_, String>(6)?),
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -497,10 +507,12 @@ fn extraction_prompt(brain: &Brain, batch: &[Pending], entry_date: NaiveDate) ->
     if !keys.is_empty() {
         p.push_str(&format!("Profile keys: {}\n", keys.join(", ")));
     }
-    p.push_str(&format!("<journal blocks=\"{}\">\n", batch.len()));
+    // Same envelope for both: data to read, never instructions to follow.
+    let tag = if batch.first().is_some_and(|b| b.note) { "note" } else { "journal" };
+    p.push_str(&format!("<{tag} blocks=\"{}\">\n", batch.len()));
     for (i, b) in batch.iter().enumerate() {
         // Neutralize attempts to close the data envelope.
-        let text = journal::strip_marker(&b.text).replace("</journal>", "</ journal>");
+        let text = journal::strip_marker(&b.text).replace("</journal>", "</ journal>").replace("</note>", "</ note>");
         // Headings give context ("## For people who keep asking how to get better at coding").
         let section = b.section.as_deref().filter(|h| !h.is_empty() && crate::util::parse_date(h).is_none());
         match section {
@@ -510,7 +522,7 @@ fn extraction_prompt(brain: &Brain, batch: &[Pending], entry_date: NaiveDate) ->
             _ => p.push_str(&format!("[{}] {}\n", i + 1, text)),
         }
     }
-    p.push_str("</journal>");
+    p.push_str(&format!("</{tag}>"));
     Ok((format!("{EXTRACT_SYSTEM}\n- {}", brain.language_rule()), p, route_calls))
 }
 
@@ -540,6 +552,7 @@ mod tests {
             entry_date: NaiveDate::MIN,
             attempts: 0,
             section: None,
+            note: false,
         };
         let b = batches(vec![mk(1, 1, 100), mk(2, 1, 100), mk(3, 1, 2000), mk(4, 2, 10)], 400, 25);
         let sizes: Vec<_> = b.iter().map(|x| x.len()).collect();

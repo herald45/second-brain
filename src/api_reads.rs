@@ -1,13 +1,12 @@
-use crate::{Brain, api_workspace, dash, graph};
+use crate::{Brain, api_workspace, dash};
 use anyhow::Result;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::path::{Component, Path};
 
 pub(crate) fn read(brain: &Brain, route: &str, query: &HashMap<String, String>) -> Result<Value> {
     match route {
-        "graph" => graph_data(brain),
+        "graph" => crate::api_graph::graph(brain, query),
         "doctor" => doctor(brain),
         "activity" => dash::activity(brain),
         "stats" => Ok(serde_json::to_value(usage(brain)?)?),
@@ -32,25 +31,6 @@ fn doctor(brain: &Brain) -> Result<Value> {
         "provider": brain.provider.name(),
         "provider_configured": provider_configured,
         "ui_language": brain.ui_language(),
-    }))
-}
-
-fn graph_data(brain: &Brain) -> Result<Value> {
-    let mut graph = graph::build(brain)?;
-    let vault = brain.vault();
-    for node in &mut graph.nodes {
-        node.path = node.path.take().and_then(|path| {
-            let path = Path::new(&path).strip_prefix(&vault).ok()?;
-            if !path.components().all(|c| matches!(c, Component::Normal(_))) {
-                return None;
-            }
-            path.to_str().map(str::to_owned)
-        });
-    }
-    Ok(json!({
-        "generated": graph.generated,
-        "nodes": graph.nodes,
-        "edges": graph.edges,
     }))
 }
 

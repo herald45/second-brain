@@ -351,6 +351,27 @@ pub fn run_loop(
                 Err(e) => tracing::error!("briefing failed: {e:#}"),
             }
         }
+        // Evening routine: bloc-notes (only what was added since the last pass), the day's
+        // batch with the model, then the recap.
+        if due_today(brain, "last_pad_date", &brain.cfg.autonomy.evening_time)? {
+            kv_set(&brain.conn, "last_pad_date", &brain.today().to_string())?;
+            match crate::pad::evening(brain) {
+                Ok(r) if !r.is_empty() => {
+                    out.messages.push(r.summary());
+                    out.messages.extend(r.warnings.iter().map(|w| format!("Bloc-notes: {w}")));
+                    if let Some(note) = &r.note {
+                        match ingest::ingest_paths(brain, &[brain.vault().join(note)]) {
+                            Ok(rep) => after_ingest(brain, rep, &mut out),
+                            Err(e) => tracing::error!("bloc-notes ingest failed: {e:#}"),
+                        }
+                    }
+                    out.replan = true;
+                }
+                Ok(_) => {}
+                Err(e) => tracing::error!("bloc-notes pass failed: {e:#}"),
+            }
+            evening_routine(brain, &mut out);
+        }
         if due_today(brain, "last_maintenance_date", &brain.cfg.autonomy.maintenance_time)? {
             match consolidate::run(brain, true) {
                 Ok(r) => tracing::info!("maintenance: {r:?}"),
@@ -386,6 +407,40 @@ pub fn run_loop(
     kv_set(&brain.conn, "daemon_heartbeat", "1970-01-01T00:00:00Z")?;
     tracing::info!("daemon stopped cleanly");
     Ok(())
+}
+
+/// The day's batch and the evening recap. With `daemon_llm = false` and `evening_llm`,
+/// the batch runs on a brain opened for it, the only one of the daemon with a provider.
+fn evening_routine(brain: &Brain, out: &mut Outcome) {
+    let opened;
+    let b: &Brain = if brain.llm_deferred && brain.cfg.autonomy.evening_llm {
+        match Brain::open(&brain.home) {
+            Ok(x) => {
+                opened = x;
+                &opened
+            }
+            Err(e) => {
+                tracing::error!("evening pass: cannot open the model: {e:#}");
+                brain
+            }
+        }
+    } else {
+        brain
+    };
+    if !b.llm_deferred {
+        match crate::evening::batch(b) {
+            Ok((rep, msgs)) => {
+                after_ingest(b, rep, out);
+                out.messages.extend(msgs);
+                out.replan = true;
+            }
+            Err(e) => tracing::error!("evening pass failed: {e:#}"),
+        }
+    }
+    match crate::evening::generate(brain, brain.today()) {
+        Ok((p, _)) => out.messages.push(format!("Evening recap ready: {}", p.display())),
+        Err(e) => tracing::error!("evening recap failed: {e:#}"),
+    }
 }
 
 /// `autonomy.daemon_llm = false`: no provider at all, so no code path can reach the

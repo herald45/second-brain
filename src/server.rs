@@ -75,6 +75,10 @@ fn lock(home: &Path, name: &str, wait: bool) -> Result<Lock> {
 pub fn operation_lock(home: &Path) -> Result<Lock> {
     lock(home, "operation.lock", true)
 }
+/// Held briefly around each read-modify-write of the bloc-notes (API and evening pass).
+pub fn pad_lock(home: &Path) -> Result<Lock> {
+    lock(home, "pad.lock", true)
+}
 /// The daemon and HTTP service are alternative background controllers.
 pub fn controller_lock(home: &Path) -> Result<Lock> {
     lock(home, "controller.lock", false)
@@ -341,6 +345,39 @@ fn handle(mut req: Request, brain: &Brain, secret: &str, extra_origins: &[String
                 let (path, new) = crate::api_web::capture(brain, &note)?;
                 Ok((if new { 201 } else { 200 }, json!({"path": path, "new": new})))
             }
+            (Method::Get, p) if p.starts_with("node/") => {
+                let id: i64 = p[5..].parse().context("node id")?;
+                Ok((200, crate::api_graph::node(brain, id)?))
+            }
+            (Method::Post, p) if p.starts_with("graph/proposals/") => {
+                let rest = &p["graph/proposals/".len()..];
+                let (id, action) = rest.split_once('/').context("proposal action")?;
+                let id: i64 = id.parse().context("proposal id")?;
+                match action {
+                    "accept" => Ok((200, crate::taxonomy::accept(brain, id)?)),
+                    "reject" => {
+                        crate::taxonomy::reject(brain, id)?;
+                        Ok((200, json!({"rejected": id})))
+                    }
+                    _ => Ok((404, json!({"error":"Route not found"}))),
+                }
+            }
+            (Method::Get, "pad") => Ok((200, crate::pad::read(brain)?)),
+            (Method::Post, "pad/append") => {
+                let p: Value = serde_json::from_slice(&body(&mut req, MAX_BODY)?)?;
+                let (revision, new) = crate::pad::append(brain, text(&p, "id")?, text(&p, "text")?)?;
+                Ok((if new { 201 } else { 200 }, json!({"revision": revision, "new": new})))
+            }
+            (Method::Put, "pad") => {
+                let p: Value = serde_json::from_slice(&body(&mut req, 2 * MAX_BODY)?)?;
+                match crate::pad::replace(brain, text(&p, "revision")?, text(&p, "content")?) {
+                    Ok(revision) => Ok((200, json!({"revision": revision}))),
+                    Err(e) => match e.downcast_ref::<crate::pad::Conflict>() {
+                        Some(c) => Ok((409, json!({"error": c.to_string(), "revision": c.revision}))),
+                        None => Err(e),
+                    },
+                }
+            }
             (Method::Get, p) => match crate::api_web::read(brain, p, &query)? {
                 Some(v) => Ok((200, v)),
                 None => Ok((200, crate::api_reads::read(brain, p, &query)?)),
@@ -353,7 +390,7 @@ fn handle(mut req: Request, brain: &Brain, secret: &str, extra_origins: &[String
     for (name, value) in [
         ("Content-Type", "application/json; charset=utf-8"),
         ("Cache-Control", "no-store"),
-        ("Access-Control-Allow-Methods", "GET, POST, OPTIONS"),
+        ("Access-Control-Allow-Methods", "GET, POST, PUT, OPTIONS"),
         ("Access-Control-Allow-Headers", "Authorization, Content-Type"),
         ("Vary", "Origin"),
     ] {
@@ -365,6 +402,13 @@ fn handle(mut req: Request, brain: &Brain, secret: &str, extra_origins: &[String
     let _ = req.respond(res);
 }
 
+/// Read a request body of at most `max` bytes.
+fn body(req: &mut Request, max: usize) -> Result<Vec<u8>> {
+    let mut body = Vec::new();
+    std::io::Read::take(req.as_reader(), (max + 1) as u64).read_to_end(&mut body)?;
+    ensure!(body.len() <= max, "request body too large");
+    Ok(body)
+}
 fn text<'a>(p: &'a Value, k: &str) -> Result<&'a str> {
     p.get(k).and_then(Value::as_str).with_context(|| format!("missing {k}"))
 }

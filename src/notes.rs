@@ -264,6 +264,17 @@ pub fn regenerate_dirty(brain: &Brain) -> Result<usize> {
         .collect::<rusqlite::Result<_>>()?;
     let mut written = 0;
     for id in ids {
+        // Your edits of the note's `theme:` / `liens:` header first, then the database's view.
+        let path = {
+            let (kind, name): (String, String) =
+                brain
+                    .conn
+                    .query_row("SELECT kind, name FROM entities WHERE id=?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            note_path(brain, &kind, &name)
+        };
+        if path.exists() {
+            crate::taxonomy::import_note(brain, id, &path, false)?;
+        }
         let (path, fm, title, body) = render_entity(brain, id)?;
         // Restore a note that was archived earlier (keeps the user's own text).
         let archived = brain.vault().join("archive").join(path.file_name().unwrap_or_default());
@@ -273,6 +284,7 @@ pub fn regenerate_dirty(brain: &Brain) -> Result<usize> {
         if write_region(&path, &fm, &title, &body)? {
             written += 1;
         }
+        crate::taxonomy::export_note(brain, id, &path)?;
         brain.conn.execute("UPDATE entities SET dirty=0 WHERE id=?1", params![id])?;
     }
     if crate::db::kv_get(&brain.conn, "profile_dirty")?.as_deref() == Some("1") {

@@ -3,12 +3,17 @@ import { ApiError, get, getToken, setToken } from "./api";
 import { flush, pending } from "./queue";
 import Capture from "./views/Capture";
 import KnowledgeView from "./views/Knowledge";
+import GraphView from "./views/Graph";
+import PadView from "./views/Pad";
+import { flushAdds, pendingAdds } from "./padQueue";
 import ReviewView from "./views/Review";
 
 // Computer: what Second Brain knows, and the tasks to validate. Phone: also notes.
 const TABS = [
   { id: "know", label: "Ce que je sais", icon: "◉" },
+  { id: "graph", label: "Graphe", icon: "⋔" },
   { id: "review", label: "À valider", icon: "✓" },
+  { id: "pad", label: "Bloc-notes", icon: "▤" },
   { id: "capture", label: "Note", icon: "✎", phone: true },
 ] as const;
 type Tab = (typeof TABS)[number]["id"];
@@ -40,11 +45,13 @@ export default function App() {
       setOnline(true);
       setAuthError(false);
       setToReview(r.suggestions.length);
-      setWaiting(await flush(getToken()));
+      setWaiting((await flush(getToken())) + (await flushAdds(getToken())));
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) setAuthError(true);
       else setOnline(false);
-      setWaiting((await pending()).filter((n) => !n.error).length);
+      setWaiting(
+        (await pending()).filter((n) => !n.error).length + (await pendingAdds()).filter((a) => !a.error).length,
+      );
     }
   }, []);
 
@@ -104,12 +111,14 @@ export default function App() {
         </div>
       </nav>
       <main className="main">
-        {!online && tab !== "capture" && (
+        {!online && tab !== "capture" && tab !== "pad" && (
           <div className="banner">Serveur injoignable (Mac en veille ?). Les notes restent en file d'attente.</div>
         )}
         {tab === "know" && <KnowledgeView />}
+        {tab === "graph" && <GraphView />}
         {tab === "review" && <ReviewView onChange={check} />}
         {tab === "capture" && <Capture online={online} onQueued={check} />}
+        {tab === "pad" && <PadView online={online} onQueued={check} />}
       </main>
     </div>
   );

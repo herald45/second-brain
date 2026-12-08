@@ -154,6 +154,13 @@ enum Cmd {
         #[arg(long)]
         llm: bool,
     },
+    /// Process the bloc-notes now (vault/inbox/bloc-notes.md): only the text added since the last pass
+    Pad,
+    /// Evening recap now (no model): today's mail, calendar changes, tomorrow, what to prepare
+    Evening {
+        #[arg(long)]
+        date: Option<String>,
+    },
     /// Mark a work session done or missed
     Session {
         id: i64,
@@ -194,6 +201,9 @@ enum Cmd {
         /// Only write the file, don't open the browser
         #[arg(long)]
         no_open: bool,
+        /// Recompute themes and links from the vault (contexte/themes.md, `theme:` / `liens:` headers)
+        #[arg(long)]
+        rebuild: bool,
         /// Output path (default: data/graph.html)
         #[arg(long)]
         out: Option<PathBuf>,
@@ -893,6 +903,12 @@ fn run(cli: Cli) -> Result<()> {
             println!("{msg}");
             google(&brain, true);
         }
+        Cmd::Evening { date } => {
+            let d = parse_day(&brain, date.as_deref())?;
+            let (p, md) = second_brain::evening::generate(&brain, d)?;
+            print!("{md}");
+            println!("\n→ {}", p.display());
+        }
         Cmd::Today { date } => {
             google(&brain, false);
             let d = parse_day(&brain, date.as_deref())?;
@@ -939,6 +955,21 @@ fn run(cli: Cli) -> Result<()> {
             let (p, md) = briefing::generate(&brain, d, llm)?;
             drop(sp);
             println!("{md}\nwritten to {}", p.display());
+        }
+        Cmd::Pad => {
+            let r = second_brain::pad::evening(&brain)?;
+            if r.is_empty() {
+                println!("Bloc-notes: nothing new since the last pass.");
+            } else {
+                println!("{}", r.summary());
+                for w in &r.warnings {
+                    eprintln!("warning: {w}");
+                }
+                if let Some(note) = &r.note {
+                    let rep = ingest::ingest_paths(&brain, &[brain.vault().join(note)])?;
+                    println!("{note}: {} block(s), {} model call(s)", rep.new_blocks, rep.llm_calls);
+                }
+            }
         }
         Cmd::Session { id, status } => println!("{}", planner::mark_session(&brain, id, &status)?),
         Cmd::Account(c) => account_cmd(&brain, c)?,
@@ -1129,7 +1160,15 @@ undo: sb calendar restore {}",
                 r.backup.unwrap_or_default()
             );
         }
-        Cmd::Graph { no_open, out } => {
+        Cmd::Graph { no_open, out, rebuild } => {
+            if rebuild {
+                let r = second_brain::taxonomy::import_all(&brain, true)?;
+                let n = second_brain::notes::regenerate_dirty(&brain)?;
+                println!(
+                    "From the vault: {} declared theme(s), {} note header(s), {} journal link(s) · {n} note(s) rewritten",
+                    r.themes, r.notes, r.journal_links
+                );
+            }
             let sp = Spinner::start("Building knowledge graph");
             let (path, n, e) = graph::write(&brain, out.as_deref())?;
             sp.done(&format!("Graph: {n} nodes, {e} links"));

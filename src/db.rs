@@ -379,6 +379,30 @@ ALTER TABLE routine_blocks ADD COLUMN ext_account TEXT;
 ALTER TABLE routine_blocks ADD COLUMN ext_cal_id TEXT;
 ALTER TABLE routine_blocks ADD COLUMN ext_event_id TEXT;
 "#,
+    r#"
+-- Themes declared in vault/contexte/themes.md (the model never creates one).
+CREATE TABLE theme_meta(
+  entity_id INTEGER PRIMARY KEY,           -- entities.id (no FK: merges and resets stay free)
+  sensitive INTEGER NOT NULL DEFAULT 0,  -- one node, minimal summary
+  declared INTEGER NOT NULL DEFAULT 1
+);
+-- Themes the model suggested; created only when the user accepts one.
+CREATE TABLE theme_proposals(
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  norm TEXT NOT NULL UNIQUE,
+  parent TEXT,
+  seen INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','accepted','rejected'))
+);
+-- What Second Brain last wrote in a note's `theme:` / `liens:` header, to tell your edits apart.
+CREATE TABLE note_fm(
+  entity_id INTEGER PRIMARY KEY,           -- entities.id (no FK: merges and resets stay free)
+  theme TEXT,
+  liens TEXT
+);
+"#,
 ];
 
 pub fn open(path: &Path) -> Result<Connection> {
