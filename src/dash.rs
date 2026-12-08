@@ -221,6 +221,18 @@ fn builtins() -> Vec<(&'static str, &'static str)> {
     ]
 }
 
+/// "Fri 4 Dec" / "ven. 4 déc.".
+fn short_date(d: NaiveDate) -> String {
+    let wd = d.weekday().num_days_from_monday() as usize;
+    if en() {
+        format!("{} {} {}", &DAYS[wd][..3], d.day(), &MONTHS[d.month0() as usize][..3])
+    } else {
+        let m: String = MOIS[d.month0() as usize].chars().take(4).collect();
+        let j: String = JOURS[wd].chars().take(3).collect();
+        format!("{j}. {} {m}.", d.day())
+    }
+}
+
 /// "Sunday 8 November" / "dimanche 8 novembre".
 fn fr_date(d: NaiveDate) -> String {
     let wd = d.weekday().num_days_from_monday() as usize;
@@ -240,18 +252,6 @@ fn add_months(d: NaiveDate, n: i32) -> NaiveDate {
     let (y, m) = (m0.div_euclid(12), m0.rem_euclid(12) as u32 + 1);
     let last = (1..=31).rev().find(|day| NaiveDate::from_ymd_opt(y, m, *day).is_some()).unwrap_or(28);
     NaiveDate::from_ymd_opt(y, m, d.day().min(last)).unwrap_or(d)
-}
-
-/// Age as a compact tag for lists: "<1m", "12m", "7h", "3d", "5w".
-fn ago_short(t: SystemTime) -> String {
-    let s = SystemTime::now().duration_since(t).map(|d| d.as_secs()).unwrap_or(0);
-    match s {
-        0..=59 => "<1m".into(),
-        60..=3599 => format!("{}m", s / 60),
-        3600..=86_399 => format!("{}h", s / 3600),
-        86_400..=1_209_599 => format!("{}d", s / 86_400),
-        _ => format!("{}w", s / 604_800),
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -309,8 +309,10 @@ struct TreeRow {
 
 struct NoteFile {
     path: PathBuf,
-    rel: String,
+    /// The day the journal is for (from its file name).
+    day: Option<NaiveDate>,
     name: String,
+    words: usize,
     modified: SystemTime,
 }
 
@@ -545,30 +547,25 @@ fn tree(conn: &rusqlite::Connection) -> Result<Vec<TreeRow>> {
 }
 
 /// Most recently modified notes of the vault (journals, knowledge, projects…).
+/// The latest journals, newest day first (the journal is what you write; the rest is
+/// generated from it).
 fn recent_notes(brain: &Brain, limit: usize) -> Vec<NoteFile> {
-    let vault = brain.vault();
+    let dir = brain.vault().join("journal");
     let mut out = vec![];
-    let mut stack = vec![vault.clone()];
-    while let Some(dir) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
-        for e in rd.flatten() {
-            let p = e.path();
-            let name = e.file_name().to_string_lossy().to_string();
-            // Your notes only: generated briefings and syntheses (summaries/) stay out of the list.
-            if name.starts_with('.') || name == "archive" || (dir == vault && name == "summaries") {
-                continue;
-            }
-            if p.is_dir() {
-                stack.push(p);
-            } else if name.ends_with(".md")
-                && let Ok(m) = e.metadata().and_then(|m| m.modified())
-            {
-                let rel = p.strip_prefix(&vault).map(|r| r.to_string_lossy().to_string()).unwrap_or_default();
-                out.push(NoteFile { name: name.trim_end_matches(".md").to_string(), rel, path: p, modified: m });
-            }
+    let Ok(rd) = std::fs::read_dir(&dir) else { return out };
+    for e in rd.flatten() {
+        let p = e.path();
+        let name = e.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') || !name.ends_with(".md") {
+            continue;
         }
+        let Ok(modified) = e.metadata().and_then(|m| m.modified()) else { continue };
+        let stem = name.trim_end_matches(".md").to_string();
+        let day = NaiveDate::parse_from_str(stem.get(..10).unwrap_or(&stem), "%Y-%m-%d").ok();
+        let words = std::fs::read_to_string(&p).map(|t| t.split_whitespace().count()).unwrap_or(0);
+        out.push(NoteFile { path: p, day, name: stem, words, modified });
     }
-    out.sort_by_key(|n| std::cmp::Reverse(n.modified));
+    out.sort_by(|a, b| b.day.cmp(&a.day).then(b.modified.cmp(&a.modified)));
     out.truncate(limit);
     out
 }
@@ -2282,7 +2279,7 @@ fn draw_board(f: &mut Frame, brain: &Brain, app: &mut App, body: Rect) {
     // The month takes about half the right column: room for two lines per week.
     let cal_h = (c3.height * 11 / 20).clamp(9, 17);
     let [cal_a, day_a] = Layout::vertical([Constraint::Length(cal_h), Constraint::Min(5)]).spacing(1).areas(c3);
-    draw_notes(f, app, notes_a);
+    draw_notes(f, brain, app, notes_a);
     draw_recent(f, app, recent_a);
     draw_today(f, brain, app, today_a);
     draw_tasks(f, brain, app, tasks_a, app.focus == Panel::Done);
@@ -2557,7 +2554,7 @@ fn draw_tasks(f: &mut Frame, brain: &Brain, app: &mut App, area: Rect, finished:
     f.render_stateful_widget(list, area, if finished { &mut app.done } else { &mut app.tasks });
 }
 
-fn draw_notes(f: &mut Frame, app: &mut App, area: Rect) {
+fn draw_notes(f: &mut Frame, brain: &Brain, app: &mut App, area: Rect) {
     let focused = app.focus == Panel::Notes;
     let w = area.width.saturating_sub(6) as usize;
     let items: Vec<ListItem> = app
@@ -2565,28 +2562,32 @@ fn draw_notes(f: &mut Frame, app: &mut App, area: Rect) {
         .notes
         .iter()
         .map(|n| {
-            let folder = n.rel.split('/').next().unwrap_or("");
-            let (glyph, col) = match folder {
-                "journal" => ("▤", WARN()),
-                "projects" => ("◈", WARN()),
-                "summaries" => ("≡", OK()),
-                "knowledge" => ("●", CONCEPT()),
-                _ => ("·", MUTED()),
+            // The day in words ("today", "yesterday", "Fri 4 Dec") and how much was written.
+            let label = match n.day {
+                Some(d) => match (brain.today() - d).num_days() {
+                    0 => tr("aujourd'hui", "today").to_string(),
+                    1 => tr("hier", "yesterday").to_string(),
+                    _ => short_date(d),
+                },
+                None => n.name.clone(),
             };
-            // Short names and a compact age: the list is for recognising, not reading.
-            let when = ago_short(n.modified);
-            let name = crate::util::truncate_chars(&n.name, w.saturating_sub(when.chars().count() + 4).min(24));
-            let pad = w.saturating_sub(name.chars().count() + when.chars().count() + 2);
+            let words = trf!("{} mots", "{} w", n.words);
+            let name = crate::util::truncate_chars(&label, w.saturating_sub(words.chars().count() + 4).min(24));
+            let pad = w.saturating_sub(name.chars().count() + words.chars().count() + 2);
+            let today = n.day == Some(brain.today());
             ListItem::new(Line::from(vec![
-                Span::styled(format!("{glyph} "), Style::new().fg(col)),
-                Span::styled(name, Style::new().fg(TEXT())),
+                Span::styled("▤ ", Style::new().fg(if today { ACCENT() } else { WARN() })),
+                Span::styled(
+                    name,
+                    if today { Style::new().fg(TEXT()).add_modifier(Modifier::BOLD) } else { Style::new().fg(TEXT()) },
+                ),
                 Span::raw(" ".repeat(pad)),
-                Span::styled(when, Style::new().fg(FAINT())),
+                Span::styled(words, Style::new().fg(FAINT())),
             ]))
         })
         .collect();
     let mut list = List::new(items)
-        .block(panel(tr("notes récentes · Entrée ouvrir", "recent notes · Enter open"), focused))
+        .block(panel(tr("journal récent · Entrée ouvrir", "recent journal · Enter open"), focused))
         .highlight_symbol(sel_mark(focused))
         .highlight_spacing(HighlightSpacing::Always);
     if focused {
@@ -3436,12 +3437,10 @@ fn help_legend() -> Vec<Line<'static>> {
     let (pi, pc) = kind_icon("project");
     let (gi, gc) = kind_icon("goal");
     vec![
-        head(tr("Notes récentes", "Recent notes")),
-        row("▤", WARN(), tr("journal", "journal")),
-        row("◈", WARN(), tr("projet", "project")),
-        row("●", CONCEPT(), tr("note de savoir", "knowledge note")),
-        row("·", MUTED(), tr("élément (livre, recette…)", "item (book, recipe…)")),
-        row("7h 3d", FAINT(), tr("modifiée il y a…", "changed … ago")),
+        head(tr("Journal récent", "Recent journal")),
+        row("▤", ACCENT(), tr("journal d'aujourd'hui", "today's journal")),
+        row("▤", WARN(), tr("journal d'un autre jour", "journal of another day")),
+        row(tr("312 mots", "312 w"), FAINT(), tr("mots écrits ce jour-là", "words written that day")),
         Line::from(""),
         head(tr("Appris · thèmes · graphe", "Learned · themes · graph")),
         row(ci, cc, tr("concept", "concept")),
