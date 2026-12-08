@@ -114,6 +114,7 @@ main > * { max-width: 1180px; }
 .page-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; margin-bottom: 24px; flex-wrap: wrap; }
 .page-head h1 { margin: 0; font-size: 22px; line-height: 1.25; font-weight: 650; }
 .page-head .sub { color: var(--muted); margin-top: 4px; }
+.page-head h1 .count { color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums; }
 .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .grow { flex: 1; }
 
@@ -130,6 +131,14 @@ main > * { max-width: 1180px; }
 .card h3 .count { color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums; }
 .card h3 .right { margin-left: auto; font-weight: 400; }
 .empty { color: var(--muted); padding: 8px 0; }
+
+/* A titled section under a hairline: the default container, cards are for overlays and tools */
+.sec h2 {
+  display: flex; align-items: baseline; gap: 8px; margin: 0 0 6px; padding-bottom: 8px;
+  font-size: 14px; font-weight: 600; border-bottom: 1px solid var(--border);
+}
+.sec h2 .count { color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums; }
+.sec h2 .right { margin-left: auto; font-size: 13px; font-weight: 400; }
 
 .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; grid-column: span 12; }
 @media (max-width: 900px) { .stats { grid-template-columns: repeat(2, 1fr); } }
