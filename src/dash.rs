@@ -2070,56 +2070,22 @@ fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
             }
             None => spans.push(Span::styled(format!(" {}", app.status), Style::new().fg(TEXT()))),
         }
+        // Only a pointer to the help, except in the calendar's range mode, which needs its keys.
         let keys = match (app.view, app.focus) {
-            (View::Board, Panel::Done) => tr(
-                "   x rouvrir la tâche · f tâches à faire · Tab panneau · u historique · ? aide",
-                "   x reopen task · f open tasks · Tab panel · u history · ? help",
-            ),
-            (View::Board, Panel::Tasks) => tr(
-                "   Entrée fiche · x fait · c annuler · D supprimer · +/- prio · a ajouter · f terminées · ? aide",
-                "   Enter card · x done · c cancel · D delete · +/- prio · a add · f finished · ? help",
-            ),
             (View::Board, Panel::Calendar) if app.range.is_some() => tr(
                 "   hjkl étendre · a événement sur la période · b bloquer (B lun-ven) · d supprimer · Échap annuler",
                 "   hjkl extend · a event over range · b block (B mon-fri) · d delete · Esc cancel",
             ),
-            (View::Board, Panel::Calendar) => tr(
-                "   hjkl jour · [ ] mois · a événement · v période · e texte libre · d supprimer · t aujourd'hui",
-                "   hjkl day · [ ] month · a event · v range · e free text · d delete · t today",
-            ),
-            (View::Board, Panel::Day | Panel::Today) => tr(
-                "   j/k choisir · d supprimer l'événement · e ajouter · Tab panneau",
-                "   j/k select · d delete event · e add · Tab panel",
-            ),
-            (View::Board, Panel::Notes | Panel::Recent) => tr(
-                "   j/k choisir · Entrée ouvrir dans l'éditeur · Tab panneau",
-                "   j/k select · Enter open in editor · Tab panel",
-            ),
-            (View::Activity, _) => tr(
-                "   Tab ou [ ] changer de mesure · : commande · ? aide",
-                "   Tab or [ ] change metric · : command · ? help",
-            ),
-            (View::Themes, _) => {
-                tr("   j/k parcourir · Entrée ouvrir la note · ? aide", "   j/k browse · Enter open note · ? help")
-            }
-            (View::Commands, _) => tr(
-                "   j/k choisir · Entrée préparer la commande · : taper directement · ? aide",
-                "   j/k select · Enter prepare command · : type directly · ? help",
-            ),
-            (View::Graph, _) => tr(
-                "   hjkl déplacer · +/- zoom · Tab nœud · n/N voisins · i entrer · b retour · / trouver · t titres · Entrée ouvrir",
-                "   hjkl pan · +/- zoom · Tab node · n/N neighbours · i dive · b back · / find · t labels · Enter open",
-            ),
+            _ => tr("   ? aide", "   ? help"),
         };
         let used: usize = spans.iter().map(|s| s.content.chars().count()).sum();
+        // Integrations speak only when something needs attention.
         let (google, gcol) = match (&app.google, &app.google_err) {
-            (Some(_), None) => ("google ok ", OK()),
             (Some(_), Some(_)) => (tr("  google ✗ reconnecter ", "  google ✗ reconnect "), DUE()),
-            (None, _) => ("google - ", FAINT()),
+            _ => ("", FAINT()),
         };
         let (sync, scol) = match &app.sync {
-            crate::sync::Status::Off => (String::new(), FAINT()),
-            crate::sync::Status::Ok { .. } => ("sync ok · ".to_string(), OK()),
+            crate::sync::Status::Off | crate::sync::Status::Ok { .. } => (String::new(), FAINT()),
             crate::sync::Status::Review(f) => (trf!("sync ⚠ {} à relire · ", "sync ⚠ {} to check · ", f.len()), WARN()),
             crate::sync::Status::Error(_) => (tr("sync ✗ hors ligne · ", "sync ✗ offline · ").to_string(), DUE()),
         };
