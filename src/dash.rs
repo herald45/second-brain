@@ -2883,7 +2883,7 @@ fn entity_info(brain: &Brain, id: i64) -> Option<EntityInfo> {
              SELECT m.kind, min(e.name), coalesce(m.occurred_on, date(m.recorded_at)), m.content
              FROM memories m JOIN memory_entities me ON me.memory_id=m.id JOIN entities e ON e.id=me.entity_id
              WHERE me.entity_id IN (SELECT id FROM sub) AND m.status='active'
-             GROUP BY m.id ORDER BY m.id DESC LIMIT 12",
+             GROUP BY m.id ORDER BY m.id DESC LIMIT 30",
         )
         .and_then(|mut st| {
             st.query_map([id], |r| Ok(Known { kind: r.get(0)?, about: r.get(1)?, date: r.get(2)?, text: r.get(3)? }))?
@@ -3035,7 +3035,13 @@ fn md_wrap(text: &str, first: &str, hang: &str, width: usize) -> Vec<Line<'stati
 /// a header (name, kind, place in the tree, counts) above what the brain knows about it,
 /// what it contains and what it connects to.
 fn draw_themes(f: &mut Frame, brain: &Brain, app: &mut App, body: Rect) {
-    let (search_a, tree_a, right) = finder_columns(body);
+    // Same frame as the graph: on the left the search bar over the main content (here what
+    // the brain knows), on the right the entry, the compact tree and the connections.
+    let (search_a, knows_a, right) = finder_columns(body);
+    let [head_a, tree_a, links_a] =
+        Layout::vertical([Constraint::Length(6), Constraint::Min(8), Constraint::Percentage(28)])
+            .spacing(1)
+            .areas(right);
     let typing = app.finding;
     draw_find(f, app, search_a, tr("/ pour filtrer les thèmes", "/ to filter themes"), None);
 
@@ -3106,20 +3112,14 @@ fn draw_themes(f: &mut Frame, brain: &Brain, app: &mut App, body: Rect) {
     let Some(e) = info else {
         f.render_widget(
             Paragraph::new(Span::styled(
-                tr("choisis une entrée à gauche", "pick an entry on the left"),
+                tr("choisis une entrée dans l'arbre", "pick an entry in the tree"),
                 Style::new().fg(MUTED()),
             ))
-            .block(panel(tr("détail", "details"), false)),
-            right,
+            .block(panel(tr("ce que le cerveau sait", "what the brain knows"), false)),
+            knows_a,
         );
         return;
     };
-    let [head_a, knows_a, side_a] =
-        Layout::vertical([Constraint::Length(6), Constraint::Min(6), Constraint::Percentage(30)])
-            .spacing(1)
-            .areas(right);
-    let [contains_a, links_a] =
-        Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)]).spacing(1).areas(side_a);
 
     let (glyph, color) = kind_icon(&e.kind);
     let mut crumb: Vec<Span> = vec![];
@@ -3160,26 +3160,6 @@ fn draw_themes(f: &mut Frame, brain: &Brain, app: &mut App, body: Rect) {
         knows_a,
     );
 
-    let contains: Vec<Line> = if e.children.is_empty() {
-        vec![Line::from(Span::styled("—", Style::new().fg(FAINT())))]
-    } else {
-        e.children
-            .iter()
-            .map(|(k, n)| {
-                let (g, col) = kind_icon(k);
-                Line::from(vec![
-                    Span::styled(format!("{g} "), Style::new().fg(col)),
-                    Span::styled(n.clone(), Style::new().fg(TEXT())),
-                ])
-            })
-            .collect()
-    };
-    f.render_widget(
-        Paragraph::new(contains)
-            .block(panel(&trf!("contient ({})", "contains ({})", e.children.len()), false))
-            .wrap(Wrap { trim: true }),
-        contains_a,
-    );
     let links: Vec<Line> = if e.links.is_empty() {
         vec![Line::from(Span::styled("—", Style::new().fg(FAINT())))]
     } else {
