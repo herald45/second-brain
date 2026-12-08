@@ -233,6 +233,52 @@ CREATE TABLE gtasks(
 -- Free-text description of a task (Markdown), synced with Google Tasks notes.
 ALTER TABLE tasks ADD COLUMN notes TEXT;
 "#,
+    r#"
+-- Items of the types declared in config.toml ([[types]]): an entity of kind 'item'
+-- plus its type and validated fields, with a memory of kind 'item' for provenance.
+CREATE TABLE entities_new(
+  id INTEGER PRIMARY KEY,
+  kind TEXT NOT NULL CHECK(kind IN ('concept','project','goal','idea','area','theme','item')),
+  name TEXT NOT NULL,
+  norm TEXT NOT NULL UNIQUE,
+  summary TEXT,
+  status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','archived')),
+  dirty INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+INSERT INTO entities_new SELECT * FROM entities;
+DROP TABLE entities;
+ALTER TABLE entities_new RENAME TO entities;
+
+CREATE TABLE memories_new(
+  id INTEGER PRIMARY KEY,
+  kind TEXT NOT NULL CHECK(kind IN ('profile','episodic','knowledge','decision','idea','goal','resource','item')),
+  key TEXT,
+  content TEXT NOT NULL,
+  norm_hash TEXT NOT NULL,
+  epistemic TEXT NOT NULL DEFAULT 'fact' CHECK(epistemic IN ('fact','experience','opinion','hypothesis')),
+  occurred_on TEXT,
+  recorded_at TEXT NOT NULL,
+  block_id INTEGER REFERENCES blocks(id),
+  origin TEXT NOT NULL CHECK(origin IN ('deterministic','heuristic','llm','user')),
+  status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','superseded','retracted')),
+  superseded_by INTEGER REFERENCES memories(id)
+);
+INSERT INTO memories_new SELECT * FROM memories;
+DROP TABLE memories;
+ALTER TABLE memories_new RENAME TO memories;
+CREATE INDEX memories_kind ON memories(kind, status);
+CREATE INDEX memories_key ON memories(key) WHERE key IS NOT NULL;
+
+CREATE TABLE items(
+  entity_id INTEGER PRIMARY KEY REFERENCES entities(id),
+  type TEXT NOT NULL,                   -- a [[types]] name
+  props TEXT NOT NULL DEFAULT '{}',     -- validated fields, JSON object
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX items_type ON items(type);
+"#,
 ];
 
 pub fn open(path: &Path) -> Result<Connection> {
@@ -337,6 +383,35 @@ pub fn kv_set(conn: &Connection, key: &str, value: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn item_migration_keeps_entities_and_memories() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
+        // Everything before the items migration, then some data, then the rest.
+        let before = MIGRATIONS.len() - 1;
+        for sql in &MIGRATIONS[..before] {
+            c.execute_batch(sql).unwrap();
+        }
+        c.execute_batch(&format!("PRAGMA user_version = {before}")).unwrap();
+        c.execute_batch(
+            "INSERT INTO entities(id,kind,name,norm,created_at,updated_at) VALUES (1,'theme','Cooking','cooking','t','t');
+             INSERT INTO memories(id,kind,content,norm_hash,recorded_at,origin) VALUES (1,'resource','x','h','t','llm');
+             INSERT INTO memory_entities VALUES (1,1);",
+        )
+        .unwrap();
+        migrate(&c).unwrap();
+        let kept: i64 = c
+            .query_row("SELECT count(*) FROM memory_entities me JOIN entities e ON e.id=me.entity_id", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(kept, 1);
+        c.execute_batch(
+            "INSERT INTO entities(id,kind,name,norm,created_at,updated_at) VALUES (2,'item','Carbonara','carbonara','t','t');
+             INSERT INTO items VALUES (2,'recipe','{}','t');
+             INSERT INTO memories(kind,content,norm_hash,recorded_at,origin) VALUES ('item','Carbonara','h2','t','llm');",
+        )
+        .unwrap();
+    }
 
     #[test]
     fn migrations_are_idempotent() {
