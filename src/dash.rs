@@ -2052,30 +2052,37 @@ fn draw(f: &mut Frame, brain: &Brain, app: &mut App) {
     }
 }
 
+/// The app bar: the name, the views as tabs (the current one a filled pill) and the date,
+/// on the surface colour across the whole width.
 fn draw_header(f: &mut Frame, brain: &Brain, app: &App, area: Rect) {
-    let mut spans = vec![Span::styled(" Second Brain    ", Style::new().fg(TEXT()).add_modifier(Modifier::BOLD))];
+    let bar = Style::new().bg(SURFACE());
+    let mut spans = vec![
+        Span::styled(" ◆ ", bar.fg(ACCENT())),
+        Span::styled("Second Brain   ", bar.fg(TEXT()).add_modifier(Modifier::BOLD)),
+    ];
     for (i, (v, name)) in [
-        (View::Board, tr("tableau de bord", "dashboard")),
-        (View::Activity, tr("activité", "activity")),
-        (View::Themes, tr("thèmes", "themes")),
-        (View::Graph, tr("graphe", "graph")),
+        (View::Board, tr("Tableau de bord", "Dashboard")),
+        (View::Activity, tr("Activité", "Activity")),
+        (View::Themes, tr("Thèmes", "Themes")),
+        (View::Graph, tr("Graphe", "Graph")),
     ]
     .iter()
     .enumerate()
     {
-        let on = app.view == *v;
-        spans.push(Span::styled(format!("{} ", i + 1), Style::new().fg(FAINT())));
-        spans.push(Span::styled(
-            format!("{name}    "),
-            if on { Style::new().fg(ACCENT()).add_modifier(Modifier::BOLD) } else { Style::new().fg(MUTED()) },
-        ));
+        let tab = format!(" {} {name} ", i + 1);
+        spans.push(if app.view == *v {
+            Span::styled(tab, Style::new().fg(BG()).bg(ACCENT()).add_modifier(Modifier::BOLD))
+        } else {
+            Span::styled(tab, bar.fg(MUTED()))
+        });
+        spans.push(Span::styled(" ", bar));
     }
-    let right = fr_date(brain.today());
+    let right = format!("{} ", fr_date(brain.today()));
     let used: usize = spans.iter().map(|s| s.content.chars().count()).sum();
-    let pad = (area.width as usize).saturating_sub(used + right.chars().count() + 1);
-    spans.push(Span::raw(" ".repeat(pad)));
-    spans.push(Span::styled(right, Style::new().fg(MUTED())));
-    f.render_widget(Paragraph::new(Line::from(spans)), area);
+    let pad = (area.width as usize).saturating_sub(used + right.chars().count());
+    spans.push(Span::styled(" ".repeat(pad), bar));
+    spans.push(Span::styled(right, bar.fg(MUTED())));
+    f.render_widget(Paragraph::new(Line::from(spans)).style(bar), area);
 }
 
 fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
