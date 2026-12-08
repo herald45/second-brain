@@ -171,3 +171,104 @@ fn an_empty_day_says_so() {
     assert!(r.markdown.contains("Ni réunion, ni évaluation, ni rendu aujourd'hui."));
     assert_eq!(r.llm_calls, 0, "nothing important: no call");
 }
+
+// ---------------------------------------------------------------------------
+// sb bye
+
+/// Tuesday 8 December 2026, 20:00 in Paris.
+fn evening() -> DateTime<Utc> {
+    Utc.with_ymd_and_hms(2026, 12, 8, 19, 0, 0).unwrap()
+}
+
+fn evening_data(b: &Brain) {
+    b.conn
+        .execute_batch(
+            r#"INSERT INTO messages(account, source, ext_id, direction, sender, subject, received_at, status, summary,
+                sensitive, fetched_at, category, importance)
+             VALUES ('perso','gmail','m1','in','School <office@school.example>','Créneau d''entretien','2026-12-08T09:00:00Z',
+                'done','Choisir un créneau',0,'x','school','normal');
+             INSERT INTO mail_suggestions(message_id, item, created_at)
+               SELECT id, '{"t":"task","b":1,"title":"Confirmer le créneau","due":"2026-12-10"}', 'x' FROM messages WHERE ext_id='m1';
+             INSERT INTO mail_suggestions(message_id, item, created_at)
+               SELECT id, '{"t":"task","b":1,"title":"Envoyer le CV","due":"2026-12-11"}', 'x' FROM messages WHERE ext_id='m1';
+             INSERT INTO mail_drafts(message_id, account, body, status, ext_draft_id, created_at, pushed_at)
+               SELECT id, 'perso', NULL, 'created', 'd1', '2026-12-08T19:00:00Z', '2026-12-08T19:00:00Z' FROM messages WHERE ext_id='m1';
+             INSERT INTO tasks(title, norm, status, kind, due, estimate_min, origin, created_at, updated_at) VALUES
+              ('Préparer le dossier','preparer le dossier','open','task','2026-12-11',60,'user','x','x'),
+              ('Appeler la scolarité','appeler la scolarite','proposed','task',NULL,NULL,'user','x','x');
+             INSERT INTO cal_proposals(origin, op, title, start, end, created_at)
+             VALUES ('user','create','Atelier CV','2026-12-10T15:00:00Z','2026-12-10T16:00:00Z','x');"#,
+        )
+        .unwrap();
+}
+
+fn count(b: &Brain, sql: &str) -> i64 {
+    b.conn.query_row(sql, [], |r| r.get(0)).unwrap()
+}
+
+#[test]
+fn bye_asks_before_every_write_and_never_sends() {
+    use daily::Reply::*;
+    let d = tempfile::tempdir().unwrap();
+    let log: Log = Arc::default();
+    let b = brain(d.path(), cfg(), log.clone(), evening());
+    evening_data(&b);
+    let mb = FakeMail::default();
+    mb.other_drafts.borrow_mut().push(second_brain::mail::gmail::DraftInfo {
+        subject: "Question sur le stage".into(),
+        created_ms: evening().timestamp_millis() - 3_600_000,
+    });
+    let mf = |_: &str| Some(&mb as &dyn MailApi);
+
+    // Plan: yes. Event proposal: no. First suggestion: yes. Then quit.
+    let mut ask = daily::Scripted::new(&[Yes, No, Yes, Quit]);
+    let r = daily::bye(&b, Some(&mf), None, &mut ask).unwrap();
+    let out = &ask.out;
+    println!("{out}\n{:#?}", ask.questions);
+
+    assert!(out.starts_with("# Bonsoir - mardi 8 décembre"));
+    assert_eq!(ask.questions.len(), 4, "nothing asked after quitting");
+    assert!(ask.questions[0].starts_with("Appliquer ce plan"));
+    assert!(out.contains("Plan proposé (rien n'est encore écrit)") && out.contains("Préparer le dossier"));
+    assert!(r.plan_applied);
+    assert!(count(&b, "SELECT count(*) FROM sessions WHERE status='planned'") >= 1);
+
+    assert!(ask.questions[1].contains("Atelier CV"));
+    assert_eq!(count(&b, "SELECT count(*) FROM cal_proposals WHERE status='rejected'"), 1);
+
+    assert!(ask.questions[2].contains("Confirmer le créneau") && ask.questions[2].contains("Créneau d'entretien"));
+    assert_eq!(count(&b, "SELECT count(*) FROM tasks WHERE title='Confirmer le créneau' AND status='open'"), 1);
+    assert_eq!(count(&b, "SELECT count(*) FROM mail_suggestions WHERE status='pending'"), 1, "left after quitting");
+    assert_eq!(count(&b, "SELECT count(*) FROM tasks WHERE title='Appeler la scolarité' AND status='proposed'"), 1);
+    assert_eq!((r.accepted, r.rejected, r.left), (1, 1, 2), "the plan is counted apart");
+
+    // Drafts: listed with their subject, never sent nor created here.
+    assert!(out.contains("- [perso] Re: Créneau d'entretien\n"));
+    assert!(out.contains("- [perso] Question sur le stage (pas de Second Brain)"));
+    assert!(out.contains("Rien n'est envoyé"));
+    assert_eq!(r.drafts, 2);
+    assert!(mb.drafts.borrow().is_empty());
+
+    // The evening pass is done for today; nothing needed the model.
+    assert_eq!(second_brain::db::kv_get(&b.conn, "last_pad_date").unwrap().as_deref(), Some("2026-12-08"));
+    assert!(log.lock().unwrap().is_empty());
+    assert!(r.recap.as_ref().is_some_and(|p| p.ends_with("summaries/evening/2026-12-08.md") && p.exists()));
+}
+
+#[test]
+fn bye_without_answers_writes_nothing_but_the_recap() {
+    let d = tempfile::tempdir().unwrap();
+    let log: Log = Arc::default();
+    let b = brain(d.path(), cfg(), log.clone(), evening());
+    evening_data(&b);
+    let mut ask = daily::Scripted::new(&[]);
+    let r = daily::bye(&b, None, None, &mut ask).unwrap();
+    assert!(!r.plan_applied);
+    assert_eq!((r.accepted, r.rejected), (0, 0));
+    assert_eq!(r.left, 4, "proposal, two suggestions, proposed task");
+    assert_eq!(count(&b, "SELECT count(*) FROM sessions"), 0);
+    assert_eq!(count(&b, "SELECT count(*) FROM cal_proposals WHERE status='pending'"), 1);
+    assert_eq!(count(&b, "SELECT count(*) FROM mail_suggestions WHERE status='pending'"), 2);
+    assert_eq!(r.drafts, 1, "the app's own drafts are known without the mailbox");
+    assert!(r.recap.is_some());
+}

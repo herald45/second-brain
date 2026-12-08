@@ -54,19 +54,34 @@ impl L {
 /// Incremental: unchanged files and mail already read cost nothing. Messages are short
 /// counts, never mail content.
 pub fn batch(brain: &Brain) -> Result<(crate::ingest::IngestReport, Vec<String>)> {
+    if brain.cfg.mail.enabled && !crate::mail::mail_accounts(brain).is_empty() {
+        let apis = crate::mail::connect_all(brain)?;
+        batch_with(brain, Some(&|id| apis.get(id).map(|g| g.as_ref())))
+    } else {
+        batch_with(brain, None)
+    }
+}
+
+/// [`batch`] with the mailboxes given (None: no mail).
+pub fn batch_with(
+    brain: &Brain,
+    mail: Option<&crate::mail::MailboxFor<'_>>,
+) -> Result<(crate::ingest::IngestReport, Vec<String>)> {
     let mut msgs = vec![];
     let rep = crate::ingest::ingest_all(brain)?;
     if rep.files_changed > 0 || rep.llm_calls > 0 {
         msgs.push(format!("Evening pass: {} journal file(s), {} model call(s)", rep.files_changed, rep.llm_calls));
     }
-    if brain.cfg.mail.enabled && !crate::mail::mail_accounts(brain).is_empty() {
-        let apis = crate::mail::connect_all(brain)?;
-        for (id, r) in crate::mail::sync_all(brain, &apis) {
-            if r.is_err() {
+    if let Some(api_for) = mail
+        && brain.cfg.mail.enabled
+    {
+        for id in crate::mail::mail_accounts(brain) {
+            let Some(api) = api_for(&id) else { continue };
+            if crate::mail::sync_account(brain, &id, api).is_err() {
                 msgs.push(format!("Evening pass: mail sync of {id} failed (will retry)"));
             }
         }
-        let p = crate::mail::process_pending(brain, &|id| apis.get(id).map(|g| g.as_ref()))?;
+        let p = crate::mail::process_pending(brain, api_for)?;
         if p.processed > 0 {
             msgs.push(format!(
                 "Evening pass: {} mail(s) sorted, {} model call(s), {} suggestion(s)",
@@ -74,7 +89,7 @@ pub fn batch(brain: &Brain) -> Result<(crate::ingest::IngestReport, Vec<String>)
             ));
         }
         // Reply drafts written by that pass (or left by an earlier one): created, never sent.
-        let d = crate::mail::drafts::push_pending(brain, &|id| apis.get(id).map(|g| g.as_ref()))?;
+        let d = crate::mail::drafts::push_pending(brain, api_for)?;
         if d.created + d.failed > 0 {
             msgs.push(format!("Evening pass: {} reply draft(s) created in Gmail, {} failed", d.created, d.failed));
         }

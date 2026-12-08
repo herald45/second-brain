@@ -161,6 +161,9 @@ enum Cmd {
         #[arg(long)]
         no_llm: bool,
     },
+    /// Evening routine: the evening pass (journals, mail, reply drafts), then calendar
+    /// changes, proposals and tasks to confirm one by one; nothing is sent
+    Bye,
     /// Process the bloc-notes now (vault/inbox/bloc-notes.md): only the text added since the last pass
     Pad,
     /// Evening recap now (no model): today's mail, calendar changes, tomorrow, what to prepare
@@ -569,6 +572,7 @@ fn run(cli: Cli) -> Result<()> {
             | Cmd::Plan { apply: true }
             | Cmd::Briefing { .. }
             | Cmd::Hello { .. }
+            | Cmd::Bye
             | Cmd::Session { .. }
             | Cmd::Calendar(_)
             | Cmd::Agenda(_)
@@ -981,6 +985,29 @@ fn run(cli: Cli) -> Result<()> {
             print!("{}", r.markdown);
             println!("\n{} model call(s) · nothing written outside", r.llm_calls);
         }
+        Cmd::Bye => {
+            let mail_apis = connect_mail(&brain);
+            let agenda_apis = connect_agendas(&brain);
+            let mf =
+                |id: &str| mail_apis.as_ref().and_then(|a| a.get(id)).map(|g| g.as_ref() as &dyn mail::gmail::MailApi);
+            let af = |id: &str| agenda_apis.as_ref().and_then(|a| a.get(id)).map(|a| a as &dyn agendas::AgendaApi);
+            let mut term = TermAsk { interactive: std::io::IsTerminal::is_terminal(&std::io::stdin()) };
+            if !term.interactive {
+                println!("(not a terminal: listing only, every item stays pending)");
+            }
+            let r = second_brain::daily::bye(
+                &brain,
+                mail_apis.as_ref().map(|_| &mf as &mail::MailboxFor),
+                agenda_apis.as_ref().map(|_| &af as &agendas::AgendaFor),
+                &mut term,
+            )?;
+            if r.plan_applied
+                && let Some(be) = calendar::Backend::google(&brain)?
+            {
+                let r = calendar::sync(&brain, &be, true)?;
+                println!("calendar: {} event(s) created, {} removed", r.pushed, r.removed);
+            }
+        }
         Cmd::Pad => {
             let r = second_brain::pad::evening(&brain)?;
             if r.is_empty() {
@@ -1320,6 +1347,39 @@ fn account_cmd(brain: &Brain, c: AccountCmd) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Questions of `sb bye` in the terminal; without one, everything stays pending.
+struct TermAsk {
+    interactive: bool,
+}
+
+impl second_brain::daily::Ask for TermAsk {
+    fn say(&mut self, text: &str) {
+        println!("{text}");
+    }
+    fn ask(&mut self, question: &str) -> second_brain::daily::Reply {
+        use second_brain::daily::Reply;
+        if !self.interactive {
+            println!("- {question}");
+            return Reply::Skip;
+        }
+        loop {
+            print!("{question} [o]ui / [n]on / [p]asser / [q]uitter : ");
+            let _ = std::io::Write::flush(&mut std::io::stdout());
+            let mut line = String::new();
+            if std::io::stdin().read_line(&mut line).unwrap_or(0) == 0 {
+                return Reply::Quit;
+            }
+            match line.trim().to_lowercase().as_str() {
+                "o" | "oui" | "y" | "yes" => return Reply::Yes,
+                "n" | "non" | "no" => return Reply::No,
+                "p" | "passer" | "s" | "skip" | "" => return Reply::Skip,
+                "q" | "quitter" | "quit" => return Reply::Quit,
+                _ => println!("o, n, p ou q"),
+            }
+        }
+    }
 }
 
 /// Write sessions and routine blocks bound for your own calendars. Never fails the command.

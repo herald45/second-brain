@@ -489,6 +489,268 @@ pub fn hello(
     Ok(rep)
 }
 
+// ---------------------------------------------------------------------------
+// `sb bye`: the evening routine, with the user's go-ahead for every write.
+
+/// The user's answer to one question of `sb bye`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reply {
+    Yes,
+    No,
+    /// Leave it for later (stays pending).
+    Skip,
+    /// No more questions: everything left stays pending.
+    Quit,
+}
+
+/// Where `sb bye` writes and asks: the terminal, or a script in tests.
+pub trait Ask {
+    fn say(&mut self, text: &str);
+    fn ask(&mut self, question: &str) -> Reply;
+}
+
+/// Scripted answers (then `Skip`), with everything said kept in `out`.
+#[derive(Default)]
+pub struct Scripted {
+    pub replies: std::collections::VecDeque<Reply>,
+    pub out: String,
+    pub questions: Vec<String>,
+}
+
+impl Scripted {
+    pub fn new(replies: &[Reply]) -> Self {
+        Scripted { replies: replies.iter().copied().collect(), ..Default::default() }
+    }
+}
+
+impl Ask for Scripted {
+    fn say(&mut self, text: &str) {
+        self.out.push_str(text);
+        self.out.push('\n');
+    }
+    fn ask(&mut self, question: &str) -> Reply {
+        self.questions.push(question.to_string());
+        self.replies.pop_front().unwrap_or(Reply::Skip)
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct ByeReport {
+    /// Revision tasks or focus sessions written after a yes.
+    pub plan_applied: bool,
+    pub accepted: usize,
+    pub rejected: usize,
+    pub left: usize,
+    pub drafts: usize,
+    pub recap: Option<std::path::PathBuf>,
+    pub warnings: Vec<String>,
+}
+
+/// Asks while the user has not quit; after a quit, every answer is `Skip`.
+struct Asker<'a> {
+    ask: &'a mut dyn Ask,
+    quit: bool,
+}
+
+impl Asker<'_> {
+    fn ask(&mut self, q: &str) -> Reply {
+        if self.quit {
+            return Reply::Skip;
+        }
+        let r = self.ask.ask(q);
+        if r == Reply::Quit {
+            self.quit = true;
+            return Reply::Skip;
+        }
+        r
+    }
+}
+
+/// Evening routine. Runs the evening pass (bloc-notes, journals, mail sorting, reply
+/// drafts: the existing budget, the daemon will not run it again today), then asks
+/// before every other write: calendar changes, proposals, suggestions, proposed tasks.
+/// Nothing is ever sent; drafts are only listed.
+pub fn bye(
+    brain: &Brain,
+    mail: Option<&MailboxFor<'_>>,
+    agenda: Option<&AgendaFor<'_>>,
+    ask: &mut dyn Ask,
+) -> Result<ByeReport> {
+    let fr = brain.cfg.language.to_lowercase().starts_with("fr");
+    let t = |a: &'static str, b: &'static str| if fr { a } else { b };
+    let today = brain.today();
+    let mut rep = ByeReport::default();
+    let mut q = Asker { ask, quit: false };
+    q.ask.say(&format!("# {} - {}", t("Bonsoir", "Good evening"), crate::evening::day_label(brain, today)));
+
+    // 1. The evening pass, once a day (the daemon skips it after this).
+    crate::db::kv_set(&brain.conn, "last_pad_date", &today.to_string())?;
+    match crate::pad::evening(brain) {
+        Ok(r) if !r.is_empty() => {
+            q.ask.say(&format!("\n{}", r.summary()));
+            rep.warnings.extend(r.warnings.iter().map(|w| format!("bloc-notes: {w}")));
+            if let Some(note) = &r.note
+                && let Err(e) = crate::ingest::ingest_paths(brain, &[brain.vault().join(note)])
+            {
+                rep.warnings.push(format!("bloc-notes: {e:#}"));
+            }
+        }
+        Ok(_) => {}
+        Err(e) => rep.warnings.push(format!("bloc-notes: {e:#}")),
+    }
+    match crate::evening::batch_with(brain, mail) {
+        Ok((_, msgs)) => {
+            for m in msgs {
+                q.ask.say(&m);
+            }
+        }
+        Err(e) => rep.warnings.push(format!("{}: {e:#}", t("passage du soir", "evening pass"))),
+    }
+    if let Some(api_for) = agenda
+        && let Err(e) = crate::agendas::sync(brain, api_for)
+    {
+        rep.warnings.push(format!("calendars: {}", truncate_chars(&format!("{e:#}"), 160)));
+    }
+
+    // 2. Calendar changes: shown first (dry run), written only after a yes.
+    q.ask.say(&format!("\n## {}", t("Agenda", "Calendar")));
+    let needs = crate::agendas::revise::needs(brain)?;
+    if !needs.is_empty() {
+        let lines: Vec<String> = needs.iter().map(|n| format!("  + {}", n.describe())).collect();
+        q.ask.say(&format!("{}\n{}", t("Révisions avant examen :", "Exam revision:"), lines.join("\n")));
+        if q.ask(t("Créer ces tâches de révision ?", "Create these revision tasks?")) == Reply::Yes {
+            crate::agendas::revise::apply(brain, &needs)?;
+            rep.plan_applied = true;
+        }
+    }
+    let diff = crate::planner::compute(brain)?;
+    if diff.is_empty() {
+        q.ask.say(t("Plan à jour, rien à changer.", "Plan up to date, nothing to change."));
+    } else {
+        q.ask.say(&format!(
+            "{}\n{}",
+            t("Plan proposé (rien n'est encore écrit) :", "Proposed plan (nothing written yet):"),
+            crate::planner::diff_text(brain, &diff).trim_end()
+        ));
+        if q.ask(t("Appliquer ce plan ?", "Apply this plan?")) == Reply::Yes {
+            crate::planner::apply(brain, &diff, "user")?;
+            rep.plan_applied = true;
+        }
+    }
+    if rep.plan_applied
+        && let Some(api_for) = agenda
+    {
+        match crate::agendas::push::push(brain, api_for) {
+            Ok(r) => rep.warnings.extend(r.errors),
+            Err(e) => rep.warnings.push(format!("calendars not updated: {e:#}")),
+        }
+    }
+    let proposals = crate::agendas::propose::pending(brain)?;
+    if !proposals.is_empty() {
+        q.ask.say(&format!("\n{}", t("Propositions d'événements :", "Event proposals:")));
+    }
+    for p in proposals {
+        let d = crate::agendas::propose::describe(brain, &p);
+        match q.ask(&format!("{d} ?")) {
+            Reply::Yes => match agenda {
+                Some(api_for) => match crate::agendas::propose::accept(brain, p.id, api_for) {
+                    Ok(m) => {
+                        rep.accepted += 1;
+                        q.ask.say(&format!("  ✔ {m}"));
+                    }
+                    Err(e) => rep.warnings.push(format!("p{}: {e:#}", p.id)),
+                },
+                None => {
+                    rep.left += 1;
+                    rep.warnings.push(format!("p{}: {}", p.id, t("agendas non connectés", "calendars not connected")));
+                }
+            },
+            Reply::No => {
+                crate::agendas::propose::reject(brain, p.id)?;
+                rep.rejected += 1;
+            }
+            _ => rep.left += 1,
+        }
+    }
+
+    // 3. Reply drafts of the day: listed, never sent.
+    let none = |_: &str| -> Option<&dyn crate::mail::gmail::MailApi> { None };
+    let (drafts, warn) = crate::mail::drafts::of_day(brain, today, mail.unwrap_or(&none))?;
+    rep.warnings.extend(warn);
+    rep.drafts = drafts.len();
+    q.ask.say(&format!("\n## {}", t("Brouillons du jour", "Today's drafts")));
+    if drafts.is_empty() {
+        q.ask.say(t("Aucun brouillon.", "No draft."));
+    }
+    for d in &drafts {
+        let who = if d.by_app { "" } else { t(" (pas de Second Brain)", " (not by Second Brain)") };
+        q.ask.say(&format!("- [{}] {}{who}", d.account, d.subject));
+    }
+    if !drafts.is_empty() {
+        q.ask.say(t(
+            "Rien n'est envoyé : relis-les dans Gmail, envoie ou supprime.",
+            "Nothing is sent: review them in Gmail, then send or delete.",
+        ));
+    }
+
+    // 4. Tasks to add: mail suggestions and proposed tasks, one by one.
+    let sugg = crate::mail::suggestions(brain)?;
+    let proposed: Vec<_> = tasks::open_tasks(brain)?.into_iter().filter(|x| x.status == "proposed").collect();
+    q.ask.say(&format!("\n## {}", t("Tâches à valider", "Tasks to confirm")));
+    if sugg.is_empty() && proposed.is_empty() {
+        q.ask.say(t("Rien à valider.", "Nothing to confirm."));
+    }
+    for s in sugg {
+        let from = truncate_chars(&s.mail_subject, 80);
+        match q.ask(&format!("{} ({} « {from} ») ?", s.describe(), t("mail", "mail"))) {
+            Reply::Yes => {
+                crate::mail::accept(brain, s.id)?;
+                rep.accepted += 1;
+            }
+            Reply::No => {
+                crate::mail::reject(brain, s.id)?;
+                rep.rejected += 1;
+            }
+            _ => rep.left += 1,
+        }
+    }
+    for x in proposed {
+        match q.ask(&format!("#{} {} ?", x.id, x.title)) {
+            Reply::Yes => {
+                tasks::set_status(brain, x.id, "open")?;
+                rep.accepted += 1;
+            }
+            Reply::No => {
+                tasks::set_status(brain, x.id, "cancelled")?;
+                rep.rejected += 1;
+            }
+            _ => rep.left += 1,
+        }
+    }
+
+    // 5. The recap, written once the answers are in.
+    match crate::evening::generate(brain, today) {
+        Ok((p, _)) => rep.recap = Some(p),
+        Err(e) => rep.warnings.push(format!("recap: {e:#}")),
+    }
+    q.ask.say(&format!(
+        "\n{} {} · {} {} · {} {}",
+        rep.accepted,
+        t("accepté(s)", "accepted"),
+        rep.rejected,
+        t("refusé(s)", "rejected"),
+        rep.left,
+        t("laissé(s) pour plus tard", "left for later")
+    ));
+    if let Some(p) = &rep.recap {
+        q.ask.say(&format!("{} {}", t("Récap :", "Recap:"), p.display()));
+    }
+    for w in &rep.warnings {
+        q.ask.say(&format!("_{}: {w}_", t("avertissement", "warning")));
+    }
+    Ok(rep)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
