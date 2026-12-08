@@ -9,7 +9,7 @@ views.history = async () => {
   const { actions } = await api.get("history", { limit: 150 });
   main().innerHTML = `
   <div class="page-head"><div><h1>${esc(t("history"))}</h1><div class="sub">${actions.length}</div></div></div>
-  <section><ul class="mem hist" id="hist">${actions.map((a) => `
+  <section class="sec"><ul class="mem hist" id="hist">${actions.map((a) => `
     <li class="${a.undone ? "undone" : ""}"><span class="meta">${esc(new Date(a.ts).toLocaleString(locale(), { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }))}</span>
     <span class="meta">${esc(a.actor === "llm" ? t("byModel") : a.actor === "user" ? t("byYou") : t("bySystem"))}</span><span>${esc(a.summary)} <span class="meta">${esc(a.kind)}</span></span>
     <span>${a.undoable && !a.undone ? `<button class="ghost small" data-undo="${a.id}">${esc(t("undo"))}</button>` : a.undone ? `<span class="meta">${esc(t("undone"))}</span>` : ""}</span></li>`).join("") || `<li class="empty">${esc(t("noHistory"))}</li>`}</ul></section>`;
