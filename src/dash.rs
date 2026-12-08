@@ -2233,7 +2233,10 @@ fn draw_summary(f: &mut Frame, brain: &Brain, app: &App, area: Rect) {
     let events = app.snap.today.len();
     let fig = |n: usize, label: &str, col: Color| -> Vec<Span<'static>> {
         vec![
-            Span::styled(n.to_string(), Style::new().fg(if n > 0 { col } else { MUTED() }).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                n.to_string(),
+                Style::new().fg(if n > 0 { col } else { MUTED() }).add_modifier(Modifier::BOLD),
+            ),
             Span::styled(format!(" {label}"), Style::new().fg(MUTED())),
             Span::raw("     "),
         ]
@@ -2629,14 +2632,14 @@ fn draw_activity(f: &mut Frame, brain: &Brain, app: &mut App, body: Rect) {
     let today = brain.today();
     let Some(m) = s.metrics.get(app.metric) else { return };
     let [map_a, cards_a, low_a] =
-        Layout::vertical([Constraint::Length(13), Constraint::Length(9), Constraint::Min(8)]).areas(body);
+        Layout::vertical([Constraint::Length(13), Constraint::Length(8), Constraint::Min(8)]).spacing(1).areas(body);
 
     let mut tabs = vec![];
     for (i, x) in s.metrics.iter().enumerate() {
         tabs.push(Span::styled(
             format!(" {} ", x.name),
             if i == app.metric {
-                Style::new().fg(BG()).bg(OK()).add_modifier(Modifier::BOLD)
+                Style::new().fg(BG()).bg(ACCENT()).add_modifier(Modifier::BOLD)
             } else {
                 Style::new().fg(MUTED())
             },
@@ -2711,7 +2714,8 @@ fn draw_activity(f: &mut Frame, brain: &Brain, app: &mut App, body: Rect) {
     }
     f.render_widget(Paragraph::new(lines).block(panel(m.name, false)), cards_a);
 
-    let [sp1, sp2] = Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(low_a);
+    let [sp1, sp2] =
+        Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)]).spacing(1).areas(low_a);
     let last30 = |days: &BTreeMap<NaiveDate, u64>| -> Vec<u64> {
         (0..30).rev().map(|i| days.get(&(today - Duration::days(i))).copied().unwrap_or(0)).collect()
     };
