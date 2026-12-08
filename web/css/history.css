@@ -1,3 +1,5 @@
 /* History */
 .hist li { display: grid; grid-template-columns: 130px 90px 1fr auto; gap: 12px; align-items: center; }
 .hist .undone { opacity: .45; text-decoration: line-through; }
+.hist .meta { color: var(--muted); font-size: 12.5px; }
+.hist li { padding: 7px 0; }
