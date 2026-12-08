@@ -460,6 +460,17 @@ pub fn extract_system(cfg: &crate::config::Config) -> String {
     for rule in t.rules.iter().filter(|r| !r.trim().is_empty()) {
         s.push_str(&format!("\n- {}", rule.trim()));
     }
+    if !cfg.types.is_empty() {
+        s.push_str(
+            "\n- The writer also tracks the item types below. For each one the note mentions, emit \
+             {\"t\":\"item\",\"type\":\"<type>\",\"b\":1,\"title\":\"canonical name\",\"fields\":{...},\"area\":\"Grand theme\",\"theme\":\"Theme\",\"proj\":\"name\"} \
+             instead of a generic idea, resource or knowledge item. Fill only the fields the note states, with the listed \
+             value types (list = JSON array, date = YYYY-MM-DD); reuse the exact title of a <known> item to update it:",
+        );
+        for def in &cfg.types {
+            s.push_str(&format!("\n  {}", def.prompt_line()));
+        }
+    }
     s
 }
 
@@ -549,6 +560,20 @@ mod tests {
         assert!(s.contains("About the writer (context only, never extract it as an item): Retired teacher."));
         assert!(s.ends_with("\n- Recipes are resources."));
         assert!(!s.contains("{areas}") && !s.contains("{themes}"));
+    }
+
+    #[test]
+    fn system_prompt_lists_declared_types() {
+        let mut cfg = crate::config::Config::default();
+        assert!(!extract_system(&cfg).contains("\"t\":\"item\""));
+        cfg.types = toml::from_str::<crate::config::Config>(
+            "[[types]]\nname = \"book\"\ndescribe = \"A book read or to read.\"\nfields = [{ name = \"author\" }]\n",
+        )
+        .unwrap()
+        .types;
+        let s = extract_system(&cfg);
+        assert!(s.contains("{\"t\":\"item\",\"type\":\"<type>\""));
+        assert!(s.ends_with("\n  \"book\": A book read or to read. Fields: author (text)."));
     }
 
     #[test]

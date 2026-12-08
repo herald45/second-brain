@@ -1080,3 +1080,47 @@ fn daemon_without_model_defers_what_needs_it() {
     assert!(mock.calls.load(std::sync::atomic::Ordering::SeqCst) > 0);
     assert_eq!(count(&b, "SELECT count(*) FROM blocks WHERE status='pending'"), 0);
 }
+
+#[test]
+fn declared_types_are_extracted_end_to_end() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = cfg();
+    c.types = toml::from_str::<Config>(
+        r#"
+        [[types]]
+        name = "recipe"
+        describe = "A dish to cook or that was cooked."
+        fields = [{ name = "ingredients", type = "list" }, { name = "time", type = "number", describe = "minutes" }]
+        "#,
+    )
+    .unwrap()
+    .types;
+    let system = Arc::new(Mutex::new(String::new()));
+    let seen = system.clone();
+    let prov = Provider::custom(move |req: &Request| {
+        *seen.lock().unwrap() = req.system.clone();
+        Ok(if req.prompt.contains("carbonara") {
+            r#"{"items":[{"t":"item","type":"recipe","b":1,"title":"Carbonara","fields":{"ingredients":["eggs","pecorino","guanciale"],"time":25},"area":"Home","theme":"Cooking"}]}"#
+        } else {
+            r#"{"items":[]}"#
+        }
+        .to_string())
+    });
+    let b = Brain::open_with(d.path(), c, prov, now()).unwrap();
+    write_journal(
+        &b,
+        "2026-11-07.md",
+        "# Sat\n\nCooked a carbonara tonight with eggs, pecorino and guanciale, 25 minutes.\n",
+    );
+    let r = ingest::ingest_all(&b).unwrap();
+    assert!(r.rejected.is_empty(), "{:?}", r.rejected);
+    assert!(system.lock().unwrap().contains("\"recipe\": A dish to cook or that was cooked."));
+    let props: String = b.conn.query_row("SELECT props FROM items WHERE type='recipe'", [], |r| r.get(0)).unwrap();
+    assert_eq!(props, r#"{"ingredients":["eggs","pecorino","guanciale"],"time":25.0}"#);
+    let hits = retrieval::search(&b, "guanciale", 5, None).unwrap();
+    assert!(
+        hits.iter().any(|h| h.title.contains("Carbonara")),
+        "{:?}",
+        hits.iter().map(|h| &h.title).collect::<Vec<_>>()
+    );
+}
