@@ -36,3 +36,5 @@ The Android app keeps its local Markdown editor and Git synchronization. **Termi
 On the machine that owns the vault, start `sb serve` with `SB_API_TOKEN` set to a random secret of at least 24 characters. Use a protected environment file or a service manager to supply it. The listener defaults to `127.0.0.1:8787`. Publish it over HTTPS on your private network, then enter that HTTPS address and token in **Réglages → Serveur Second Brain**. The app stores the token in Android Keystore. For a web development preview, pass `--allowed-origin` with the exact Vite origin if it differs from the default `http://localhost:5173`.
 
 `sb serve` and `sb daemon` are alternative background controllers for the same vault. Stop the daemon before starting the API. The service only analyzes the daily when it receives an ingestion request. It uses the configured provider and budget. For a first local check, `provider.kind = "none"` allows deterministic extraction without a paid request.
+
+To run everything on an always-on machine (daemon + web UI + API on one port), see [SERVER.md](SERVER.md).

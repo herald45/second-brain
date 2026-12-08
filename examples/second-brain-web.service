@@ -1,0 +1,20 @@
+# systemd user unit for a home server: the web UI and the Android API on one port.
+# Runs beside the daemon (examples/second-brain.service). Put the token in
+# ~/.config/second-brain/server.env (chmod 600):  SB_API_TOKEN=<openssl rand -hex 32>
+# then: cp to ~/.config/systemd/user/, set the origin below, and
+#   systemctl --user daemon-reload && systemctl --user enable --now second-brain-web
+# Publish it over HTTPS on a private network, e.g.: tailscale serve --bg 7878
+[Unit]
+Description=Second Brain web UI and API
+After=network-online.target
+
+[Service]
+ExecStart=%h/.cargo/bin/sb web --no-open --bind 127.0.0.1:7878 --allowed-origin https://your-host.your-tailnet.ts.net
+Environment=SB_HOME=%h/second-brain
+EnvironmentFile=%h/.config/second-brain/server.env
+Restart=on-failure
+RestartSec=10
+Nice=5
+
+[Install]
+WantedBy=default.target

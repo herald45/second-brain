@@ -143,10 +143,11 @@ pub enum Mode {
     /// Private API for remote clients (the Android app), behind HTTPS or a private network.
     /// SB_API_TOKEN supplies a revocable credential; changing it and restarting revokes old clients.
     Api { origins: Vec<String> },
-    /// Local web UI on this machine: a fresh token per run, handed to the browser in the URL
-    /// fragment (never sent to the server or logged). Runs alongside the daemon: every mutation
-    /// still takes the operation lock.
-    Web { open: bool },
+    /// Web UI (and the same API): a fresh token per run, handed to the browser in the URL
+    /// fragment (never sent to the server or logged). On a server, SB_API_TOKEN (hex) makes it
+    /// stable so the app and a bookmark keep working across restarts. Runs alongside the
+    /// daemon: every mutation still takes the operation lock.
+    Web { open: bool, origins: Vec<String> },
 }
 
 /// Start behind an HTTPS reverse proxy or an encrypted private network endpoint.
@@ -157,16 +158,7 @@ pub fn run(home: &Path, bind: &str, origins: Vec<String>) -> Result<()> {
 pub fn serve(home: &Path, bind: &str, mode: Mode) -> Result<()> {
     let web = matches!(mode, Mode::Web { .. });
     let _controller = if web { None } else { Some(controller_lock(home)?) };
-    let secret = if web {
-        let mut bytes = [0u8; 24];
-        getrandom::getrandom(&mut bytes).map_err(|e| anyhow::anyhow!("rng: {e}"))?;
-        hex::encode(bytes)
-    } else {
-        let secret =
-            std::env::var("SB_API_TOKEN").context("set SB_API_TOKEN to a random secret (at least 24 characters)")?;
-        ensure!(secret.len() >= 24, "SB_API_TOKEN must contain at least 24 characters");
-        secret
-    };
+    let (secret, fixed_token) = access_token(web, std::env::var("SB_API_TOKEN").ok())?;
     let brain = Brain::open(home)?;
     schema(&brain)?;
     // An interrupted operation may already have committed side effects. Preserve its record
@@ -176,13 +168,20 @@ pub fn serve(home: &Path, bind: &str, mode: Mode) -> Result<()> {
     let port = http.server_addr().to_ip().map(|a| a.port()).context("HTTP listener has no TCP address")?;
     let origins = match mode {
         Mode::Api { origins } => origins,
-        Mode::Web { open } => {
+        Mode::Web { open, origins } => {
             let url = format!("http://127.0.0.1:{port}/#token={secret}");
-            println!("Second Brain web UI: {url}\n(local only, Ctrl-C to stop)");
+            if fixed_token {
+                // A long-lived secret must not end up in a service log.
+                println!("Second Brain web UI on port {port}: open it with #token=<SB_API_TOKEN>");
+            } else {
+                println!("Second Brain web UI: {url}\n(local only, Ctrl-C to stop)");
+            }
             if open {
                 open_browser(&url);
             }
-            vec![format!("http://127.0.0.1:{port}"), format!("http://localhost:{port}")]
+            let mut all = vec![format!("http://127.0.0.1:{port}"), format!("http://localhost:{port}")];
+            all.extend(origins);
+            all
         }
     };
     let stop = Arc::new(AtomicBool::new(false));
@@ -220,6 +219,27 @@ pub fn serve(home: &Path, bind: &str, mode: Mode) -> Result<()> {
     drop(tx);
     worker.join().map_err(|_| anyhow::anyhow!("worker panicked"))??;
     Ok(())
+}
+
+/// The access token and whether it is fixed (SB_API_TOKEN) rather than fresh for this run.
+fn access_token(web: bool, fixed: Option<String>) -> Result<(String, bool)> {
+    Ok(match (web, fixed.filter(|s| !s.is_empty())) {
+        (_, Some(secret)) => {
+            ensure!(secret.len() >= 24, "SB_API_TOKEN must contain at least 24 characters");
+            // The web UI reads its token from the URL fragment as lowercase hex.
+            ensure!(
+                !web || secret.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+                "SB_API_TOKEN must be lowercase hex for the web UI (openssl rand -hex 32)"
+            );
+            (secret, true)
+        }
+        (true, None) => {
+            let mut bytes = [0u8; 24];
+            getrandom::getrandom(&mut bytes).map_err(|e| anyhow::anyhow!("rng: {e}"))?;
+            (hex::encode(bytes), false)
+        }
+        (false, None) => bail!("set SB_API_TOKEN to a random secret (at least 24 characters)"),
+    })
 }
 
 /// The web UI: static files compiled into the binary; they hold no data.
@@ -775,6 +795,18 @@ mod tests {
         drop(guard);
         assert!(controller_lock(home.path()).is_ok());
     }
+    #[test]
+    fn web_token_is_fresh_unless_fixed_and_hex() {
+        let (a, fixed) = access_token(true, None).unwrap();
+        assert!(!fixed && a.len() == 48 && access_token(true, None).unwrap().0 != a);
+        let hex = "0123456789abcdef0123456789abcdef".to_string();
+        assert_eq!(access_token(true, Some(hex.clone())).unwrap(), (hex, true));
+        assert!(access_token(true, Some("short".into())).is_err());
+        assert!(access_token(true, Some("Not-Hex-But-Long-Enough-For-The-API".into())).is_err());
+        assert!(access_token(false, Some("Not-Hex-But-Long-Enough-For-The-API".into())).unwrap().1);
+        assert!(access_token(false, None).is_err());
+    }
+
     #[test]
     fn completed_task_survives_reingesting_the_same_daily() {
         let (home, brain) = fixture();
