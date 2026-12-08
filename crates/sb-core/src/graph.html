@@ -166,6 +166,8 @@ const KINDS = {
   resource: { fr: "À explorer",    en: "To explore",   color: "#9aa77a", base: 3 },
   journal:  { fr: "Journaux",      en: "Journals",     color: "#999ca1", base: 4 },
 };
+// Item types declared in config.toml get a stable colour of their own.
+const kindColor = (k) => KINDS[k]?.color ?? `hsl(${[...k].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7)} 55% 62%)`;
 const kindLabel = (k) => (KINDS[k] ? (FR ? KINDS[k].fr : KINDS[k].en) : k);
 const ICON = { resource: "🔗", knowledge: "💡", episodic: "📝", decision: "✅", idea: "✨", goal: "🎯", profile: "👤", task: "☐", deadline: "📅" };
 const TREE = new Set(["part_of", "in_theme", "in_area", "about", "task_of"]);
@@ -320,7 +322,7 @@ function draw() {
     if (x < -60 || y < -60 || x > W + 60 || y > H + 60) continue;
     ctx.globalAlpha = lit(n) ? 1 : 0.16;
     ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2);
-    ctx.fillStyle = KINDS[n.kind]?.color ?? "#999"; ctx.fill();
+    ctx.fillStyle = kindColor(n.kind); ctx.fill();
     if (n === selected || matches(n)) { ctx.lineWidth = 2; ctx.strokeStyle = accent; ctx.stroke(); }
     else if (n === hover) { ctx.lineWidth = 1.5; ctx.strokeStyle = text; ctx.stroke(); }
     ctx.globalAlpha = 1;
@@ -399,7 +401,7 @@ function select(n) {
   if (S.depth) heat(0.4);
   const panel = document.getElementById("panel");
   if (!n) { panel.classList.remove("open"); return; }
-  const color = KINDS[n.kind]?.color ?? "#999";
+  const color = kindColor(n.kind);
   let h = `<div class="pk"><span class="dot" style="background:${color}"></span> ${esc(kindLabel(n.kind))}</div><h2>${esc(n.label)}</h2>`;
   if (n.summary) h += `<div class="summary">${esc(n.summary)}</div>`;
   if (n.path) {
@@ -413,7 +415,7 @@ function select(n) {
   const nbs = [...n.nb].sort((a, b) => b.deg - a.deg);
   if (nbs.length) {
     h += `<h3>${T.connected} (${nbs.length})</h3><ul>` + nbs.map((m) =>
-      `<li class="nb" data-id="${esc(m.id)}"><span class="dot" style="background:${KINDS[m.kind]?.color ?? "#999"}"></span><span>${esc(m.label)}`
+      `<li class="nb" data-id="${esc(m.id)}"><span class="dot" style="background:${kindColor(m.kind)}"></span><span>${esc(m.label)}`
       + (whyOf.get(n.id + "|" + m.id) ? `<div class="meta">${esc(whyOf.get(n.id + "|" + m.id))}</div>` : "") + `</span></li>`).join("") + `</ul>`;
   }
   document.getElementById("detail").innerHTML = h;
@@ -436,7 +438,7 @@ function renderResults() {
     (a.label.toLowerCase().startsWith(query) ? 0 : 1) - (b.label.toLowerCase().startsWith(query) ? 0 : 1) || b.deg - a.deg).slice(0, 9) : [];
   cursor = Math.min(cursor, Math.max(0, hits.length - 1));
   presults.innerHTML = !query ? "" : hits.length
-    ? hits.map((n, i) => `<div class="res${i === cursor ? " on" : ""}" data-i="${i}"><span class="dot" style="background:${KINDS[n.kind]?.color ?? "#999"}"></span>${esc(n.label)}<span class="k">${esc(kindLabel(n.kind))}</span></div>`).join("")
+    ? hits.map((n, i) => `<div class="res${i === cursor ? " on" : ""}" data-i="${i}"><span class="dot" style="background:${kindColor(n.kind)}"></span>${esc(n.label)}<span class="k">${esc(kindLabel(n.kind))}</span></div>`).join("")
     : `<div class="none">${T.noResult}</div>`;
   presults.querySelectorAll(".res").forEach((el) => el.addEventListener("click", () => choose(hits[Number(el.dataset.i)])));
   draw();

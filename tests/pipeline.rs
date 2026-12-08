@@ -1159,4 +1159,8 @@ fn declared_type_prefix_needs_no_model() {
         note.contains("## Mentions\n- **2026-11-07** Thinking in Systems (book): author: Donella Meadows; rating: 5"),
         "{note}"
     );
+    let g = second_brain::graph::build(&b).unwrap();
+    let node = g.nodes.iter().find(|n| n.label == "Thinking in Systems").unwrap();
+    assert_eq!(node.kind, "book");
+    assert!(node.path.as_deref().unwrap().ends_with("items/Books/Thinking in Systems.md"));
 }

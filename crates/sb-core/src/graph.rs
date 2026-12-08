@@ -68,9 +68,15 @@ pub fn build(brain: &Brain) -> Result<Graph> {
     };
 
     // Entities with their memories.
-    let mut st = c.prepare("SELECT id, kind, name, summary FROM entities WHERE status='active' ORDER BY id")?;
-    let ents: Vec<(i64, String, String, Option<String>)> =
-        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<rusqlite::Result<_>>()?;
+    // Items of declared types show their type ("recipe", "book") as their kind.
+    let mut st = c.prepare(
+        "SELECT e.id, e.kind, e.name, e.summary, i.type FROM entities e LEFT JOIN items i ON i.entity_id=e.id
+         WHERE e.status='active' ORDER BY e.id",
+    )?;
+    type EntityRow = (i64, String, String, Option<String>, Option<String>);
+    let ents: Vec<EntityRow> = st
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
+        .collect::<rusqlite::Result<_>>()?;
     let mut mem_stmt = c.prepare(
         "SELECT m.content, m.kind, m.occurred_on, s.path || ':' || b.line FROM memories m
          JOIN memory_entities me ON me.memory_id=m.id LEFT JOIN blocks b ON b.id=m.block_id LEFT JOIN sources s ON s.id=b.source_id
@@ -79,7 +85,7 @@ pub fn build(brain: &Brain) -> Result<Graph> {
     let mut task_stmt = c.prepare(
         "SELECT title, kind, due FROM tasks WHERE project_id=?1 AND status IN ('open','proposed') ORDER BY due IS NULL, due LIMIT 12",
     )?;
-    for (id, kind, name, summary) in &ents {
+    for (id, kind, name, summary, item_type) in &ents {
         let mut items: Vec<Item> = mem_stmt
             .query_map([id], |r| {
                 let full: String = r.get(0)?;
@@ -107,7 +113,7 @@ pub fn build(brain: &Brain) -> Result<Graph> {
         nodes.push(Node {
             id: format!("e{id}"),
             label: name.clone(),
-            kind: kind.clone(),
+            kind: item_type.clone().unwrap_or_else(|| kind.clone()),
             summary: summary.clone(),
             path: Some(crate::notes::note_path(brain, kind, name).display().to_string()),
             items,
