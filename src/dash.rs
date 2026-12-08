@@ -293,7 +293,6 @@ struct Snapshot {
     month: HashMap<NaiveDate, (usize, usize, usize)>,
     day: Vec<DayItem>,
     today: Vec<DayItem>,
-    upcoming: Vec<TaskRow>,
     cost_today: f64,
 }
 
@@ -1043,7 +1042,6 @@ impl App {
         let today = brain.today();
         let today_titled = titled && month_start(today) == self.remote_month.0;
         s.today = day_items(brain, today, &self.remote_month.1, today_titled)?;
-        s.upcoming = tasks::deadlines(brain, 30)?.into_iter().filter(|t| t.due.is_some_and(|d| d > today)).collect();
         s.cost_today = cost_today(brain)?;
         Ok(())
     }
@@ -2192,34 +2190,20 @@ fn draw_prompt(f: &mut Frame, app: &App) {
 }
 
 fn draw_board(f: &mut Frame, brain: &Brain, app: &mut App, body: Rect) {
-    let [labels, cols] = Layout::vertical([Constraint::Length(1), Constraint::Min(5)]).areas(body);
     let [c1, c2, c3] =
         Layout::horizontal([Constraint::Percentage(32), Constraint::Percentage(36), Constraint::Percentage(32)])
-            .areas(cols);
-    // Column labels: past · today · future.
-    for (a, txt) in [(c1, tr("avant", "past")), (c2, tr("aujourd'hui", "today")), (c3, tr("à venir", "upcoming"))] {
-        let pad = (a.width as usize).saturating_sub(txt.chars().count()) / 2;
-        f.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::raw(" ".repeat(pad)),
-                Span::styled(txt, Style::new().fg(MUTED()).add_modifier(Modifier::BOLD)),
-            ])),
-            Rect { y: labels.y, height: 1, ..a },
-        );
-    }
+            .areas(body);
     let [notes_a, recent_a] = Layout::vertical([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(c1);
     // The day's programme takes the room it needs (up to 45%), tasks get the rest.
     let today_h = (app.snap.today.len() as u16 + 2).clamp(4, c2.height * 45 / 100);
     let [today_a, tasks_a] = Layout::vertical([Constraint::Length(today_h), Constraint::Min(6)]).areas(c2);
-    let [cal_a, day_a, up_a] =
-        Layout::vertical([Constraint::Length(10), Constraint::Min(5), Constraint::Length(9)]).areas(c3);
+    let [cal_a, day_a] = Layout::vertical([Constraint::Length(9), Constraint::Min(5)]).areas(c3);
     draw_notes(f, app, notes_a);
     draw_recent(f, app, recent_a);
     draw_today(f, brain, app, today_a);
     draw_tasks(f, brain, app, tasks_a, app.focus == Panel::Done);
     draw_calendar(f, brain, app, cal_a);
     draw_day(f, brain, app, day_a);
-    draw_upcoming(f, brain, app, up_a);
 }
 
 fn day_list(items: &[DayItem]) -> Vec<ListItem<'static>> {
@@ -2265,32 +2249,6 @@ fn draw_today(f: &mut Frame, brain: &Brain, app: &mut App, area: Rect) {
     f.render_stateful_widget(list, area, &mut app.today_list);
 }
 
-fn draw_upcoming(f: &mut Frame, brain: &Brain, app: &App, area: Rect) {
-    let today = brain.today();
-    let lines: Vec<Line> = if app.snap.upcoming.is_empty() {
-        vec![Line::from(Span::styled(
-            tr("aucune échéance dans les 30 jours", "no deadline in the next 30 days"),
-            Style::new().fg(MUTED()),
-        ))]
-    } else {
-        app.snap
-            .upcoming
-            .iter()
-            .take(area.height.saturating_sub(2) as usize)
-            .map(|t| {
-                let d = t.due.unwrap_or(today);
-                let n = (d - today).num_days();
-                let when = if n == 1 { tr("demain", "tomorrow").to_string() } else { trf!("dans {n} j", "in {n} d") };
-                Line::from(vec![
-                    Span::styled(format!("{:<10}", when), Style::new().fg(if n <= 3 { DUE() } else { WARN() })),
-                    Span::styled(format!("{:<7}", d.format("%d/%m")), Style::new().fg(FAINT())),
-                    Span::styled(t.title.clone(), Style::new().fg(TEXT())),
-                ])
-            })
-            .collect()
-    };
-    f.render_widget(Paragraph::new(lines).block(panel(tr("échéances", "deadlines"), false)), area);
-}
 
 fn draw_calendar(f: &mut Frame, brain: &Brain, app: &App, area: Rect) {
     let today = brain.today();
@@ -2348,10 +2306,6 @@ fn draw_calendar(f: &mut Frame, brain: &Brain, app: &App, area: Rect) {
         }
         lines.push(Line::from(spans));
     }
-    lines.push(Line::from(Span::styled(
-        tr(" • événement  + focus  ! échéance", " • event  + focus  ! deadline"),
-        Style::new().fg(FAINT()),
-    )));
     f.render_widget(Paragraph::new(lines), inner);
 }
 
