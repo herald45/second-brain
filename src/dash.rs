@@ -1968,7 +1968,7 @@ fn panel(title: &str, focused: bool) -> Block<'static> {
     let is_hint = |seg: &str| {
         let first = seg.split_whitespace().next().unwrap_or("");
         let keyish = first.chars().count() == 1
-            || ["Enter", "Entrée", "Tab", "Esc", "Échap", "j/k", "hjkl", "Shift-Tab"].contains(&first);
+            || ["Enter", "Entrée", "Tab", "Esc", "Échap", "j/k", "hjkl", "Shift-Tab", "↑↓"].contains(&first);
         keyish && seg.split_whitespace().count() > 1
     };
     let mut parts = title.split(" · ").filter(|p| !is_hint(p));
