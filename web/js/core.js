@@ -101,7 +101,7 @@ const KIND_COLOR = {
 };
 // Declared item types ("book", "recipe") get the same stable hue as on the graph page.
 const kindColor = (k) =>
-  KIND_COLOR[k] || `hsl(${[...String(k)].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7)} 55% 62%)`;
+  KIND_COLOR[k] || `hsl(${[...String(k)].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7)} 30% 58%)`;
 
 // ---------------------------------------------------------------- API
 const api = {

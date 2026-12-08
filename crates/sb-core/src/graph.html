@@ -167,7 +167,7 @@ const KINDS = {
   journal:  { fr: "Journaux",      en: "Journals",     color: "#999ca1", base: 4 },
 };
 // Item types declared in config.toml get a stable colour of their own.
-const kindColor = (k) => KINDS[k]?.color ?? `hsl(${[...k].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7)} 55% 62%)`;
+const kindColor = (k) => KINDS[k]?.color ?? `hsl(${[...k].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7)} 30% 58%)`;
 const kindLabel = (k) => (KINDS[k] ? (FR ? KINDS[k].fr : KINDS[k].en) : k);
 const ICON = { resource: "🔗", knowledge: "💡", episodic: "📝", decision: "✅", idea: "✨", goal: "🎯", profile: "👤", task: "☐", deadline: "📅" };
 const TREE = new Set(["part_of", "in_theme", "in_area", "about", "task_of"]);
