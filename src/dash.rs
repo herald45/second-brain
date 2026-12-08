@@ -521,7 +521,8 @@ fn recent_notes(brain: &Brain, limit: usize) -> Vec<NoteFile> {
         for e in rd.flatten() {
             let p = e.path();
             let name = e.file_name().to_string_lossy().to_string();
-            if name.starts_with('.') || name == "archive" {
+            // Your notes only: generated briefings and syntheses (summaries/) stay out of the list.
+            if name.starts_with('.') || name == "archive" || (dir == vault && name == "summaries") {
                 continue;
             }
             if p.is_dir() {
