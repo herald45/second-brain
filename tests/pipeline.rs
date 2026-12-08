@@ -1138,7 +1138,7 @@ fn declared_type_prefix_needs_no_model() {
     write_journal(
         &b,
         "2026-11-07.md",
-        "# Sat\n\n- Book: Thinking in Systems | author: Donella Meadows | rating: 5\n\nBook: Bad | rating: 9\n",
+        "# Sat\n\n- Book: Thinking in Systems | author: Donella Meadows | rating: 5\n\nBook: Bad | rating: 9\n\nBook: Thinking in Systems | author: Meadows\n",
     );
     let r = ingest::ingest_all(&b).unwrap();
     assert_eq!(r.llm_calls, 0);

@@ -1055,7 +1055,12 @@ pub fn apply(conn: &Connection, items: &[Item], ctx: &ApplyCtx) -> Result<ApplyS
                     .and_then(|(_, p)| serde_json::from_str(p).ok())
                     .unwrap_or_default();
                 for (k, v) in fields {
-                    props.insert(k.clone(), v.clone());
+                    // "Hamming" after "Richard Hamming" is the same value said more vaguely: keep the full one.
+                    let vaguer = matches!((props.get(k), v), (Some(serde_json::Value::String(old)), serde_json::Value::String(new))
+                        if old.len() > new.len() && old.to_lowercase().contains(&new.to_lowercase()));
+                    if !vaguer {
+                        props.insert(k.clone(), v.clone());
+                    }
                 }
                 let json = serde_json::Value::Object(props.clone()).to_string();
                 let changed = previous.as_ref().is_none_or(|(t, p)| t != kind || *p != json);
