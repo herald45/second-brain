@@ -37,7 +37,7 @@ export default function App() {
   const [refreshing, setRefreshing] = useState(false);
   const [refreshMsg, setRefreshMsg] = useState("");
 
-  // Pull second-herald (the vault) and read it again, without the model.
+  // Pull the private vault and read it again, without the model.
   const refreshVault = async () => {
     setRefreshing(true);
     setRefreshMsg("");
@@ -130,7 +130,7 @@ export default function App() {
             {(t.id === "capture" || t.id === "pad") && waiting > 0 && <span className="badge warn">{waiting}</span>}
           </button>
         ))}
-        <button className="tab refresh" onClick={refreshVault} disabled={refreshing || !online} title="Récupère second-herald et relit tout, sans appel au modèle">
+        <button className="tab refresh" onClick={refreshVault} disabled={refreshing || !online} title="Récupère le vault privé et relit tout, sans appel au modèle">
           <span className="ico">{refreshing ? "…" : "⇣"}</span>
           <span className="lbl">Actualiser le vault</span>
         </button>
