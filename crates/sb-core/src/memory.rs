@@ -220,7 +220,7 @@ pub fn validate(item: Item, nblocks: usize, today: NaiveDate) -> Result<Item, St
         Item::Knowledge { b, concept, point, related, proj, ep, area, theme } => Item::Knowledge {
             b,
             concept: clean(&concept, 80)?,
-            point: clean(&point, 1200)?,
+            point: clean(&point, 8000)?,
             related: related.into_iter().filter_map(|r| clean(&r, 80).ok()).take(5).collect(),
             proj: proj.into_iter().filter_map(|r| clean(&r, 80).ok()).take(3).collect(),
             ep: ep.filter(|e| ["fact", "opinion", "hypothesis"].contains(&e.as_str())),
@@ -232,16 +232,16 @@ pub fn validate(item: Item, nblocks: usize, today: NaiveDate) -> Result<Item, St
             if key.is_empty() || key.len() > 60 {
                 return Err("bad profile key".into());
             }
-            Item::Profile { b, key, value: clean(&value, 300)? }
+            Item::Profile { b, key, value: clean(&value, 1000)? }
         }
         Item::Event { b, text, date, proj } => {
-            Item::Event { b, text: clean(&text, 400)?, date: check_date(&date, today)?, proj: opt(proj) }
+            Item::Event { b, text: clean(&text, 2000)?, date: check_date(&date, today)?, proj: opt(proj) }
         }
-        Item::Decision { b, text, proj } => Item::Decision { b, text: clean(&text, 400)?, proj: opt(proj) },
+        Item::Decision { b, text, proj } => Item::Decision { b, text: clean(&text, 2000)?, proj: opt(proj) },
         Item::Idea { b, title, text, proj, area, theme } => Item::Idea {
             b,
             title: clean(&title, 80)?,
-            text: clean(&text, 1200)?,
+            text: clean(&text, 8000)?,
             proj: opt(proj),
             area: opt_short(area),
             theme: opt_theme(theme),
@@ -249,7 +249,7 @@ pub fn validate(item: Item, nblocks: usize, today: NaiveDate) -> Result<Item, St
         Item::Resource { b, title, note, url, area, theme } => Item::Resource {
             b,
             title: clean(&title, 120)?,
-            note: note.and_then(|n| clean(&n, 400).ok()),
+            note: note.and_then(|n| clean(&n, 2000).ok()),
             url: url
                 .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
                 .map(|u| truncate_chars(u.trim(), 300)),
@@ -257,7 +257,7 @@ pub fn validate(item: Item, nblocks: usize, today: NaiveDate) -> Result<Item, St
             theme: opt_theme(theme),
         },
         Item::Goal { b, title, text } => {
-            Item::Goal { b, title: clean(&title, 80)?, text: text.and_then(|t| clean(&t, 400).ok()) }
+            Item::Goal { b, title: clean(&title, 80)?, text: text.and_then(|t| clean(&t, 2000).ok()) }
         }
         Item::Project { b, name } => Item::Project { b, name: clean(&name, 80)? },
         Item::Custom { b, kind, title, fields, proj, area, theme } => Item::Custom {

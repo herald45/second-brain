@@ -91,7 +91,7 @@ pub fn build(brain: &Brain) -> Result<Graph> {
                 let full: String = r.get(0)?;
                 let (text, list) = match crate::util::split_list(&full) {
                     Some((intro, items)) => (intro, items.iter().map(|t| truncate_chars(t, 300)).collect()),
-                    None => (truncate_chars(&full, 1500), vec![]),
+                    None => (truncate_chars(&full, 8000), vec![]),
                 };
                 Ok(Item { text, list, kind: r.get(1)?, date: r.get(2)?, src: r.get(3)? })
             })?

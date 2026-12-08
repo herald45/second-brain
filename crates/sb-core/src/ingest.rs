@@ -353,7 +353,7 @@ pub fn process_pending(brain: &Brain, rep: &mut IngestReport) -> Result<()> {
         let entry_date = batch[0].entry_date;
         let (system, prompt, route_calls) = extraction_prompt(brain, &batch, entry_date)?;
         rep.llm_calls += route_calls;
-        let req = Request { purpose: "extract", system, prompt, max_output_tokens: 6000, json: true };
+        let req = Request { purpose: "extract", system, prompt, max_output_tokens: 16000, json: true };
         match brain.llm(&req) {
             Ok(resp) => {
                 rep.llm_calls += 1;
