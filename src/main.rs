@@ -190,6 +190,11 @@ enum Cmd {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    /// Items of the types declared in config.toml: sb items, sb items book
+    Items {
+        /// A declared type name (default: a summary of every type)
+        kind: Option<String>,
+    },
     /// Token usage and efficiency statistics
     Stats,
     /// Health checks
@@ -939,6 +944,7 @@ undo: sb calendar restore {}",
                 graph::open(&path);
             }
         }
+        Cmd::Items { kind } => items(&brain, kind.as_deref())?,
         Cmd::Stats => stats(&brain)?,
         Cmd::Doctor => doctor(&brain)?,
     }
@@ -959,6 +965,52 @@ fn edit_in_editor(brain: &Brain, id: i64) -> Result<String> {
 
 /// Every sub-command (and nested one, e.g. "task add") with its description and full help,
 /// for the dashboard palette and its Commandes page.
+fn items(brain: &Brain, kind: Option<&str>) -> Result<()> {
+    let types = &brain.cfg.types;
+    if types.is_empty() {
+        println!("no item types declared: add [[types]] to config.toml (see the commented example in it)");
+        return Ok(());
+    }
+    let count = |t: &str| -> Result<i64> {
+        Ok(brain.conn.query_row(
+            "SELECT count(*) FROM items i JOIN entities e ON e.id=i.entity_id WHERE e.status='active' AND i.type=?1",
+            [t],
+            |r| r.get(0),
+        )?)
+    };
+    let Some(kind) = kind else {
+        for t in types {
+            let prefix = t.prefix.as_deref().map(|p| format!("  ({p} …)")).unwrap_or_default();
+            println!("{:<16} {:>4}{prefix}", t.plural(), count(&t.name)?);
+        }
+        return Ok(());
+    };
+    let def = types
+        .iter()
+        .find(|t| t.name == kind || t.plural().eq_ignore_ascii_case(kind) || t.label().eq_ignore_ascii_case(kind))
+        .with_context(|| {
+            format!(
+                "unknown item type '{kind}' (declared: {})",
+                types.iter().map(|t| t.name.as_str()).collect::<Vec<_>>().join(", ")
+            )
+        })?;
+    let mut st = brain.conn.prepare(
+        "SELECT e.id, e.name FROM items i JOIN entities e ON e.id=i.entity_id
+         WHERE e.status='active' AND i.type=?1 ORDER BY i.updated_at DESC",
+    )?;
+    let rows: Vec<(i64, String)> =
+        st.query_map([&def.name], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+    if rows.is_empty() {
+        println!("no {} yet", def.plural().to_lowercase());
+    }
+    for (id, name) in rows {
+        let fields = second_brain::notes::item_fields(brain, id)?.map(|(_, f)| f).unwrap_or_default();
+        let fields = fields.into_iter().map(|(k, v)| format!("{k}: {v}")).collect::<Vec<_>>().join(" · ");
+        println!("{name}{}", if fields.is_empty() { String::new() } else { format!("  {fields}") });
+    }
+    Ok(())
+}
+
 fn command_list() -> Vec<(String, String, String)> {
     let mut out = vec![];
     let mut root = Cli::command();
