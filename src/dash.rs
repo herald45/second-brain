@@ -2207,15 +2207,17 @@ fn draw_board(f: &mut Frame, brain: &Brain, app: &mut App, body: Rect) {
     let [summary_a, body] = Layout::vertical([Constraint::Length(1), Constraint::Min(5)]).spacing(1).areas(body);
     draw_summary(f, brain, app, summary_a);
     let [c1, c2, c3] =
-        Layout::horizontal([Constraint::Percentage(30), Constraint::Percentage(38), Constraint::Percentage(32)])
+        Layout::horizontal([Constraint::Percentage(27), Constraint::Percentage(38), Constraint::Percentage(35)])
             .spacing(1)
             .areas(body);
     let [notes_a, recent_a] =
         Layout::vertical([Constraint::Percentage(50), Constraint::Percentage(50)]).spacing(1).areas(c1);
-    // The day's programme takes the room it needs (up to 45%), tasks get the rest.
-    let today_h = (app.snap.today.len() as u16 + 2).clamp(4, c2.height * 45 / 100);
+    // Today's programme gets a real share of the column (more if the day is busy), tasks the rest.
+    let today_h = (app.snap.today.len() as u16 + 2).max(c2.height * 2 / 5).min(c2.height * 11 / 20);
     let [today_a, tasks_a] = Layout::vertical([Constraint::Length(today_h), Constraint::Min(6)]).spacing(1).areas(c2);
-    let [cal_a, day_a] = Layout::vertical([Constraint::Length(9), Constraint::Min(5)]).spacing(1).areas(c3);
+    // The month takes about half the right column: room for two lines per week.
+    let cal_h = (c3.height * 11 / 20).clamp(9, 17);
+    let [cal_a, day_a] = Layout::vertical([Constraint::Length(cal_h), Constraint::Min(5)]).spacing(1).areas(c3);
     draw_notes(f, app, notes_a);
     draw_recent(f, app, recent_a);
     draw_today(f, brain, app, today_a);
