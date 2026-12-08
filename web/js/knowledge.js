@@ -26,14 +26,14 @@ views.knowledge = async (params) => {
   <div class="page-head"><div><h1>${esc(t("knowledge"))}</h1><div class="sub">${areas.length} ${esc(t("grandThemes"))} · ${themes.length} ${esc(t("items").toLowerCase())}</div></div>
     <input class="input" id="k-filter" placeholder="${esc(t("filter"))}" style="width:260px"></div>
   <div class="split">
-    <section class="tree-col">
+    <section class="sec tree-col">
       <ul class="tree" id="k-tree">${treeHtml}
         ${loose.length ? `<li class="area"><div class="node"><span class="k-dot" style="background:var(--muted)"></span>—</div><ul>${loose.map((e) => nodeHtml(e, 1)).join("")}</ul></li>` : ""}
         <li class="area"><div class="node"><span class="k-dot" style="background:${kindColor("journal")}"></span>${esc(t("journal"))}<span class="n">${journals.length}</span></div><ul>${journals.slice(0, 30).map((n) => `<li><div class="node" data-path="${esc(n.path)}">${esc(n.title)}</div></li>`).join("")}</ul></li>
         ${summaries.length ? `<li class="area"><div class="node"><span class="k-dot" style="background:var(--ok)"></span>${esc(t("synthesis"))}<span class="n">${summaries.length}</span></div><ul>${summaries.slice(0, 20).map((n) => `<li><div class="node" data-path="${esc(n.path)}">${esc(n.title)}</div></li>`).join("")}</ul></li>` : ""}
       </ul>
     </section>
-    <article class="note-col" id="k-note"><div class="empty">${esc(t("pickNote"))}</div></article>
+    <article class="sec note-col" id="k-note"><div class="empty">${esc(t("pickNote"))}</div></article>
   </div>`;
   const byName = new Map(notes.map((n) => [n.title.toLowerCase(), n.path]));
   const show = async (path) => {
