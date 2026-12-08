@@ -69,7 +69,9 @@ const PRESENTATION: &[&str] =
     &["presentation", "soutenance", "pitch", "demo", "expose", "keynote", "restitution", "jury"];
 const MEETING: &[&str] = &[
     "reunion",
+    "reunions",
     "rdv",
+    "point",
     "rendez",
     "meeting",
     "visio",
@@ -158,6 +160,24 @@ fn events(brain: &Brain, day: NaiveDate) -> Result<Vec<EventRow>> {
     Ok(rows)
 }
 
+/// A Microsoft Teams link (a meeting, even when the title says nothing).
+fn teams(place: &str) -> bool {
+    let p = place.to_lowercase();
+    p.contains("teams.microsoft")
+        || p.contains("teams.live")
+        || p.split(|c: char| !c.is_alphanumeric()).any(|w| w == "teams")
+}
+
+/// First line of a place, cut; a Teams link becomes "Teams".
+fn short_place(place: &str) -> Option<String> {
+    let p = truncate_chars(place.lines().next().unwrap_or("").trim(), 60);
+    match p.is_empty() {
+        true => None,
+        false if teams(&p) => Some("Teams".into()),
+        false => Some(p),
+    }
+}
+
 fn online(place: &str) -> bool {
     let p = place.to_lowercase();
     ["http", "meet.google", "zoom", "teams", "visio", "en ligne", "online", "discord"].iter().any(|x| p.contains(x))
@@ -189,14 +209,17 @@ pub fn important(brain: &Brain, date: NaiveDate) -> Result<Vec<Important>> {
             .filter_map(|e| Some((e.0.clone(), e.1.clone(), parse_ts(&e.2).ok()?, parse_ts(&e.3).ok()?)))
             .collect();
         for (title, place, s, e, all_day, cal_kind) in &evs {
-            let kind = if cal_kind.as_deref() == Some("exam") { Some(Kind::Evaluation) } else { kind_of(title) };
+            let kind = if cal_kind.as_deref() == Some("exam") {
+                Some(Kind::Evaluation)
+            } else {
+                kind_of(title).or_else(|| place.as_deref().is_some_and(teams).then_some(Kind::Meeting))
+            };
             let Some(kind) = kind else { continue };
             if offset == 1 && kind == Kind::Meeting {
                 continue;
             }
             let (start, end) = if *all_day { (None, None) } else { (parse_ts(s).ok(), parse_ts(e).ok()) };
-            let place =
-                place.as_ref().map(|p| truncate_chars(p.lines().next().unwrap_or(""), 60)).filter(|p| !p.is_empty());
+            let place = place.as_deref().and_then(short_place);
             let mut notes = vec![];
             if offset == 1 {
                 notes.push(t("demain", "tomorrow").to_string());
@@ -221,9 +244,14 @@ pub fn important(brain: &Brain, date: NaiveDate) -> Result<Vec<Important>> {
                     }
                 }
                 if let Some(p) = &place {
-                    if online(p) {
+                    if teams(p) {
+                        // The place already says "Teams".
+                    } else if online(p) {
                         notes.push(t("en ligne", "online").to_string());
                     } else {
+                        if kind == Kind::Meeting {
+                            notes.push(t("présentiel", "in person").to_string());
+                        }
                         // The event just before, if any: travel between places.
                         let before = timed.iter().filter(|(_, _, _, oe)| *oe <= s).max_by_key(|(_, _, _, oe)| *oe);
                         match before {
@@ -344,11 +372,7 @@ fn day_agenda(brain: &Brain, date: NaiveDate) -> Result<String> {
     let mut all_day = vec![];
     let mut timed: Vec<(DateTime<Utc>, String)> = vec![];
     for (title, place, s, e, whole, _) in events(brain, date)? {
-        let place = place
-            .map(|p| truncate_chars(p.lines().next().unwrap_or(""), 60))
-            .filter(|p| !p.is_empty())
-            .map(|p| format!(" · {p}"))
-            .unwrap_or_default();
+        let place = place.as_deref().and_then(short_place).map(|p| format!(" · {p}")).unwrap_or_default();
         match (whole, parse_ts(&s), parse_ts(&e)) {
             (false, Ok(s), Ok(e)) => timed.push((s, format!("{}-{} {title}{place}", hm(s), hm(e)))),
             _ => all_day.push(format!("{} : {title}{place}", if fr { "journée" } else { "all day" })),
@@ -394,6 +418,77 @@ fn due_row(brain: &Brain, x: &tasks::TaskRow, today: NaiveDate, fr: bool) -> Str
     let proj = x.project.as_ref().map(|p| format!(" [{p}]")).unwrap_or_default();
     let flag = if x.kind == "deadline" { "📅 " } else { "" };
     format!("{flag}#{} {}{}{proj}", x.id, x.title, due.unwrap_or_default())
+}
+
+/// Mail in `sb hello`: never the list of mail, only what matters (alerts of
+/// watched senders, due dates and requests found by the evening sorting) and a
+/// count per category of the last 24 hours.
+fn mail_brief(brain: &Brain, today: NaiveDate) -> Result<String> {
+    let fr = brain.cfg.language.to_lowercase().starts_with("fr");
+    let t = |a: &'static str, b: &'static str| if fr { a } else { b };
+    let now = brain.now();
+    let mut lines = vec![];
+    for a in crate::mail::alert_lines(brain, now - Duration::hours(48))? {
+        lines.push(format!("{} {a}", t("Alerte", "Alert")));
+    }
+    // Same filter as the evening recap: sorted, ordinary, not decided yet.
+    let ordinary = "importance='normal' AND watch IS NULL AND sensitive=0 AND direction='in'
+        AND action IS NOT NULL AND action <> ''
+        AND NOT EXISTS (SELECT 1 FROM mail_suggestions s WHERE s.message_id = m.id AND s.status IN ('accepted','rejected'))";
+    let mut st = brain.conn.prepare(&format!(
+        "SELECT COALESCE(category,'other'), action, action_due FROM messages m
+         WHERE {ordinary} AND action_due >= ?1 AND action_due <= ?2 ORDER BY action_due LIMIT 8"
+    ))?;
+    let due: Vec<(String, String, String)> = st
+        .query_map(params![today.to_string(), (today + Duration::days(7)).to_string()], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    for (cat, act, d) in due {
+        let d = crate::util::parse_date(&d).map(|d| d.format("%d/%m").to_string()).unwrap_or(d);
+        lines.push(format!("{} {d} : {} [{cat}]", t("Échéance", "Due"), truncate_chars(&act, 100)));
+    }
+    let mut st = brain.conn.prepare(&format!(
+        "SELECT COALESCE(category,'other'), action FROM messages m
+         WHERE {ordinary} AND action_due IS NULL AND received_at >= ?1 ORDER BY received_at DESC LIMIT 8"
+    ))?;
+    let asks: Vec<(String, String)> = st
+        .query_map([ts(now - Duration::hours(72))], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (cat, act) in asks {
+        lines.push(format!("{} : {} [{cat}]", t("Demande", "Request"), truncate_chars(&act, 100)));
+    }
+    // Counts only: category, or "to sort" while the evening pass has not run.
+    let mut st = brain.conn.prepare(
+        "SELECT CASE WHEN status IN ('pending','failed') THEN '' ELSE COALESCE(category,'other') END AS c, count(*)
+         FROM messages WHERE direction='in' AND received_at >= ?1 GROUP BY c ORDER BY count(*) DESC, c",
+    )?;
+    let counts: Vec<(String, i64)> = st
+        .query_map([ts(now - Duration::hours(24))], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let total: i64 = counts.iter().map(|c| c.1).sum();
+    if total > 0 {
+        let parts: Vec<String> = counts
+            .iter()
+            .map(|(c, n)| format!("{} {n}", if c.is_empty() { t("à trier", "to sort") } else { c.as_str() }))
+            .collect();
+        lines.push(format!("{} : {total} ({})", t("Reçus en 24 h", "Received in 24 h"), parts.join(" · ")));
+    }
+    let doubts: i64 =
+        brain.conn.query_row("SELECT count(*) FROM messages WHERE importance='doubt'", [], |r| r.get(0))?;
+    let sugg: i64 =
+        brain.conn.query_row("SELECT count(*) FROM mail_suggestions WHERE status='pending'", [], |r| r.get(0))?;
+    if doubts + sugg > 0 {
+        lines.push(format!(
+            "{} : {doubts} {} · {sugg} suggestion(s) (`sb bye`)",
+            t("À confirmer", "To confirm"),
+            t("mail(s) peut-être sans importance", "mail(s) maybe unimportant")
+        ));
+    }
+    if lines.is_empty() {
+        return Ok(String::new());
+    }
+    Ok(format!("\n## {}\n{}", t("Mails", "Mail"), lines.iter().map(|l| format!("- {l}\n")).collect::<String>()))
 }
 
 /// Morning routine. `mail` and `agenda` give the connected accounts (None: not read).
@@ -481,7 +576,7 @@ pub fn hello(
             md.push_str(&format!("- {}\n", due_row(brain, x, today, fr)));
         }
     }
-    md.push_str(&crate::briefing::mail_section(brain)?);
+    md.push_str(&mail_brief(brain, today)?);
     for w in &rep.warnings {
         md.push_str(&format!("\n_{}: {w}_\n", t("avertissement", "warning")));
     }
@@ -491,6 +586,9 @@ pub fn hello(
 
 // ---------------------------------------------------------------------------
 // `sb bye`: the evening routine, with the user's go-ahead for every write.
+
+/// Days of calendar proposals accepted as proposed before `sb bye` offers the auto mode.
+pub const AUTO_AFTER_DAYS: usize = 7;
 
 /// The user's answer to one question of `sb bye`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -542,6 +640,8 @@ pub struct ByeReport {
     pub rejected: usize,
     pub left: usize,
     pub drafts: usize,
+    /// `calendar_writes = "auto"` offered (never switched here).
+    pub auto_offered: bool,
     pub recap: Option<std::path::PathBuf>,
     pub warnings: Vec<String>,
 }
@@ -670,6 +770,36 @@ pub fn bye(
                 rep.rejected += 1;
             }
             _ => rep.left += 1,
+        }
+    }
+
+    // Never switched alone: after 7 days of right proposals, offered once a week.
+    if brain.cfg.autonomy.calendar_writes == "dry-run" {
+        let streak = crate::actions::proposal_streak(brain)?;
+        let offered = crate::db::kv_get(&brain.conn, "auto_offer_date")?
+            .and_then(|d| crate::util::parse_date(&d))
+            .is_some_and(|d| (today - d).num_days() < 7);
+        if streak >= AUTO_AFTER_DAYS && !offered {
+            crate::db::kv_set(&brain.conn, "auto_offer_date", &today.to_string())?;
+            rep.auto_offered = true;
+            q.ask.say(&format!(
+                "\n{}",
+                if fr {
+                    format!(
+                        "💡 {streak} jours de propositions d'agenda acceptées sans correction. Tu peux passer \
+                         `calendar_writes = \"auto\"` dans [autonomy] : seuls les cas sûrs s'écrivent alors seuls \
+                         (sessions de travail et révisions du planificateur). Les propositions venues des mails \
+                         restent à valider. Rien n'est changé sans toi."
+                    )
+                } else {
+                    format!(
+                        "💡 {streak} days of calendar proposals accepted as proposed. You may set \
+                         `calendar_writes = \"auto\"` in [autonomy]: only the safe cases are then written alone \
+                         (the planner's work sessions and revisions). Proposals from mail still wait for you. \
+                         Nothing changes without you."
+                    )
+                }
+            ));
         }
     }
 

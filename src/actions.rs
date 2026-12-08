@@ -306,3 +306,26 @@ pub fn undo(conn: &Connection, id: i64) -> Result<String> {
     tx.commit()?;
     Ok(summary)
 }
+
+/// Days with calendar proposals decided, latest first, during which every one was
+/// accepted as proposed and never undone since. A rejection or an undo ends the run:
+/// it measures how often the proposals were right, before offering `calendar_writes = "auto"`.
+pub fn proposal_streak(brain: &crate::brain::Brain) -> Result<usize> {
+    let mut st = brain.conn.prepare(
+        "SELECT p.status, p.decided_at, a.undone_at FROM cal_proposals p LEFT JOIN actions a ON a.id = p.action_id
+         WHERE p.status IN ('applied','rejected') AND p.decided_at IS NOT NULL ORDER BY p.decided_at DESC",
+    )?;
+    let rows: Vec<(String, String, Option<String>)> =
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
+    let mut days: Vec<(chrono::NaiveDate, bool)> = vec![];
+    for (status, at, undone) in rows {
+        let Ok(at) = crate::util::parse_ts(&at) else { continue };
+        let day = brain.local(at).date_naive();
+        let right = status == "applied" && undone.is_none();
+        match days.last_mut() {
+            Some((d, ok)) if *d == day => *ok &= right,
+            _ => days.push((day, right)),
+        }
+    }
+    Ok(days.iter().take_while(|(_, ok)| *ok).count())
+}
