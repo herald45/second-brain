@@ -265,6 +265,39 @@ pub fn show(v: &Value) -> String {
     }
 }
 
+/// Explicit syntax for a declared type, parsed without any model call:
+/// `Recipe: Carbonara | time: 25 | ingredients: eggs, pecorino`. The first part is the
+/// title; `field: value` parts fill declared fields (by name or with spaces for `_`).
+/// Returns (type name, title, raw fields) for a one-line block that starts with a prefix.
+pub fn explicit(text: &str, types: &[TypeDef]) -> Option<(String, String, Map<String, Value>)> {
+    let line = crate::journal::strip_marker(text).trim();
+    if line.contains('\n') {
+        return None;
+    }
+    let lower = line.to_lowercase();
+    for def in types {
+        let Some(prefix) = def.prefix.as_deref().map(str::trim) else { continue };
+        if !lower.starts_with(&prefix.to_lowercase()) {
+            continue;
+        }
+        let mut parts = line[prefix.len()..].split(" | ");
+        let title = parts.next().unwrap_or("").trim().to_string();
+        if title.is_empty() {
+            return None;
+        }
+        let mut fields = Map::new();
+        for part in parts {
+            let Some((key, value)) = part.split_once(':') else { continue };
+            let key = key.trim().to_lowercase().replace(' ', "_");
+            if def.field(&key).is_some() {
+                fields.insert(key, Value::String(value.trim().to_string()));
+            }
+        }
+        return Some((def.name.clone(), title, fields));
+    }
+    None
+}
+
 /// Check the declarations themselves when the config is loaded.
 pub fn check_schema(types: &[TypeDef]) -> Result<()> {
     let mut seen = std::collections::HashSet::new();
@@ -378,6 +411,18 @@ mod tests {
         let line = recipe().prompt_line();
         assert!(line.starts_with("\"recipe\": A dish to cook. Fields: ingredients (list), time (number, minutes)"));
         assert!(line.contains("status (choice: to try | cooked)"));
+    }
+
+    #[test]
+    fn prefix_lines_are_parsed_without_a_model() {
+        let types = [recipe()];
+        let (kind, title, fields) =
+            explicit("- recipe: Carbonara | time: 25 | Ingredients: eggs, pecorino | color: red", &types).unwrap();
+        assert_eq!((kind.as_str(), title.as_str()), ("recipe", "Carbonara"));
+        assert_eq!(Value::Object(fields), json!({"time":"25","ingredients":"eggs, pecorino"}));
+        assert!(explicit("Recipe:", &types).is_none());
+        assert!(explicit("Recipes are fun", &types).is_none());
+        assert!(explicit("Recipe: A\nmore text", &types).is_none());
     }
 
     #[test]

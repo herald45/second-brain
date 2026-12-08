@@ -1124,3 +1124,32 @@ fn declared_types_are_extracted_end_to_end() {
         hits.iter().map(|h| &h.title).collect::<Vec<_>>()
     );
 }
+
+#[test]
+fn declared_type_prefix_needs_no_model() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = cfg();
+    c.types = toml::from_str::<Config>(
+        "[[types]]\nname = \"book\"\nprefix = \"Book:\"\nfields = [{ name = \"author\" }, { name = \"rating\", type = \"number\", max = 5 }]\n",
+    )
+    .unwrap()
+    .types;
+    let b = Brain::open_with(d.path(), c, Provider::None, now()).unwrap();
+    write_journal(
+        &b,
+        "2026-11-07.md",
+        "# Sat\n\n- Book: Thinking in Systems | author: Donella Meadows | rating: 5\n\nBook: Bad | rating: 9\n",
+    );
+    let r = ingest::ingest_all(&b).unwrap();
+    assert_eq!(r.llm_calls, 0);
+    assert_eq!(r.rejected.len(), 1, "{:?}", r.rejected);
+    let props: String = b
+        .conn
+        .query_row(
+            "SELECT props FROM items JOIN entities e ON e.id=entity_id WHERE e.name='Thinking in Systems'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(props, r#"{"author":"Donella Meadows","rating":5.0}"#);
+}

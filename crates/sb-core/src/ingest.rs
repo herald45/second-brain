@@ -182,10 +182,24 @@ pub fn sync_file(brain: &Brain, path: &Path, rep: &mut IngestReport) -> Result<(
 
     // Deterministic pass.
     for (id, b) in &new_blocks {
-        let det = journal::explicit(&b.text, entry_date).map(|e| explicit_to_item(&tx, e)).transpose()?;
+        let declared = crate::types::explicit(&b.text, &brain.cfg.types).map(|(kind, title, fields)| Item::Custom {
+            b: 1,
+            kind,
+            title,
+            fields,
+            proj: None,
+            area: None,
+            theme: None,
+        });
+        let det = match declared {
+            Some(item) => Some(item),
+            None => journal::explicit(&b.text, entry_date).map(|e| explicit_to_item(&tx, e)).transpose()?,
+        };
         let status = if let Some(item) = det {
             let ids = [0, *id];
-            match memory::validate(item, 1, brain.today()) {
+            let checked = memory::validate(item, 1, brain.today())
+                .and_then(|i| memory::check_type(i, &brain.cfg.types, brain.today()));
+            match checked {
                 Ok(item) => {
                     let s = memory::apply(
                         &tx,
