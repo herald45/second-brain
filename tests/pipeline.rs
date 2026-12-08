@@ -1152,4 +1152,11 @@ fn declared_type_prefix_needs_no_model() {
         )
         .unwrap();
     assert_eq!(props, r#"{"author":"Donella Meadows","rating":5.0}"#);
+    let note = std::fs::read_to_string(b.vault().join("items/Books/Thinking in Systems.md")).unwrap();
+    assert!(note.contains("type: item\nitem_type: Book\n"), "{note}");
+    assert!(note.contains("| author | Donella Meadows |\n| rating | 5 |"), "{note}");
+    assert!(
+        note.contains("## Mentions\n- **2026-11-07** Thinking in Systems (book): author: Donella Meadows; rating: 5"),
+        "{note}"
+    );
 }
