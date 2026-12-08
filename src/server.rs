@@ -237,6 +237,7 @@ const ASSETS: &[(&str, &str, &str)] = &[
     ("/css/activity.css", include_str!("../web/css/activity.css"), CSS),
     ("/css/history.css", include_str!("../web/css/history.css"), CSS),
     ("/css/palette.css", include_str!("../web/css/palette.css"), CSS),
+    ("/css/collections.css", include_str!("../web/css/collections.css"), CSS),
     ("/js/core.js", include_str!("../web/js/core.js"), JS),
     ("/js/tasks.js", include_str!("../web/js/tasks.js"), JS),
     ("/js/today.js", include_str!("../web/js/today.js"), JS),
@@ -246,6 +247,7 @@ const ASSETS: &[(&str, &str, &str)] = &[
     ("/js/activity.js", include_str!("../web/js/activity.js"), JS),
     ("/js/history.js", include_str!("../web/js/history.js"), JS),
     ("/js/palette.js", include_str!("../web/js/palette.js"), JS),
+    ("/js/collections.js", include_str!("../web/js/collections.js"), JS),
     ("/js/main.js", include_str!("../web/js/main.js"), JS),
 ];
 
