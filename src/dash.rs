@@ -23,7 +23,7 @@ use ratatui::symbols::Marker;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::canvas::{Canvas, Circle, Line as CLine, Points};
 use ratatui::widgets::{
-    Block, BorderType, Borders, Clear, List, ListItem, ListState, Padding, Paragraph, Sparkline, Wrap,
+    Block, BorderType, Borders, Clear, HighlightSpacing, List, ListItem, ListState, Padding, Paragraph, Sparkline, Wrap,
 };
 use ratatui::{DefaultTerminal, Frame};
 use std::collections::{BTreeMap, HashMap};
@@ -121,6 +121,15 @@ fn RESOURCE() -> Color {
 fn SEL_BG() -> Color {
     tc(crate::theme::current().sel)
 }
+/// The selected row of any list: the selection colour, bold, with an accent bar.
+fn sel_style() -> Style {
+    Style::new().bg(SEL_BG()).add_modifier(Modifier::BOLD)
+}
+/// The accent bar only in the focused panel; elsewhere the same width stays blank.
+fn sel_mark(focused: bool) -> Span<'static> {
+    Span::styled(if focused { "▌ " } else { "  " }, Style::new().fg(ACCENT()))
+}
+
 /// Panels sit on a surface a step above the canvas, framed by a line barely
 /// lighter than the surface: blocks you can tell apart without heavy borders.
 #[allow(non_snake_case)]
@@ -2249,9 +2258,12 @@ fn draw_today(f: &mut Frame, brain: &Brain, app: &mut App, area: Rect) {
         );
         return;
     }
-    let mut list = List::new(day_list(&app.snap.today)).block(panel(&title, focused));
+    let mut list = List::new(day_list(&app.snap.today))
+        .block(panel(&title, focused))
+        .highlight_symbol(sel_mark(focused))
+        .highlight_spacing(HighlightSpacing::Always);
     if focused {
-        list = list.highlight_style(Style::new().bg(SEL_BG()));
+        list = list.highlight_style(sel_style());
     }
     f.render_stateful_widget(list, area, &mut app.today_list);
 }
@@ -2337,9 +2349,12 @@ fn draw_day(f: &mut Frame, brain: &Brain, app: &mut App, area: Rect) {
         return;
     }
     let items = day_list(&app.snap.day);
-    let mut list = List::new(items).block(panel(&title, focused));
+    let mut list = List::new(items)
+        .block(panel(&title, focused))
+        .highlight_symbol(sel_mark(focused))
+        .highlight_spacing(HighlightSpacing::Always);
     if focused {
-        list = list.highlight_style(Style::new().bg(SEL_BG()));
+        list = list.highlight_style(sel_style());
     }
     f.render_stateful_widget(list, area, &mut app.day);
 }
@@ -2422,9 +2437,9 @@ fn draw_tasks(f: &mut Frame, brain: &Brain, app: &mut App, area: Rect, finished:
             ListItem::new(Line::from(spans))
         })
         .collect();
-    let mut list = List::new(items).block(panel(&title, focused)).highlight_symbol("› ");
+    let mut list = List::new(items).block(panel(&title, focused)).highlight_symbol(sel_mark(focused));
     if focused {
-        list = list.highlight_style(Style::new().bg(SEL_BG()).add_modifier(Modifier::BOLD));
+        list = list.highlight_style(sel_style());
     }
     f.render_stateful_widget(list, area, if finished { &mut app.done } else { &mut app.tasks });
 }
@@ -2456,10 +2471,12 @@ fn draw_notes(f: &mut Frame, app: &mut App, area: Rect) {
             ]))
         })
         .collect();
-    let mut list =
-        List::new(items).block(panel(tr("notes récentes · Entrée ouvrir", "recent notes · Enter open"), focused));
+    let mut list = List::new(items)
+        .block(panel(tr("notes récentes · Entrée ouvrir", "recent notes · Enter open"), focused))
+        .highlight_symbol(sel_mark(focused))
+        .highlight_spacing(HighlightSpacing::Always);
     if focused {
-        list = list.highlight_style(Style::new().bg(SEL_BG()));
+        list = list.highlight_style(sel_style());
     }
     f.render_stateful_widget(list, area, &mut app.notes);
 }
@@ -2485,10 +2502,12 @@ fn draw_recent(f: &mut Frame, app: &mut App, area: Rect) {
             ]))
         })
         .collect();
-    let mut list =
-        List::new(items).block(panel(tr("récemment appris · Entrée ouvrir", "recently learned · Enter open"), focused));
+    let mut list = List::new(items)
+        .block(panel(tr("récemment appris · Entrée ouvrir", "recently learned · Enter open"), focused))
+        .highlight_symbol(sel_mark(focused))
+        .highlight_spacing(HighlightSpacing::Always);
     if focused {
-        list = list.highlight_style(Style::new().bg(SEL_BG()));
+        list = list.highlight_style(sel_style());
     }
     f.render_stateful_widget(list, area, &mut app.recent);
 }
@@ -2717,10 +2736,7 @@ fn draw_themes(f: &mut Frame, brain: &Brain, app: &mut App, body: Rect) {
         );
     } else {
         f.render_stateful_widget(
-            List::new(items)
-                .block(panel(&title, true))
-                .highlight_style(Style::new().bg(SEL_BG()).add_modifier(Modifier::BOLD))
-                .highlight_symbol("› "),
+            List::new(items).block(panel(&title, true)).highlight_style(sel_style()).highlight_symbol(sel_mark(true)),
             left,
             &mut app.tree,
         );
@@ -2788,8 +2804,8 @@ fn draw_undo(f: &mut Frame, brain: &Brain, app: &mut App) {
                 ),
                 true,
             ))
-            .highlight_style(Style::new().bg(SEL_BG()).add_modifier(Modifier::BOLD))
-            .highlight_symbol("› "),
+            .highlight_style(sel_style())
+            .highlight_symbol(sel_mark(true)),
         area,
         &mut app.history_list,
     );
@@ -3786,7 +3802,7 @@ fn draw_picker(f: &mut Frame, app: &mut App) {
         })
         .collect();
     f.render_stateful_widget(
-        List::new(items).highlight_style(Style::new().bg(SEL_BG())).highlight_symbol("› "),
+        List::new(items).highlight_style(sel_style()).highlight_symbol(sel_mark(true)),
         list_a,
         &mut p.state,
     );
@@ -4180,7 +4196,7 @@ fn draw_proj_picker(f: &mut Frame, app: &mut App) {
         })
         .collect();
     f.render_stateful_widget(
-        List::new(items).highlight_style(Style::new().bg(SEL_BG())).highlight_symbol("› "),
+        List::new(items).highlight_style(sel_style()).highlight_symbol(sel_mark(true)),
         list_a,
         &mut p.state,
     );
@@ -4387,7 +4403,7 @@ fn draw_themes_picker(f: &mut Frame, app: &mut App) {
         })
         .collect();
     f.render_stateful_widget(
-        List::new(items).highlight_style(Style::new().bg(SEL_BG()).add_modifier(Modifier::BOLD)).highlight_symbol("› "),
+        List::new(items).highlight_style(sel_style()).highlight_symbol(sel_mark(true)),
         list_a,
         st,
     );
