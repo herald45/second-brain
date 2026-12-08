@@ -134,27 +134,24 @@ impl Brain {
                 );
             }
         };
-        let jargon = if lang == "English" {
+        let english_terms = if lang == "English" {
             String::new()
         } else {
             format!(
-                " Technical jargon: keep in English the software, computing, security and AI terms that \
-                 practitioners actually say in English, even if a {lang} translation exists, e.g. garbage collector, linker, \
-                 loader, scheduler, debugger, profiler, stack, query planner, rendering engine, reverse shell, beaconing, \
-                 prompt, fine-tuning, framework, runtime, pipeline (in French: not ramasse-miettes, éditeur de liens, \
-                 ordonnanceur, débogueur, profileur, pile, planificateur de requêtes). But keep {lang} for words with a \
-                 natural everyday {lang} form (in French: moteur de recherche, algorithme de consensus, système distribué, \
-                 système de logs, noyau, modèle), and write correct {lang} grammar around English terms (in French: \
-                 « sa propre stack d'observabilité », « son propre garbage collector »). Acronyms, proper nouns and product \
-                 names stay as written (RLHF, SSRF, Splunk, Git)."
+                " Never translate English words: technical, computing, security and AI terms (debugger, profiler, \
+                 garbage collector, scheduler, stack, framework, runtime, pipeline, prompt, fine-tuning, LoRA, SIEM, \
+                 beaconing, reverse shell, point-and-click) and everyday English terms the writer uses (sales, churn, \
+                 startup, deadline, feedback, wishlist, newsletter) stay exactly as written, with correct {lang} \
+                 grammar around them (in French: « son propre debugger », « parler aux sales »). Acronyms, proper \
+                 nouns and product names stay as written (RLHF, SSRF, Splunk, Git)."
             )
         };
         format!(
-            "Write all generated text in {lang}: concept/idea titles, summaries and reasons, even when examples are \
-             in English; reuse existing names exactly. Grand theme and theme names may be in {lang} or English, \
-             whichever is the most natural name for that domain (an established English term such as \
-             Machine learning may stay in English); stay consistent with the existing taxonomy.{jargon} Never use em dashes or en dashes; \
-             use a plain hyphen \"-\", a comma or a colon instead."
+            "Language: write the labels you create (grand theme, theme and concept names, titles, link reasons, \
+             summaries of several notes) in {lang}; reuse existing names exactly. Never translate the writer's \
+             content: text taken from a note keeps the language it was written in (an English excerpt stays in \
+             English, a {lang} sentence stays in {lang}).{english_terms} Never use em dashes or en dashes; use a \
+             plain hyphen \"-\", a comma or a colon instead."
         )
     }
 
