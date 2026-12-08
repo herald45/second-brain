@@ -2246,8 +2246,6 @@ fn draw_board(f: &mut Frame, brain: &Brain, app: &mut App, body: Rect) {
     draw_day(f, brain, app, day_a);
 }
 
-
-
 fn day_list(items: &[DayItem]) -> Vec<ListItem<'static>> {
     items
         .iter()
@@ -2957,13 +2955,17 @@ fn draw_help(f: &mut Frame) {
             tr("journal · ingest · ingest et quitter · quitter", "journal · ingest · ingest and quit · quit"),
         ),
         ("", ""),
-        (tr("Graphe (5)", "Graph (5)"), ""),
+        (tr("Graphe (4)", "Graph (4)"), ""),
         ("hjkl  + -  0", tr("déplacer · zoom · recentrer", "pan · zoom · reset")),
         ("Tab  n N  i  b", tr("nœud suivant · voisins · entrer · retour", "next node · neighbours · dive · back")),
         ("/  t  Entrée", tr("trouver un nœud · titres · ouvrir la note", "find a node · labels · open the note")),
     ];
-    let area = centered(f.area(), 78, rows.len() as u16 + 2);
+    // Keys on the left, what every icon and colour means on the right.
+    let legend = help_legend();
+    let h = (rows.len().max(legend.len()) as u16 + 2).min(f.area().height.saturating_sub(2));
+    let area = centered(f.area(), 124.min(f.area().width.saturating_sub(2)), h);
     f.render_widget(Clear, area);
+    let [keys_a, legend_a] = Layout::horizontal([Constraint::Min(78), Constraint::Length(44)]).spacing(1).areas(area);
     let lines: Vec<Line> = rows
         .iter()
         .map(|(k, v)| {
@@ -2978,9 +2980,63 @@ fn draw_help(f: &mut Frame) {
         })
         .collect();
     f.render_widget(
-        Paragraph::new(lines).block(panel(tr("aide · une touche pour fermer", "help · any key to close"), true)),
-        area,
+        Paragraph::new(lines).block(panel(tr("touches · une touche pour fermer", "keys · any key to close"), true)),
+        keys_a,
     );
+    f.render_widget(Paragraph::new(legend).block(panel(tr("légende", "legend"), false)), legend_a);
+}
+
+/// What the dashboard's glyphs and colours mean, grouped by panel.
+fn help_legend() -> Vec<Line<'static>> {
+    let head =
+        |t: &str| Line::from(Span::styled(t.to_string(), Style::new().fg(ACCENT()).add_modifier(Modifier::BOLD)));
+    let row = |g: &str, c: Color, t: &str| {
+        Line::from(vec![
+            Span::styled(format!("  {g:<6}"), Style::new().fg(c).add_modifier(Modifier::BOLD)),
+            Span::styled(t.to_string(), Style::new().fg(MUTED())),
+        ])
+    };
+    let (ci, cc) = kind_icon("concept");
+    let (ii, ic) = kind_icon("idea");
+    let (ri, rc) = kind_icon("resource");
+    let (di, dc) = kind_icon("decision");
+    let (ai, ac) = kind_icon("area");
+    let (ti, tc) = kind_icon("theme");
+    let (pi, pc) = kind_icon("project");
+    let (gi, gc) = kind_icon("goal");
+    vec![
+        head(tr("Notes récentes", "Recent notes")),
+        row("▤", WARN(), tr("journal", "journal")),
+        row("◈", WARN(), tr("projet", "project")),
+        row("●", CONCEPT(), tr("note de savoir", "knowledge note")),
+        row("·", MUTED(), tr("élément (livre, recette…)", "item (book, recipe…)")),
+        row("7h 3d", FAINT(), tr("modifiée il y a…", "changed … ago")),
+        Line::from(""),
+        head(tr("Appris · thèmes · graphe", "Learned · themes · graph")),
+        row(ci, cc, tr("concept", "concept")),
+        row(ii, ic, tr("idée", "idea")),
+        row(ri, rc, tr("à explorer", "to explore")),
+        row(di, dc, tr("décision", "decision")),
+        row(ai, ac, tr("grand thème", "grand theme")),
+        row(ti, tc, tr("thème", "theme")),
+        row(pi, pc, tr("projet", "project")),
+        row(gi, gc, tr("objectif", "goal")),
+        Line::from(""),
+        head(tr("Tâches", "Tasks")),
+        row("●", DUE(), tr("priorité 1, urgente", "priority 1, urgent")),
+        row("●", WARN(), tr("priorité 2, importante", "priority 2, important")),
+        row("○", MUTED(), tr("priorité 3 ou 4", "priority 3 or 4")),
+        row(tr("titre", "title"), DUE(), tr("en retard", "late")),
+        row(tr("titre", "title"), WARN(), tr("à faire aujourd'hui", "due today")),
+        row("~2h", MUTED(), tr("estimation · projet à droite", "estimate · project on the right")),
+        row("✓ ✗", OK(), tr("faite · annulée (f)", "done · cancelled (f)")),
+        Line::from(""),
+        head(tr("Calendrier", "Calendar")),
+        row(" 8 ", ACCENT(), tr("aujourd'hui", "today")),
+        row("!", DUE(), tr("échéance ce jour-là", "deadline that day")),
+        row("+", SESSION(), tr("session de travail planifiée", "planned work session")),
+        row("•", SESSION(), tr("événement", "event")),
+    ]
 }
 
 fn draw_input(f: &mut Frame, app: &App) {
@@ -3053,7 +3109,7 @@ fn draw_input(f: &mut Frame, app: &App) {
 
 /// Render one frame as text, for checks without an interactive terminal.
 /// `view`: 1-3 the views, 4 command palette, 5 finished tasks, 6 undo history, 7 commands, 8 graph,
-/// 9 calendar range with the delete picker open (nothing is deleted).
+/// 9 calendar range with the delete picker open (nothing is deleted), 14 help and legend.
 pub fn preview(brain: &Brain, commands: Vec<(String, String, String)>, view: u8, w: u16, h: u16) -> Result<String> {
     let mut app = App::new(brain, commands);
     app.view = match view {
@@ -3099,6 +3155,9 @@ pub fn preview(brain: &Brain, commands: Vec<(String, String, String)>, view: u8,
     }
     if view == 6 {
         open_undo(brain, &mut app);
+    }
+    if view == 14 {
+        app.help = true;
     }
     let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, h))?;
     term.draw(|f| draw(f, brain, &mut app))?;
