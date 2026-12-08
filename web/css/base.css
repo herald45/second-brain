@@ -37,13 +37,13 @@
   --border-strong: #d3d1cb;
   --text: #2a2b2e;
   --text-2: #4a4c52;
-  --muted: #7c7e84;
+  --muted: #6a6c72;
   --accent: #6f6799;
   --accent-2: #5d5588;
   --accent-soft: rgba(111, 103, 153, .11);
-  --ok: #4d8b6a;
-  --warn: #a8782a;
-  --due: #b5534c;
+  --ok: #3f7558;
+  --warn: #8a5f1a;
+  --due: #a8463f;
   --info: #4f78a6;
   --shadow: 0 12px 32px rgba(40, 38, 30, .12);
   --heat-0: #e8e6e0; --heat-1: #d6d2e6; --heat-2: #b2abd0; --heat-3: #8a82b6; --heat-4: #645b93;
