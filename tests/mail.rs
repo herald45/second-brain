@@ -73,8 +73,12 @@ fn provider(log: Log) -> Provider {
             }
             if line == "</mail>" {
                 let (n, head) = current.take().unwrap();
-                let mut a =
-                    serde_json::json!({"m": n, "sum": format!("Summary {n} with private details"), "cat": "other"});
+                let mut a = serde_json::json!({
+                    "m": n,
+                    "sum": format!("Summary {n} with private details"),
+                    "cat": "other",
+                    "reply": format!("Bonjour,\n\nRéponse {n} : [à compléter]."),
+                });
                 if head.contains("Interview") {
                     a["cat"] = "jobs".into();
                     a["act"] = "confirm the slot".into();
@@ -175,6 +179,67 @@ fn sync_sorts_without_the_model() {
     let r = mail::sync_account(&brain, "perso", &mb).unwrap();
     assert!(r.resumed);
     assert_eq!(r.fetched, 0);
+}
+
+#[test]
+fn reply_drafts_are_created_in_the_thread_and_never_kept() {
+    let d = tempfile::tempdir().unwrap();
+    let log: Log = Arc::default();
+    let mut c = cfg("local");
+    c.accounts[0].services = vec!["mail".into(), "drafts".into()];
+    c.mail.signature = "Alex".into();
+    c.mail.drafts_skip_categories = vec!["courses".into()];
+    let brain = Brain::open_with(d.path(), c, provider(log), now()).unwrap();
+    let mb = mailbox();
+    mb.other_drafts.borrow_mut().push(second_brain::mail::gmail::DraftInfo {
+        subject: "Written by hand".into(),
+        created_ms: now().timestamp_millis(),
+    });
+    mail::sync_account(&brain, "perso", &mb).unwrap();
+    let r = mail::process_pending(&brain, &|_| Some(&mb as &dyn MailApi)).unwrap();
+    assert_eq!(r.llm_calls, 1, "the replies come with the sorting, in the same call");
+    let queued: Vec<String> = brain
+        .conn
+        .prepare("SELECT m.ext_id FROM mail_drafts d JOIN messages m ON m.id=d.message_id ORDER BY m.ext_id")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect();
+    assert_eq!(r.drafts, queued.len());
+    assert!(queued.contains(&"a7".to_string()), "{queued:?}");
+    // Skipped category, doubtful, private, watched, ignored and automatic mail: no draft.
+    for no in ["a1", "a2", "a3", "a4", "a8", "a9"] {
+        assert!(!queued.contains(&no.to_string()), "{no} got a draft");
+    }
+    assert!(mb.drafts.borrow().is_empty(), "nothing reaches Gmail before the push");
+
+    let p = mail::drafts::push_pending(&brain, &|_| Some(&mb as &dyn MailApi)).unwrap();
+    assert_eq!((p.created, p.failed), (queued.len(), 0));
+    let drafts = mb.drafts.borrow().clone();
+    let (orig, body) = drafts.iter().find(|(id, _)| id == "a7").unwrap();
+    assert_eq!(orig, "a7");
+    assert!(body.starts_with("Bonjour,") && body.ends_with("\n\nAlex"), "{body}");
+    assert_eq!(
+        one::<i64>(&brain, "SELECT count(*) FROM mail_drafts WHERE body IS NOT NULL"),
+        0,
+        "the text is erased once the draft exists"
+    );
+    assert_eq!(one::<i64>(&brain, "SELECT count(*) FROM actions WHERE kind='mail_draft'"), queued.len() as i64);
+    assert_eq!(mail::drafts::push_pending(&brain, &|_| Some(&mb as &dyn MailApi)).unwrap().created, 0);
+
+    // The day's drafts: Second Brain's, then the others, by subject only.
+    let (day, warnings) = mail::drafts::of_day(&brain, brain.today(), &|_| Some(&mb as &dyn MailApi)).unwrap();
+    assert!(warnings.is_empty());
+    assert!(day.iter().any(|d| d.by_app && d.subject == "Re: Interview invitation"));
+    assert!(day.iter().any(|d| !d.by_app && d.subject == "Written by hand"));
+    assert_eq!(day.iter().filter(|d| d.subject == "Re: Interview invitation").count(), 1);
+
+    // Without the drafts service, nothing is written.
+    let d2 = tempfile::tempdir().unwrap();
+    let plain = Brain::open_with(d2.path(), cfg("local"), provider(Arc::default()), now()).unwrap();
+    mail::sync_account(&plain, "perso", &mb).unwrap();
+    assert_eq!(mail::process_pending(&plain, &|_| Some(&mb as &dyn MailApi)).unwrap().drafts, 0);
 }
 
 #[test]

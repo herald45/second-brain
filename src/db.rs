@@ -403,6 +403,21 @@ CREATE TABLE note_fm(
   liens TEXT
 );
 "#,
+    r#"
+-- Reply drafts written during the mail pass and created in Gmail (never sent by the app).
+-- The text is kept only until the draft exists in Gmail.
+CREATE TABLE mail_drafts(
+  id INTEGER PRIMARY KEY,
+  message_id INTEGER NOT NULL UNIQUE REFERENCES messages(id) ON DELETE CASCADE,
+  account TEXT NOT NULL,
+  body TEXT,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','created','failed')),
+  ext_draft_id TEXT,
+  error TEXT,
+  created_at TEXT NOT NULL,
+  pushed_at TEXT
+);
+"#,
 ];
 
 pub fn open(path: &Path) -> Result<Connection> {

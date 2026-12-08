@@ -305,7 +305,8 @@ pub struct AccountConfig {
     pub id: String,
     /// Provider: `google` or `slack` (Slack: mail service only, read with a user token).
     pub kind: String,
-    /// What to use from it: `mail` (read only), `calendar` (busy times).
+    /// What to use from it: `mail` (read only), `calendar` (busy times), `drafts` (with
+    /// `mail`: reply drafts created in Gmail, never sent).
     pub services: Vec<String>,
     /// Free description shown in listings.
     pub label: String,
@@ -366,6 +367,10 @@ pub struct MailConfig {
     pub skip_suggestions: Vec<String>,
     /// Undated suggestions older than this many days are dropped from the queue.
     pub suggestion_days: i64,
+    /// Added at the end of every reply draft (accounts with the `drafts` service).
+    pub signature: String,
+    /// Categories for which no reply draft is written.
+    pub drafts_skip_categories: Vec<String>,
 }
 
 /// Built-in categories: low-importance bulk mail, and anything else.
@@ -513,6 +518,8 @@ impl Default for MailConfig {
             watch: vec![],
             skip_suggestions: vec![],
             suggestion_days: 21,
+            signature: String::new(),
+            drafts_skip_categories: vec![],
         }
     }
 }
@@ -610,7 +617,7 @@ impl RoutineConfig {
 
 pub const KIND_SLACK: &str = "slack";
 pub const ACCOUNT_KINDS: &[&str] = &["google", KIND_SLACK];
-pub const GOOGLE_SERVICES: &[&str] = &["mail", "calendar"];
+pub const GOOGLE_SERVICES: &[&str] = &["mail", "calendar", "drafts"];
 
 impl AccountConfig {
     pub fn validate(&self) -> Result<()> {
@@ -633,6 +640,9 @@ impl AccountConfig {
             if !GOOGLE_SERVICES.contains(&s.as_str()) {
                 bail!("account '{}': unknown service '{s}' (supported: {})", self.id, GOOGLE_SERVICES.join(", "));
             }
+        }
+        if self.uses("drafts") && !self.uses("mail") {
+            bail!("account '{}': the drafts service needs \"mail\" in services too", self.id);
         }
         Ok(())
     }
@@ -917,6 +927,10 @@ max_calls_per_pass = 6
 # (topics that are not yours); undated suggestions leave the queue after this many days.
 skip_suggestions = []
 suggestion_days = 21
+# Reply drafts (accounts with "drafts" in services): signature added at the end, and
+# categories for which no draft is written. Drafts are created in Gmail, never sent.
+signature = ""
+drafts_skip_categories = []
 
 # Sender domain or address -> project.
 [mail.projects]
@@ -947,7 +961,7 @@ suggestion_days = 21
 # [[accounts]]
 # id = "perso"
 # kind = "google"
-# services = ["mail"]
+# services = ["mail"]      # add "drafts" for reply drafts in Gmail (never sent)
 
 # Calendars of these accounts (the account needs "calendar" in its services).
 # Every listed calendar counts as busy time for the planner.

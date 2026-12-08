@@ -17,6 +17,12 @@ minor versions).
 - Slack accounts (`kind = "slack"`, read only): messages of your conversations
   go through the mail pipeline, so dated events found in Slack become calendar
   proposals at the next ingestion. See [docs/MAIL.md](docs/MAIL.md#slack-read-only).
+- `sb hello` (morning: the day, important items first with rule-based notes, at most
+  one model call, nothing written outside) and `sb bye` (evening pass, then every
+  calendar change, proposal and suggestion confirmed one by one; nothing sent).
+- Reply drafts (opt-in `"drafts"` service, `gmail.compose`): written with the mail
+  sorting, created in Gmail in the thread, never sent. See
+  [docs/MAIL.md](docs/MAIL.md#reply-drafts-optional).
 
 ### Changed
 

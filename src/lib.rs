@@ -15,6 +15,7 @@ pub mod config;
 pub mod connect;
 pub mod consolidate;
 pub mod daemon;
+pub mod daily;
 pub mod dash;
 pub mod dates;
 pub mod db;
