@@ -26,8 +26,8 @@ views.journal = async (params) => {
       <textarea class="editor" id="j-text" spellcheck="true"></textarea>
       <div class="editor-preview md" id="j-preview" hidden></div>
     </section>
-    <aside class="card cheats">
-      <h3>${esc(t("syntax"))}</h3>
+    <aside class="sec cheats">
+      <h2>${esc(t("syntax"))}</h2>
       <div class="sub">${esc(t("syntaxHint"))}</div>
       <dl>
         <dt>- [ ] Write report by Friday</dt><dd>task with a due date</dd>
@@ -68,7 +68,7 @@ views.journal = async (params) => {
     const btn = e.currentTarget; btn.disabled = true; btn.innerHTML = `<span class="spin"></span> ${esc(t("analyzing"))}`;
     try {
       const r = await api.job("ingest", { path: j.path });
-      $("#j-report").innerHTML = `<h3 style="margin-top:18px">${esc(t("lastRun"))}</h3><div class="report">
+      $("#j-report").innerHTML = `<h2 style="margin-top:20px">${esc(t("lastRun"))}</h2><div class="report">
         <div><b>${r.tasks_created + r.tasks_updated}</b><span>${esc(t("newTasks"))}</span></div>
         <div><b>${r.memories_created}</b><span>${esc(t("memories"))}</span></div>
         <div><b>${r.links_created}</b><span>${esc(t("links"))}</span></div>
