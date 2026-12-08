@@ -2,9 +2,10 @@
 
 Second Brain reads the mail of several Google accounts, sorts it into
 categories, raises alerts for watched senders, and suggests tasks and dated
-events. It **never sends, deletes, archives or labels mail**: the only scope
-asked is `gmail.readonly`, the code only makes GET requests, and the sorting
-lives in the local database.
+events. It **never sends, deletes, archives or labels mail**: the scope asked
+is `gmail.readonly`, the code only makes GET requests, and the sorting lives in
+the local database. One opt-in exception: [reply drafts](#reply-drafts-optional),
+created in Gmail and never sent.
 
 ## Accounts
 
@@ -190,6 +191,35 @@ subject_prefix = ["[news]"]
 list_id = ["news.example.edu"]
 # importance = "low"         # unimportant, never sent to the model
 ```
+
+## Reply drafts (optional)
+
+For an account with `"drafts"` in its services, the evening pass also writes a
+reply draft for the mail that needs an answer, **in the same model call as the
+sorting** (no extra call), and creates it in Gmail in the right thread. Nothing
+is ever sent: you read it in Gmail, then send or delete it. `sb bye` lists the
+day's drafts by subject.
+
+```toml
+[[accounts]]
+id = "perso"
+services = ["mail", "drafts"]
+
+[mail]
+signature = "Your Name"                     # added at the end of each draft
+drafts_skip_categories = ["lists"]          # never a draft for these categories
+```
+
+```sh
+sb account auth perso      # once more, to grant gmail.compose
+```
+
+- Google has no "drafts only" scope: `gmail.compose` would also allow sending.
+  The code only calls `POST /drafts`; it has no send path.
+- No draft for watched senders, newsletters, minimal or skipped categories,
+  low-importance mail, automatic senders (no-reply…), or mail you sent.
+- The draft text is kept in the database only until Gmail has it, then erased.
+  Each creation is logged (`sb log`); a failure is logged without its content.
 
 ## A short suggestion queue
 

@@ -93,6 +93,7 @@ Full cheatsheet (French): [docs/CHEATSHEET.md](docs/CHEATSHEET.md).
 | `sb ingest` | Process changed journals |
 | `sb tasks` · `sb task add "…"` | List / manage tasks |
 | `sb today` · `sb plan --apply` | Agenda · schedule work sessions |
+| `sb hello` · `sb bye` | Morning routine (the day, important items first, no write) · evening routine (evening pass, then you confirm each change) |
 | `sb search` · `sb ask` | Full-text search · questions about your notes |
 | `sb synth` · `sb connect` | AI syntheses · link related ideas |
 | `sb calendar auth` · `sb calendar sync` | Google Calendar & Tasks |
