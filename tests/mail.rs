@@ -62,6 +62,16 @@ type Log = Arc<Mutex<Vec<(String, String)>>>;
 fn provider(log: Log) -> Provider {
     Provider::Mock(Arc::new(move |req: &Request| {
         log.lock().unwrap().push((req.purpose.to_string(), req.prompt.clone()));
+        if req.purpose == "drafts" {
+            let drafts: Vec<serde_json::Value> = req
+                .prompt
+                .lines()
+                .filter_map(|l| l.strip_prefix("<mail m=\""))
+                .map(|rest| rest.split('"').next().unwrap().parse::<usize>().unwrap())
+                .map(|n| serde_json::json!({"m": n, "reply": format!("Bonjour,\n\nRéponse {n} : [à compléter].")}))
+                .collect();
+            return Ok(serde_json::json!({ "drafts": drafts }).to_string());
+        }
         let mut mails = vec![];
         let mut items = vec![];
         let mut current: Option<(usize, String)> = None;
@@ -77,7 +87,7 @@ fn provider(log: Log) -> Provider {
                     "m": n,
                     "sum": format!("Summary {n} with private details"),
                     "cat": "other",
-                    "reply": format!("Bonjour,\n\nRéponse {n} : [à compléter]."),
+                    "reply": true,
                 });
                 if head.contains("Interview") {
                     a["cat"] = "jobs".into();
@@ -189,7 +199,7 @@ fn reply_drafts_are_created_in_the_thread_and_never_kept() {
     c.accounts[0].services = vec!["mail".into(), "drafts".into()];
     c.mail.signature = "Alex".into();
     c.mail.drafts_skip_categories = vec!["courses".into()];
-    let brain = Brain::open_with(d.path(), c, provider(log), now()).unwrap();
+    let brain = Brain::open_with(d.path(), c, provider(log.clone()), now()).unwrap();
     let mb = mailbox();
     mb.other_drafts.borrow_mut().push(second_brain::mail::gmail::DraftInfo {
         subject: "Written by hand".into(),
@@ -197,7 +207,7 @@ fn reply_drafts_are_created_in_the_thread_and_never_kept() {
     });
     mail::sync_account(&brain, "perso", &mb).unwrap();
     let r = mail::process_pending(&brain, &|_| Some(&mb as &dyn MailApi)).unwrap();
-    assert_eq!(r.llm_calls, 1, "the replies come with the sorting, in the same call");
+    assert_eq!(r.llm_calls, 1, "the sorting only marks the mails to answer");
     let queued: Vec<String> = brain
         .conn
         .prepare("SELECT m.ext_id FROM mail_drafts d JOIN messages m ON m.id=d.message_id ORDER BY m.ext_id")
@@ -213,6 +223,15 @@ fn reply_drafts_are_created_in_the_thread_and_never_kept() {
         assert!(!queued.contains(&no.to_string()), "{no} got a draft");
     }
     assert!(mb.drafts.borrow().is_empty(), "nothing reaches Gmail before the push");
+    assert_eq!(one::<i64>(&brain, "SELECT count(*) FROM mail_drafts WHERE body IS NOT NULL"), 0);
+
+    // The replies: one call for all, bodies read again, wrapped as data.
+    let w = mail::drafts::write_pending(&brain, &|_| Some(&mb as &dyn MailApi)).unwrap();
+    assert_eq!((w.written, w.llm_calls), (queued.len(), 1));
+    let prompt = log.lock().unwrap().iter().rev().find(|(p, _)| p == "drafts").unwrap().1.clone();
+    assert!(prompt.contains("Please confirm a slot.") && !prompt.contains("> old"), "quoted text removed");
+    assert!(!prompt.contains("Confidential") && !prompt.contains("talent@bank.example"));
+    assert_eq!(mail::drafts::write_pending(&brain, &|_| Some(&mb as &dyn MailApi)).unwrap().llm_calls, 0);
 
     let p = mail::drafts::push_pending(&brain, &|_| Some(&mb as &dyn MailApi)).unwrap();
     assert_eq!((p.created, p.failed), (queued.len(), 0));

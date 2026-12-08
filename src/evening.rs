@@ -88,7 +88,13 @@ pub fn batch_with(
                 p.processed, p.llm_calls, p.suggestions
             ));
         }
-        // Reply drafts written by that pass (or left by an earlier one): created, never sent.
+        // Replies asked by that sorting (or left by an earlier pass): written in one
+        // call, then created as drafts, never sent.
+        let w = crate::mail::drafts::write_pending(brain, api_for)?;
+        if w.llm_calls > 0 {
+            msgs.push(format!("Evening pass: {} reply draft(s) written, {} model call(s)", w.written, w.llm_calls));
+        }
+        msgs.extend(w.warnings.into_iter().map(|x| format!("Evening pass: {x}")));
         let d = crate::mail::drafts::push_pending(brain, api_for)?;
         if d.created + d.failed > 0 {
             msgs.push(format!("Evening pass: {} reply draft(s) created in Gmail, {} failed", d.created, d.failed));

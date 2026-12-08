@@ -194,9 +194,11 @@ list_id = ["news.example.edu"]
 
 ## Reply drafts (optional)
 
-For an account with `"drafts"` in its services, the evening pass also writes a
-reply draft for the mail that needs an answer, **in the same model call as the
-sorting** (no extra call), and creates it in Gmail in the right thread. Nothing
+For an account with `"drafts"` in its services, the sorting marks the mail that
+needs an answer; the evening pass then writes the replies in **one batched call**
+(purpose `drafts`, with `provider.model_write` when set), each body read again and
+wrapped in `<mail>` as untrusted data, and creates them in Gmail in the right
+thread. Nothing
 is ever sent: you read it in Gmail, then send or delete it. `sb bye` lists the
 day's drafts by subject.
 
