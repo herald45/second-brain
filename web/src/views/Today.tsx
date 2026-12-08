@@ -1,5 +1,6 @@
 import type { AgendaEntry, Today } from "../api";
 import { useLoad } from "../useLoad";
+import TaskDone from "../TaskDone";
 
 // What `sb hello` shows, read from the server without syncing and without the model:
 // the important items first, then the agenda, deadlines and mail as counts (never a list).
@@ -96,6 +97,7 @@ export default function TodayView() {
                         {d.rel && <span className={d.late ? "bad" : ""}>{d.rel}</span>}
                         {d.project && <span className="pill">{d.project}</span>}
                       </div>
+                      <TaskDone id={d.id} version={d.version} onDone={reload} />
                     </div>
                   </div>
                 ))}

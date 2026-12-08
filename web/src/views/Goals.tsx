@@ -1,5 +1,6 @@
 import type { Goal } from "../api";
 import { useLoad } from "../useLoad";
+import TaskDone from "../TaskDone";
 
 // The files of vault/objectifs: each goal, its due date and its milestones, with the
 // state of the task made from each (the planner places them in the agenda).
@@ -69,6 +70,9 @@ export default function GoalsView() {
                           {m.status === "proposed" && <span>proposé</span>}
                           {m.task === null && m.status !== "done" && <span className="muted">pas encore lu</span>}
                         </div>
+                        {m.task !== null && m.version && (m.status === "open" || m.status === "proposed") && (
+                          <TaskDone id={m.task} version={m.version} onDone={reload} />
+                        )}
                       </div>
                     </li>
                   ))}

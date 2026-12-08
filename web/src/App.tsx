@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { ApiError, get, getToken, setToken } from "./api";
+import { ApiError, get, getToken, job, setToken } from "./api";
 import { flush, pending } from "./queue";
 import { flushAdds, pendingAdds } from "./padQueue";
 import TodayView from "./views/Today";
@@ -34,6 +34,28 @@ export default function App() {
   const [waiting, setWaiting] = useState(0);
   const [toDecide, setToDecide] = useState(0);
   const [authError, setAuthError] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshMsg, setRefreshMsg] = useState("");
+
+  // Pull second-herald (the vault) and read it again, without the model.
+  const refreshVault = async () => {
+    setRefreshing(true);
+    setRefreshMsg("");
+    try {
+      const r = await job("vault_refresh", {});
+      const res = r.result ?? {};
+      setRefreshMsg(
+        `${res.files_changed ?? 0} fichier(s) relu(s) · ${res.tasks_created ?? 0} tâche(s) créée(s)` +
+          ((res.messages as string[] | undefined)?.length ? ` · ${(res.messages as string[]).join(" · ")}` : ""),
+      );
+      window.dispatchEvent(new Event("sb-refresh"));
+      check();
+    } catch (e) {
+      setRefreshMsg(e instanceof Error ? e.message : "échec");
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   useEffect(() => {
     const on = () => setTab(fromHash());
@@ -108,6 +130,11 @@ export default function App() {
             {(t.id === "capture" || t.id === "pad") && waiting > 0 && <span className="badge warn">{waiting}</span>}
           </button>
         ))}
+        <button className="tab refresh" onClick={refreshVault} disabled={refreshing || !online} title="Récupère second-herald et relit tout, sans appel au modèle">
+          <span className="ico">{refreshing ? "…" : "⇣"}</span>
+          <span className="lbl">Actualiser le vault</span>
+        </button>
+        {refreshMsg && <div className="refresh-msg lbl">{refreshMsg}</div>}
         <div className="status">
           <span className={online ? "dot ok" : "dot off"} />
           <span className="lbl">{online ? "connecté" : "hors ligne"}</span>

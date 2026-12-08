@@ -30,6 +30,7 @@ fn task_row(brain: &Brain, x: &crate::tasks::TaskRow, today: NaiveDate) -> Value
         "due_label": x.due.map(|d| crate::evening::day_label(brain, d)),
         "rel": x.due.map(|d| daily::due_rel(d, today)),
         "late": x.due.is_some_and(|d| d < today),
+        "version": crate::api_workspace::task_version(brain, x.id).unwrap_or_default(),
     })
 }
 
@@ -67,20 +68,141 @@ pub fn today(brain: &Brain) -> Result<Value> {
     }))
 }
 
-/// What the evening plan would write (revision tasks, then focus sessions), and its
-/// version: applying checks it, so only what was shown is written.
-pub fn plan_preview(brain: &Brain) -> Result<(Vec<String>, String, bool, String)> {
-    let needs: Vec<String> = crate::agendas::revise::needs(brain)?.iter().map(|n| n.describe()).collect();
+/// One change of the evening plan the user may pick: a stable key, a group and a French line.
+pub struct PlanItem {
+    pub key: String,
+    pub group: &'static str,
+    pub text: String,
+}
+
+/// The evening plan as separate items (revision tasks, work sessions, routine blocks,
+/// cancellations), plus information lines (missed sessions, time not found). Past
+/// facts (missed sessions, routine blocks done) are not choices: they are recorded with
+/// any application.
+pub struct Plan {
+    pub needs: Vec<crate::agendas::revise::Need>,
+    pub diff: crate::planner::PlanDiff,
+    pub items: Vec<PlanItem>,
+    pub info: Vec<String>,
+}
+
+fn when(brain: &Brain, iv: &crate::planner::Iv) -> String {
+    let (s, e) = (brain.local(iv.start), brain.local(iv.end));
+    format!("{} {}-{}", crate::evening::day_label(brain, s.date_naive()), s.format("%H:%M"), e.format("%H:%M"))
+}
+
+fn need_key(n: &crate::agendas::revise::Need) -> String {
+    format!("need:{}", &sha256_hex(&n.describe())[..16])
+}
+
+pub fn plan(brain: &Brain) -> Result<Plan> {
+    use crate::agendas::revise::Need;
+    let needs = crate::agendas::revise::needs(brain)?;
     let diff = crate::planner::compute(brain)?;
-    let text = if diff.is_empty() { String::new() } else { crate::planner::diff_text(brain, &diff) };
-    let version = sha256_hex(&format!("{}\n{text}", needs.join("\n")));
-    Ok((needs, text, diff.is_empty(), version))
+    let mut items = vec![];
+    for n in &needs {
+        let text = match n {
+            Need::Create { title, due, minutes, .. } => format!(
+                "{title} (échéance {}, {})",
+                crate::evening::day_label(brain, *due),
+                crate::tasks::fmt_min(*minutes)
+            ),
+            Need::Redate { task, title, due } => {
+                format!(
+                    "#{task} {title} : échéance déplacée au {} (examen déplacé)",
+                    crate::evening::day_label(brain, *due)
+                )
+            }
+        };
+        items.push(PlanItem { key: need_key(n), group: "revision", text });
+    }
+    for (tid, iv) in &diff.create {
+        items.push(PlanItem {
+            key: format!("create:{tid}@{}", iv.start.timestamp()),
+            group: "session",
+            text: format!("{} : {}", when(brain, iv), crate::planner::task_title(brain, *tid)),
+        });
+    }
+    for (name, iv) in &diff.routine_create {
+        items.push(PlanItem {
+            key: format!("routine:{name}@{}", iv.start.timestamp()),
+            group: "routine",
+            text: format!("{} : {name}", when(brain, iv)),
+        });
+    }
+    for (id, why) in &diff.cancel {
+        items.push(PlanItem {
+            key: format!("cancel:{id}"),
+            group: "cancel",
+            text: format!("Retirer la session #{id} ({why})"),
+        });
+    }
+    for (id, why) in &diff.routine_cancel {
+        items.push(PlanItem {
+            key: format!("rcancel:{id}"),
+            group: "cancel",
+            text: format!("Retirer le bloc de routine #{id} ({why})"),
+        });
+    }
+    let mut info = vec![];
+    if !diff.missed.is_empty() {
+        info.push(format!("{} session(s) passée(s) non faite(s) : le travail sera replacé.", diff.missed.len()));
+    }
+    for (name, d, n) in &diff.routine_shortfall {
+        info.push(format!("{name} : {n} bloc(s) sans créneau libre autour du {}.", d.format("%d/%m")));
+    }
+    for (tid, m) in &diff.shortfall {
+        info.push(format!(
+            "#{tid} {} : {m} min non placées avant l'échéance.",
+            crate::planner::task_title(brain, *tid)
+        ));
+    }
+    Ok(Plan { needs, diff, items, info })
+}
+
+/// Apply only the chosen items of the plan. Every key must still be in the plan
+/// recomputed now: otherwise nothing is written (the plan changed since it was shown).
+/// Returns (revision tasks written, plan changes written).
+pub fn apply_plan(brain: &Brain, keys: &[String]) -> Result<(usize, usize)> {
+    let p = plan(brain)?;
+    let known: std::collections::HashSet<&str> = p.items.iter().map(|i| i.key.as_str()).collect();
+    if let Some(k) = keys.iter().find(|k| !known.contains(k.as_str())) {
+        anyhow::bail!("Le plan a changé depuis l'affichage ({k}). Recharge puis choisis de nouveau.");
+    }
+    let picked = |k: &str| keys.iter().any(|x| x == k);
+    let needs: Vec<_> = p.needs.iter().filter(|n| picked(&need_key(n))).cloned().collect();
+    let revised = if needs.is_empty() { 0 } else { crate::agendas::revise::apply(brain, &needs)? };
+    let d = p.diff;
+    let diff = crate::planner::PlanDiff {
+        create: d
+            .create
+            .into_iter()
+            .filter(|(t, iv)| picked(&format!("create:{t}@{}", iv.start.timestamp())))
+            .collect(),
+        cancel: d.cancel.into_iter().filter(|(id, _)| picked(&format!("cancel:{id}"))).collect(),
+        routine_create: d
+            .routine_create
+            .into_iter()
+            .filter(|(n, iv)| picked(&format!("routine:{n}@{}", iv.start.timestamp())))
+            .collect(),
+        routine_cancel: d.routine_cancel.into_iter().filter(|(id, _)| picked(&format!("rcancel:{id}"))).collect(),
+        // Facts about the past, recorded with any application.
+        missed: d.missed,
+        routine_done: d.routine_done,
+        ..Default::default()
+    };
+    let changes = diff.create.len() + diff.cancel.len() + diff.routine_create.len() + diff.routine_cancel.len();
+    if !diff.is_empty() {
+        crate::planner::apply(brain, &diff, "user")?;
+    }
+    Ok((revised, changes))
 }
 
 /// GET /v1/evening
 pub fn evening(brain: &Brain) -> Result<Value> {
     let today = brain.today();
-    let (needs, diff, empty, version) = plan_preview(brain)?;
+    let p = plan(brain)?;
+    let items: Vec<Value> = p.items.iter().map(|i| json!({"key": i.key, "group": i.group, "text": i.text})).collect();
     let proposals: Vec<Value> = crate::agendas::propose::pending(brain)?
         .iter()
         .map(|p| json!({"id": p.id, "origin": p.origin, "text": crate::agendas::propose::describe(brain, p)}))
@@ -100,11 +222,7 @@ pub fn evening(brain: &Brain) -> Result<Value> {
     let proposed: Vec<Value> = crate::tasks::open_tasks(brain)?
         .into_iter()
         .filter(|x| x.status == "proposed")
-        .map(|x| {
-            let mut v = task_row(brain, &x, today);
-            v["version"] = json!(crate::api_workspace::task_version(brain, x.id).unwrap_or_default());
-            v
-        })
+        .map(|x| task_row(brain, &x, today))
         .collect();
     let none = |_: &str| -> Option<&dyn crate::mail::gmail::MailApi> { None };
     let (drafts, _) = crate::mail::drafts::of_day(brain, today, &none)?;
@@ -123,7 +241,7 @@ pub fn evening(brain: &Brain) -> Result<Value> {
     Ok(json!({
         "date": today.to_string(),
         "label": crate::evening::day_label(brain, today),
-        "plan": {"needs": needs, "diff": diff, "empty": empty, "version": version},
+        "plan": {"items": items, "info": p.info},
         "proposals": proposals,
         "suggestions": suggestions,
         "proposed": proposed,
@@ -183,6 +301,7 @@ pub fn objectives(brain: &Brain) -> Result<Value> {
             }
             milestones.push(json!({
                 "title": t.title, "status": status, "task": task.as_ref().map(|x| x.0),
+                "version": task.as_ref().and_then(|x| crate::api_workspace::task_version(brain, x.0).ok()),
                 "due": due.map(|d| d.to_string()),
                 "due_label": due.map(|d| crate::evening::day_label(brain, d)),
                 "rel": due.filter(|_| status != "done").map(|d| daily::due_rel(d, today)),

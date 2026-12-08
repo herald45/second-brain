@@ -1,5 +1,5 @@
-import { useMemo, useState } from "react";
-import { job, type Evening } from "../api";
+import { useEffect, useMemo, useState } from "react";
+import { job, type Evening, type PlanItem } from "../api";
 import { useLoad } from "../useLoad";
 import { cap } from "./Today";
 
@@ -9,7 +9,7 @@ import { cap } from "./Today";
 // Drafts are only listed: nothing is ever sent.
 
 type Decision =
-  | { key: string; type: "plan"; title: string; body: string; version: string }
+  | { key: string; type: "plan"; title: string; items: PlanItem[]; info: string[] }
   | { key: string; type: "proposal"; id: number; title: string; origin: string }
   | { key: string; type: "suggestion"; id: number; title: string; from: string }
   | { key: string; type: "task"; id: number; title: string; version: string; sub: string };
@@ -27,16 +27,21 @@ export default function EveningView({ onChange }: { onChange: () => void }) {
   const [busy, setBusy] = useState(false);
   const [log, setLog] = useState<{ text: string; ok: boolean }[]>([]);
   const [counts, setCounts] = useState({ yes: 0, no: 0 });
+  // Plan items ticked (all by default, again after each reload).
+  const [ticked, setTicked] = useState<Set<string>>(new Set());
+  useEffect(() => setTicked(new Set(e?.plan.items.map((i) => i.key) ?? [])), [e]);
 
   const queue: Decision[] = useMemo(() => {
     if (!e) return [];
     const out: Decision[] = [];
-    if (!e.plan.empty || e.plan.needs.length > 0) {
-      const body = [
-        ...(e.plan.needs.length ? ["Révisions avant examen :", ...e.plan.needs.map((n) => "  + " + n)] : []),
-        ...(e.plan.diff ? [e.plan.diff.trim()] : []),
-      ].join("\n");
-      out.push({ key: `plan-${e.plan.version}`, type: "plan", title: "Appliquer ce plan ?", body, version: e.plan.version });
+    if (e.plan.items.length > 0) {
+      out.push({
+        key: `plan-${e.plan.items.map((i) => i.key).join(",")}`,
+        type: "plan",
+        title: "le plan",
+        items: e.plan.items,
+        info: e.plan.info,
+      });
     }
     for (const p of e.proposals) out.push({ key: `p${p.id}`, type: "proposal", id: p.id, title: p.text, origin: p.origin });
     for (const s of e.suggestions)
@@ -64,12 +69,13 @@ export default function EveningView({ onChange }: { onChange: () => void }) {
     setBusy(true);
     try {
       let r;
-      if (d.type === "plan") r = yes ? await job("evening_plan", { version: d.version }) : null;
+      if (d.type === "plan") r = yes ? await job("evening_plan", { keys: [...ticked] }) : null;
       else if (d.type === "proposal") r = await job(yes ? "agenda_accept" : "agenda_reject", { ids: [d.id] });
       else if (d.type === "suggestion") r = await job(yes ? "mail_accept" : "mail_reject", { ids: [d.id] });
       else r = await job("task_status", { id: d.id, version: d.version, status: yes ? "open" : "cancelled" });
       const msgs = (r?.result?.messages as string[] | undefined) ?? [];
-      setLog((l) => [{ text: `${yes ? "✔" : "✕"} ${short(d.title)}${msgs.length ? " — " + msgs.join(" · ") : ""}`, ok: true }, ...l]);
+      const what = d.type === "plan" ? `plan : ${ticked.size} élément(s) sur ${d.items.length}` : short(d.title);
+      setLog((l) => [{ text: `${yes ? "✔" : "✕"} ${what}${msgs.length ? " — " + msgs.join(" · ") : ""}`, ok: true }, ...l]);
       setCounts((c) => (yes ? { ...c, yes: c.yes + 1 } : { ...c, no: c.no + 1 }));
       if (d.type === "plan" && !yes) setLater(new Set(later).add(d.key));
       await reload();
@@ -119,10 +125,7 @@ export default function EveningView({ onChange }: { onChange: () => void }) {
             <article className="card decide" key={current.key}>
               <div className="eyebrow">{TYPE_LABEL[current.type]}</div>
               {current.type === "plan" ? (
-                <>
-                  <pre className="plan">{current.body}</pre>
-                  <div className="muted small">Rien n'est écrit avant ton oui.</div>
-                </>
+                <PlanChoice items={current.items} info={current.info} ticked={ticked} setTicked={setTicked} />
               ) : (
                 <div className="decide-title">{current.title}</div>
               )}
@@ -130,8 +133,12 @@ export default function EveningView({ onChange }: { onChange: () => void }) {
               {current.type === "proposal" && <div className="meta">depuis : {origin(current.origin)}</div>}
               {current.type === "task" && current.sub && <div className="meta">{current.sub}</div>}
               <div className="actions">
-                <button className="primary" disabled={busy} onClick={() => answer(current, true)}>
-                  {current.type === "plan" ? "Appliquer" : "Oui"}
+                <button
+                  className="primary"
+                  disabled={busy || (current.type === "plan" && ticked.size === 0)}
+                  onClick={() => answer(current, true)}
+                >
+                  {current.type === "plan" ? `Appliquer la sélection (${ticked.size})` : "Oui"}
                 </button>
                 <button className="danger" disabled={busy} onClick={() => answer(current, false)}>
                   {current.type === "plan" ? "Pas ce soir" : "Non"}
@@ -207,6 +214,66 @@ export default function EveningView({ onChange }: { onChange: () => void }) {
         </>
       )}
     </section>
+  );
+}
+
+const GROUPS: [PlanItem["group"], string][] = [
+  ["revision", "Révisions avant examen (tâches)"],
+  ["session", "Sessions de travail"],
+  ["routine", "Routines"],
+  ["cancel", "À retirer de l'agenda"],
+];
+
+function PlanChoice({
+  items,
+  info,
+  ticked,
+  setTicked,
+}: {
+  items: PlanItem[];
+  info: string[];
+  ticked: Set<string>;
+  setTicked: (s: Set<string>) => void;
+}) {
+  const toggle = (keys: string[], on: boolean) => {
+    const t = new Set(ticked);
+    for (const k of keys) if (on) t.add(k);
+    else t.delete(k);
+    setTicked(t);
+  };
+  return (
+    <div className="plan-choice">
+      <div className="muted small">Coche ce que tu veux écrire dans l'agenda. Le reste sera reproposé demain.</div>
+      {GROUPS.map(([g, label]) => {
+        const list = items.filter((i) => i.group === g);
+        if (list.length === 0) return null;
+        const keys = list.map((i) => i.key);
+        const all = keys.every((k) => ticked.has(k));
+        return (
+          <fieldset key={g} className="plan-group">
+            <legend>
+              <label>
+                <input type="checkbox" checked={all} onChange={(ev) => toggle(keys, ev.target.checked)} /> {label}{" "}
+                <span className="muted">({list.length})</span>
+              </label>
+            </legend>
+            {list.map((i) => (
+              <label key={i.key} className={`plan-item ${ticked.has(i.key) ? "" : "off"}`}>
+                <input type="checkbox" checked={ticked.has(i.key)} onChange={(ev) => toggle([i.key], ev.target.checked)} />
+                <span>{i.text}</span>
+              </label>
+            ))}
+          </fieldset>
+        );
+      })}
+      {info.length > 0 && (
+        <ul className="plan-info">
+          {info.map((x, n) => (
+            <li key={n}>{x}</li>
+          ))}
+        </ul>
+      )}
+    </div>
   );
 }
 

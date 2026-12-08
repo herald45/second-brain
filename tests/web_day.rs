@@ -79,7 +79,7 @@ fn evening_lists_what_waits_for_the_user() {
     let proposed = e["proposed"].as_array().unwrap();
     assert_eq!(proposed[0]["title"], "Préparer la réunion");
     assert_eq!(proposed[0]["version"].as_str().unwrap().len(), 64);
-    assert_eq!(e["plan"]["version"].as_str().unwrap().len(), 64);
+    assert!(e["plan"]["items"].is_array() && e["plan"]["info"].is_array());
     assert_eq!(e["drafts"].as_array().unwrap().len(), 0);
     assert_eq!(e["auto"]["after"], 7);
     assert!(e["synthesis"].is_null());
@@ -112,4 +112,26 @@ fn objectives_show_each_milestone_with_its_task() {
     assert_eq!(goals[1]["name"], "Projet flou");
     assert!(goals[1]["due"].is_null());
     assert_eq!(goals[1]["written_due"], "printemps 2027");
+}
+
+#[test]
+fn only_the_ticked_plan_items_are_written() {
+    let d = tempfile::tempdir().unwrap();
+    let b = brain(d.path());
+    // Two tasks long enough to need work sessions before their due date.
+    second_brain::tasks::add(&b, "Écrire le rapport 2026-12-11 ~2h").unwrap();
+    second_brain::tasks::add(&b, "Préparer la présentation 2026-12-11 ~2h").unwrap();
+    let p = second_brain::api_day::plan(&b).unwrap();
+    let sessions: Vec<_> = p.items.iter().filter(|i| i.group == "session").collect();
+    assert!(sessions.len() >= 2, "{:?}", p.items.iter().map(|i| &i.text).collect::<Vec<_>>());
+    let pick = vec![sessions[0].key.clone()];
+    let (_, changes) = second_brain::api_day::apply_plan(&b, &pick).unwrap();
+    assert_eq!(changes, 1);
+    let n: i64 = b.conn.query_row("SELECT count(*) FROM sessions WHERE status='planned'", [], |r| r.get(0)).unwrap();
+    assert_eq!(n, 1);
+    // The rest is proposed again next time.
+    let again = second_brain::api_day::plan(&b).unwrap();
+    assert!(again.items.iter().any(|i| i.group == "session"));
+    // A key no longer in the plan: nothing written.
+    assert!(second_brain::api_day::apply_plan(&b, &pick).is_err());
 }

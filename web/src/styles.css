@@ -950,3 +950,70 @@ textarea {
     min-width: 0;
   }
 }
+
+/* ---- Choices ---- */
+.task-done {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+  align-items: center;
+}
+button.mini {
+  padding: 2px 9px;
+  font-size: 0.78rem;
+  border-radius: 8px;
+}
+.plan-choice {
+  margin: 10px 0 4px;
+}
+.plan-group {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  margin: 10px 0 0;
+  padding: 6px 12px 10px;
+}
+.plan-group legend {
+  font-weight: 600;
+  font-size: 0.9rem;
+  padding: 0 6px;
+}
+.plan-item {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 5px 0;
+  font-size: 0.92rem;
+  cursor: pointer;
+}
+.plan-item.off span {
+  color: var(--ink-3);
+  text-decoration: line-through;
+}
+.plan-choice input[type="checkbox"] {
+  width: auto;
+  margin-top: 4px;
+  accent-color: var(--accent);
+}
+.plan-info {
+  margin: 10px 0 0;
+  padding-left: 18px;
+  color: var(--warn);
+  font-size: 0.85rem;
+}
+.refresh {
+  margin-top: 14px;
+  border-top: 1px solid var(--line) !important;
+  border-radius: 0 0 10px 10px;
+}
+.refresh-msg {
+  font-size: 0.78rem;
+  color: var(--ink-3);
+  padding: 4px 12px;
+}
+@media (max-width: 860px) {
+  .refresh,
+  .refresh-msg {
+    display: none;
+  }
+}

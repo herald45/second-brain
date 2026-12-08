@@ -33,6 +33,9 @@ export function useLoad<T>(route: string, keep: ((d: T) => T) | null = (d) => d)
 
   useEffect(() => {
     reload();
+    // "Actualiser depuis le vault" (App) asks every view to read again.
+    window.addEventListener("sb-refresh", reload);
+    return () => window.removeEventListener("sb-refresh", reload);
   }, [reload]);
 
   return { data, error, loading, stale, reload };

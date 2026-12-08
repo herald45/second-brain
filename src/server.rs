@@ -50,6 +50,7 @@ const KINDS: &[&str] = &[
     "agenda_add",
     "evening_plan",
     "pad_push",
+    "vault_refresh",
 ];
 
 /// Held until dropped, including when a process exits unexpectedly.
@@ -585,19 +586,36 @@ fn execute(mut brain: Brain, kind: &str, p: &Value) -> Result<Value> {
             json!({"text":preview,"version":version,"applied":flag(p,"apply")})
         }
         "evening_plan" => {
-            // What `sb bye` asks first: revision tasks, then the plan, exactly as shown.
-            let (_, _, empty, version) = crate::api_day::plan_preview(&brain)?;
-            ensure!(text(p, "version")? == version, "Plan changed. Reload it before applying.");
-            let needs = crate::agendas::revise::needs(&brain)?;
-            let revised = if needs.is_empty() { 0 } else { crate::agendas::revise::apply(&brain, &needs)? };
-            let diff = planner::compute(&brain)?;
-            if !diff.is_empty() {
-                planner::apply(&brain, &diff, "user")?;
-            }
-            if revised > 0 || !empty {
+            // The items of the evening plan the user ticked, nothing else.
+            let keys: Vec<String> = p
+                .get("keys")
+                .and_then(Value::as_array)
+                .context("missing keys")?
+                .iter()
+                .filter_map(|k| k.as_str().map(str::to_string))
+                .collect();
+            ensure!(!keys.is_empty(), "nothing chosen");
+            let (revised, changes) = crate::api_day::apply_plan(&brain, &keys)?;
+            if revised + changes > 0 {
                 push_plan(&brain, &mut messages, true)?;
             }
-            json!({"revised": revised, "applied": !empty})
+            json!({"revised": revised, "applied": changes})
+        }
+        "vault_refresh" => {
+            // Fetch what was written elsewhere (pull, commit, push of the vault), then read
+            // it without the model: the free text waits for the evening pass.
+            match crate::api_day::push_vault(&brain) {
+                Ok(Some(m)) => messages.push(m),
+                Ok(None) => messages.push("pas de scripts/sync.sh : vault lu tel quel".into()),
+                Err(e) => messages.push(format!("{e:#}")),
+            }
+            brain.llm_deferred = true;
+            let r = ingest::ingest_all(&brain)?;
+            if let Err(e) = crate::agendas::dedup::tidy(&brain) {
+                messages.push(format!("doublons : {e:#}"));
+            }
+            json!({"files_changed": r.files_changed, "tasks_created": r.stats.tasks_created,
+                   "tasks_updated": r.stats.tasks_updated, "warnings": r.warnings})
         }
         "pad_push" => {
             // Sort the bloc-notes now (tasks, ideas, questions, journal note), read the note
@@ -951,13 +969,12 @@ mod tests {
         assert_eq!(r["summary"], "Rien de nouveau.");
     }
     #[test]
-    fn evening_plan_applies_only_the_plan_that_was_shown() {
+    fn evening_plan_applies_only_the_ticked_items() {
         let (_home, brain) = fixture();
-        assert!(execute(brain, "evening_plan", &json!({"version": "old"})).is_err());
+        assert!(execute(brain, "evening_plan", &json!({"keys": []})).is_err());
         let (_home, brain) = fixture();
-        let (_, _, _, version) = crate::api_day::plan_preview(&brain).unwrap();
-        let r = execute(brain, "evening_plan", &json!({"version": version})).unwrap();
-        assert_eq!(r["revised"], 0);
+        let err = execute(brain, "evening_plan", &json!({"keys": ["create:1@0"]})).unwrap_err();
+        assert!(format!("{err:#}").contains("Le plan a changé"), "{err:#}");
     }
     #[test]
     fn completed_task_survives_reingesting_the_same_daily() {

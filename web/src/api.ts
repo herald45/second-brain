@@ -141,7 +141,7 @@ export interface DueTask {
   due_label: string | null;
   rel: string | null;
   late: boolean;
-  version?: string;
+  version: string;
 }
 export interface MailAction {
   category: string;
@@ -166,10 +166,15 @@ export interface Today {
   deadlines: DueTask[];
   mail: MailSummary;
 }
+export interface PlanItem {
+  key: string;
+  group: "revision" | "session" | "routine" | "cancel";
+  text: string;
+}
 export interface Evening {
   date: string;
   label: string;
-  plan: { needs: string[]; diff: string; empty: boolean; version: string };
+  plan: { items: PlanItem[]; info: string[] };
   proposals: { id: number; origin: string; text: string }[];
   suggestions: { id: number; kind: string; title: string; date: string | null; mail_subject: string }[];
   proposed: DueTask[];
@@ -183,6 +188,7 @@ export interface Milestone {
   title: string;
   status: "open" | "done" | "cancelled" | "proposed";
   task: number | null;
+  version: string | null;
   due: string | null;
   due_label: string | null;
   rel: string | null;
