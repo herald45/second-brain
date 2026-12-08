@@ -727,7 +727,6 @@ enum View {
     Board,
     Activity,
     Themes,
-    Commands,
     Graph,
 }
 
@@ -853,7 +852,6 @@ struct App {
     commands: Vec<(String, String)>,
     /// Full `--help` text per command, for the Commandes page.
     help_text: HashMap<String, String>,
-    cmd_list: ListState,
     graph: Option<TGraph>,
     gview: GView,
     pager: Option<Pager>,
@@ -919,7 +917,6 @@ impl App {
             palette: 0,
             commands: all,
             help_text,
-            cmd_list: ListState::default().with_selected(Some(0)),
             graph: None,
             gview: GView::default(),
             pager: None,
@@ -1435,8 +1432,7 @@ fn normal_key(term: &mut DefaultTerminal, brain: &Brain, app: &mut App, k: KeyEv
         KeyCode::Char('1') => app.view = View::Board,
         KeyCode::Char('2') => app.view = View::Activity,
         KeyCode::Char('3') => app.view = View::Themes,
-        KeyCode::Char('4') => app.view = View::Commands,
-        KeyCode::Char('5') => {
+        KeyCode::Char('4') => {
             app.ensure_graph(brain);
             app.view = View::Graph;
         }
@@ -1506,17 +1502,6 @@ fn view_key(term: &mut DefaultTerminal, brain: &Brain, app: &mut App, k: KeyEven
         _ => 0,
     };
     match app.view {
-        View::Commands => {
-            let n = app.commands.len();
-            if step != 0 {
-                move_sel(&mut app.cmd_list, n, step);
-            } else if k.code == KeyCode::Enter
-                && let Some((c, _)) = app.cmd_list.selected().and_then(|i| app.commands.get(i)).cloned()
-            {
-                app.mode = Mode::Command(format!("{c} "));
-                app.palette = 0;
-            }
-        }
         View::Graph => graph_key(term, brain, app, k)?,
         View::Activity => match k.code {
             KeyCode::Tab | KeyCode::Char(']' | 'l') => app.metric = (app.metric + 1) % app.snap.metrics.len().max(1),
@@ -1976,7 +1961,6 @@ fn draw(f: &mut Frame, brain: &Brain, app: &mut App) {
         View::Board => draw_board(f, brain, app, body),
         View::Activity => draw_activity(f, brain, app, body),
         View::Themes => draw_themes(f, brain, app, body),
-        View::Commands => draw_commands(f, app, body),
         View::Graph => draw_graph(f, brain, app, body),
     }
     draw_footer(f, app, foot);
@@ -2022,7 +2006,6 @@ fn draw_header(f: &mut Frame, brain: &Brain, app: &App, area: Rect) {
         (View::Board, tr("tableau de bord", "dashboard")),
         (View::Activity, tr("activité", "activity")),
         (View::Themes, tr("thèmes", "themes")),
-        (View::Commands, tr("commandes", "commands")),
         (View::Graph, tr("graphe", "graph")),
     ]
     .iter()
@@ -2751,13 +2734,7 @@ fn draw_help(f: &mut Frame) {
         (tr("Partout", "Everywhere"), ""),
         ("L", tr("anglais / français", "English / French")),
         ("T", tr("thème (aussi appliqué à nvim)", "theme (applied to nvim too)")),
-        (
-            "1 2 3 4 5",
-            tr(
-                "tableau de bord · activité · thèmes · commandes · graphe",
-                "dashboard · activity · themes · commands · graph",
-            ),
-        ),
+        ("1 2 3 4", tr("tableau de bord · activité · thèmes · graphe", "dashboard · activity · themes · graph")),
         ("Tab  Shift-Tab", tr("panneau suivant · précédent", "next · previous panel")),
         ("j k  gg G  ^d ^u", tr("se déplacer", "move")),
         (
@@ -2922,7 +2899,6 @@ pub fn preview(brain: &Brain, commands: Vec<(String, String, String)>, view: u8,
     app.view = match view {
         2 => View::Activity,
         3 => View::Themes,
-        7 => View::Commands,
         8 => View::Graph,
         _ => View::Board,
     };
@@ -3054,79 +3030,11 @@ fn toggle_lang(brain: &Brain, app: &mut App) {
     app.status = tr("tableau de bord en français", "dashboard in English").into();
 }
 
-fn cat_label(c: &str) -> &'static str {
-    match c {
-        "tableau de bord" => tr("tableau de bord", "dashboard"),
-        "capture et mémoire" => tr("capture et mémoire", "capture & memory"),
-        "tâches et agenda" => tr("tâches et agenda", "tasks & schedule"),
-        "google" => "google",
-        "connaissances" => tr("connaissances", "knowledge"),
-        _ => tr("système", "system"),
-    }
-}
-
 const CATEGORIES: [&str; 6] =
     ["tableau de bord", "capture et mémoire", "tâches et agenda", "google", "connaissances", "système"];
 
 fn sort_commands(cmds: &mut [(String, String)]) {
     cmds.sort_by_key(|(c, _)| (CATEGORIES.iter().position(|x| *x == category(c)).unwrap_or(9), c.clone()));
-}
-
-fn draw_commands(f: &mut Frame, app: &mut App, body: Rect) {
-    let [left, right] = Layout::horizontal([Constraint::Percentage(46), Constraint::Percentage(54)]).areas(body);
-    let mut items = vec![];
-    let mut last = "";
-    // Category headers are drawn inline as a dim prefix on the first command of each group.
-    for (c, d) in &app.commands {
-        let cat = category(c);
-        let head = if cat != last { format!("{:<20}", cat_label(cat)) } else { " ".repeat(20) };
-        last = cat;
-        items.push(ListItem::new(Line::from(vec![
-            Span::styled(head, Style::new().fg(ACCENT())),
-            Span::styled(format!("{c:<20}"), Style::new().fg(TEXT()).add_modifier(Modifier::BOLD)),
-            Span::styled(crate::util::truncate_chars(d, 60), Style::new().fg(MUTED())),
-        ])));
-    }
-    f.render_stateful_widget(
-        List::new(items)
-            .block(panel(&trf!("commandes ({})", "commands ({})", app.commands.len()), true))
-            .highlight_style(Style::new().bg(SEL_BG()))
-            .highlight_symbol("› "),
-        left,
-        &mut app.cmd_list,
-    );
-    let sel = app.cmd_list.selected().and_then(|i| app.commands.get(i));
-    let mut lines = vec![];
-    if let Some((c, d)) = sel {
-        lines.push(Line::from(Span::styled(format!(":{c}"), Style::new().fg(ACCENT()).add_modifier(Modifier::BOLD))));
-        lines.push(Line::from(Span::styled(d.clone(), Style::new().fg(TEXT()))));
-        lines.push(Line::from(""));
-        match app.help_text.get(c) {
-            Some(h) => {
-                for l in h.lines() {
-                    let st = if l.ends_with(':') && !l.starts_with(' ') {
-                        Style::new().fg(ACCENT())
-                    } else {
-                        Style::new().fg(MUTED())
-                    };
-                    lines.push(Line::from(Span::styled(l.to_string(), st)));
-                }
-            }
-            None => lines.push(Line::from(Span::styled(
-                tr("commande du tableau de bord", "dashboard command"),
-                Style::new().fg(MUTED()),
-            ))),
-        }
-        lines.push(Line::from(""));
-        lines.push(Line::from(Span::styled(
-            tr(
-                "Entrée : préparer la commande dans la barre « : », compléter puis Entrée pour lancer",
-                "Enter: prepare the command in the “:” bar, complete it, then Enter to run",
-            ),
-            Style::new().fg(FAINT()),
-        )));
-    }
-    f.render_widget(Paragraph::new(lines).block(panel(tr("aide", "help"), false)).wrap(Wrap { trim: false }), right);
 }
 
 // ---------------------------------------------------------------------------
