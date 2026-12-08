@@ -232,13 +232,15 @@ fn add_months(d: NaiveDate, n: i32) -> NaiveDate {
     NaiveDate::from_ymd_opt(y, m, d.day().min(last)).unwrap_or(d)
 }
 
-fn ago(t: SystemTime) -> String {
+/// Age as a compact tag for lists: "<1m", "12m", "7h", "3d", "5w".
+fn ago_short(t: SystemTime) -> String {
     let s = SystemTime::now().duration_since(t).map(|d| d.as_secs()).unwrap_or(0);
     match s {
-        0..=59 => tr("à l'instant", "just now").into(),
-        60..=3599 => trf!("il y a {} min", "{} min ago", s / 60),
-        3600..=86_399 => trf!("il y a {} h", "{} h ago", s / 3600),
-        _ => trf!("il y a {} j", "{} d ago", s / 86_400),
+        0..=59 => "<1m".into(),
+        60..=3599 => format!("{}m", s / 60),
+        3600..=86_399 => format!("{}h", s / 3600),
+        86_400..=1_209_599 => format!("{}d", s / 86_400),
+        _ => format!("{}w", s / 604_800),
     }
 }
 
@@ -1039,13 +1041,19 @@ impl App {
         s.finished = finished_tasks(brain)?;
         let item_sql = "coalesce((SELECT e.name FROM memory_entities me JOIN entities e ON e.id=me.entity_id
                                     WHERE me.memory_id=m.id LIMIT 1), '')";
-        s.recent = c
+        let recent: Vec<(String, String, String)> = c
             .prepare(&format!(
                 "SELECT m.kind, {item_sql}, m.content FROM memories m
                  WHERE m.status='active' AND m.kind IN ('knowledge','idea','resource','decision') ORDER BY m.id DESC LIMIT 30"
             ))?
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
             .collect::<rusqlite::Result<_>>()?;
+        // One line per concept or idea: its latest point stands for the others.
+        let mut seen = std::collections::HashSet::new();
+        s.recent = recent
+            .into_iter()
+            .filter(|(_, item, text)| seen.insert(if item.is_empty() { text.clone() } else { item.to_lowercase() }))
+            .collect();
         s.notes = recent_notes(brain, 40);
         s.metrics = metrics(c, en())?;
         s.tree = tree(c)?;
@@ -2530,9 +2538,10 @@ fn draw_notes(f: &mut Frame, app: &mut App, area: Rect) {
                 "knowledge" => ("●", CONCEPT()),
                 _ => ("·", MUTED()),
             };
-            let when = ago(n.modified);
-            let name = crate::util::truncate_chars(&n.name, w.saturating_sub(when.chars().count() + 6));
-            let pad = w.saturating_sub(name.chars().count() + when.chars().count() + 3);
+            // Short names and a compact age: the list is for recognising, not reading.
+            let when = ago_short(n.modified);
+            let name = crate::util::truncate_chars(&n.name, w.saturating_sub(when.chars().count() + 4).min(24));
+            let pad = w.saturating_sub(name.chars().count() + when.chars().count() + 2);
             ListItem::new(Line::from(vec![
                 Span::styled(format!("{glyph} "), Style::new().fg(col)),
                 Span::styled(name, Style::new().fg(TEXT())),
@@ -2559,15 +2568,14 @@ fn draw_recent(f: &mut Frame, app: &mut App, area: Rect) {
         .recent
         .iter()
         .map(|(kind, item, text)| {
+            // Only the name of what was learned; Enter opens the note with the details.
             let (icon, color) = kind_icon(kind);
-            let item = crate::util::truncate_chars(item, room / 2);
-            let rest = room.saturating_sub(item.chars().count() + 3);
+            let name = if item.trim().is_empty() { text.replace(['\n', '\r'], " ") } else { item.clone() };
             ListItem::new(Line::from(vec![
                 Span::styled(format!("{icon} "), Style::new().fg(color)),
-                Span::styled(format!("{item} "), Style::new().fg(TEXT())),
                 Span::styled(
-                    crate::util::truncate_chars(&text.replace(['\n', '\r'], " "), rest),
-                    Style::new().fg(MUTED()),
+                    crate::util::truncate_chars(name.trim(), room.saturating_sub(2).min(28)),
+                    Style::new().fg(TEXT()),
                 ),
             ]))
         })
