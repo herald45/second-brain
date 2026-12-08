@@ -154,6 +154,13 @@ enum Cmd {
         #[arg(long)]
         llm: bool,
     },
+    /// Morning routine: journals (no model), new mail and calendars (read only), then the
+    /// day: important items first (meetings, evaluations, presentations, deliverables)
+    Hello {
+        /// Rules only, without the one model call
+        #[arg(long)]
+        no_llm: bool,
+    },
     /// Process the bloc-notes now (vault/inbox/bloc-notes.md): only the text added since the last pass
     Pad,
     /// Evening recap now (no model): today's mail, calendar changes, tomorrow, what to prepare
@@ -561,6 +568,7 @@ fn run(cli: Cli) -> Result<()> {
             | Cmd::Task(_)
             | Cmd::Plan { apply: true }
             | Cmd::Briefing { .. }
+            | Cmd::Hello { .. }
             | Cmd::Session { .. }
             | Cmd::Calendar(_)
             | Cmd::Agenda(_)
@@ -956,6 +964,23 @@ fn run(cli: Cli) -> Result<()> {
             drop(sp);
             println!("{md}\nwritten to {}", p.display());
         }
+        Cmd::Hello { no_llm } => {
+            let mail_apis = connect_mail(&brain);
+            let agenda_apis = connect_agendas(&brain);
+            let mf =
+                |id: &str| mail_apis.as_ref().and_then(|a| a.get(id)).map(|g| g.as_ref() as &dyn mail::gmail::MailApi);
+            let af = |id: &str| agenda_apis.as_ref().and_then(|a| a.get(id)).map(|a| a as &dyn agendas::AgendaApi);
+            let sp = Spinner::start("Bonjour");
+            let r = second_brain::daily::hello(
+                &mut brain,
+                mail_apis.as_ref().map(|_| &mf as &mail::MailboxFor),
+                agenda_apis.as_ref().map(|_| &af as &agendas::AgendaFor),
+                !no_llm,
+            )?;
+            drop(sp);
+            print!("{}", r.markdown);
+            println!("\n{} model call(s) · nothing written outside", r.llm_calls);
+        }
         Cmd::Pad => {
             let r = second_brain::pad::evening(&brain)?;
             if r.is_empty() {
@@ -1317,6 +1342,34 @@ fn agenda_push(brain: &Brain) {
             }
         }
         Err(e) => eprintln!("warning: your calendars not updated: {e:#}"),
+    }
+}
+
+/// Connected mailboxes, or None (no account, or connection failed: a warning is printed).
+fn connect_mail(brain: &Brain) -> Option<mail::Mailboxes> {
+    if !brain.cfg.mail.enabled || mail::mail_accounts(brain).is_empty() {
+        return None;
+    }
+    match mail::connect_all(brain) {
+        Ok(a) => Some(a),
+        Err(e) => {
+            eprintln!("warning: mail not read: {e:#}");
+            None
+        }
+    }
+}
+
+/// Connected calendar accounts, or None (no account, or connection failed: a warning is printed).
+fn connect_agendas(brain: &Brain) -> Option<std::collections::HashMap<String, agendas::GoogleAgenda>> {
+    if agendas::agenda_accounts(brain).is_empty() {
+        return None;
+    }
+    match agendas::connect_all(brain) {
+        Ok(a) => Some(a),
+        Err(e) => {
+            eprintln!("warning: calendars not read: {e:#}");
+            None
+        }
     }
 }
 

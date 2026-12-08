@@ -207,10 +207,11 @@ pub fn generate(brain: &Brain, date: NaiveDate, use_llm: bool) -> Result<(PathBu
 
 /// Mail alerts (watched senders, last 48 h) and the number of answers awaited.
 pub fn mail_section(brain: &Brain) -> Result<String> {
+    let fr = brain.cfg.language.to_lowercase().starts_with("fr");
     let mut out = String::new();
     let alerts = crate::mail::alert_lines(brain, brain.now() - chrono::Duration::hours(48))?;
     if !alerts.is_empty() {
-        out.push_str("\n## Mail alerts\n");
+        out.push_str(if fr { "\n## Alertes mails\n" } else { "\n## Mail alerts\n" });
         for a in alerts {
             out.push_str(&format!("- {a}\n"));
         }
@@ -220,9 +221,13 @@ pub fn mail_section(brain: &Brain) -> Result<String> {
     let sugg: i64 =
         brain.conn.query_row("SELECT count(*) FROM mail_suggestions WHERE status='pending'", [], |r| r.get(0))?;
     if doubts + sugg > 0 {
-        out.push_str(&format!(
-            "\n## Mail to confirm\n- {doubts} mail(s) maybe unimportant, {sugg} suggestion(s) · `sb mail review`\n"
-        ));
+        out.push_str(&if fr {
+            format!(
+                "\n## Mails à confirmer\n- {doubts} mail(s) peut-être sans importance, {sugg} suggestion(s) · `sb mail review`\n"
+            )
+        } else {
+            format!("\n## Mail to confirm\n- {doubts} mail(s) maybe unimportant, {sugg} suggestion(s) · `sb mail review`\n")
+        });
     }
     Ok(out)
 }
@@ -309,8 +314,33 @@ pub fn notify(brain: &Brain, messages: &[String]) {
 }
 
 /// Do two titles share a topical word (ignoring generic event/task words)?
-fn shares_topic(a: &str, b: &str) -> bool {
+/// Do two titles share a topic word (generic words like "exam" or "réviser" left out)?
+pub(crate) fn shares_topic(a: &str, b: &str) -> bool {
     const GENERIC: &[&str] = &[
+        "examen",
+        "partiel",
+        "controle",
+        "contrôle",
+        "rendu",
+        "rendre",
+        "reunion",
+        "réunion",
+        "preparer",
+        "préparer",
+        "preparation",
+        "préparation",
+        "reviser",
+        "réviser",
+        "revision",
+        "révision",
+        "finir",
+        "terminer",
+        "travailler",
+        "oral",
+        "soutenance",
+        "presentation",
+        "présentation",
+        "entretien",
         "exam",
         "test",
         "deadline",
@@ -343,5 +373,7 @@ mod tests {
         assert!(super::shares_topic("Revise mathematics chapters 4-6", "Mathematics exam"));
         assert!(super::shares_topic("Study for maths", "Maths exam"));
         assert!(!super::shares_topic("Finish prototype", "Mathematics exam"));
+        assert!(super::shares_topic("Réviser la thermodynamique", "Partiel de thermodynamique"));
+        assert!(!super::shares_topic("Réviser l'anglais", "Partiel de thermodynamique"));
     }
 }

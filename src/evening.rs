@@ -82,6 +82,11 @@ pub fn batch(brain: &Brain) -> Result<(crate::ingest::IngestReport, Vec<String>)
     Ok((rep, msgs))
 }
 
+/// "mardi 8 décembre" (or "Tuesday 08 December"), as in the recap title.
+pub fn day_label(brain: &Brain, d: NaiveDate) -> String {
+    L { fr: brain.cfg.language.to_lowercase().starts_with("fr") }.day(d)
+}
+
 /// Path of the recap of `date`.
 pub fn path(brain: &Brain, date: NaiveDate) -> PathBuf {
     brain.vault().join(format!("summaries/evening/{date}.md"))
