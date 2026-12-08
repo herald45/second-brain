@@ -63,8 +63,11 @@ impl Default for Config {
 pub struct ProviderConfig {
     /// `claude` | `codex` | `anthropic-api` | `none`
     pub kind: String,
-    /// Model name passed to the provider (e.g. `haiku` for the Claude CLI).
+    /// Model name passed to the provider (e.g. `haiku` for the Claude CLI): sorting and extraction.
     pub model: String,
+    /// Model for writing (morning note, evening synthesis, reply drafts, syntheses):
+    /// see `inference::WRITE_PURPOSES`. Empty: `model` for everything.
+    pub model_write: String,
     pub timeout_secs: u64,
     /// Retries after a failed/malformed call (bounded; 0 disables retries).
     pub max_retries: u32,
@@ -79,6 +82,7 @@ impl Default for ProviderConfig {
         ProviderConfig {
             kind: "claude".into(),
             model: "haiku".into(),
+            model_write: String::new(),
             timeout_secs: 120,
             max_retries: 1,
             command: None,
@@ -843,6 +847,8 @@ default_project = ""
 # claude | codex | anthropic-api | none
 kind = "claude"
 model = "haiku"
+# Writing (morning note, evening synthesis, reply drafts, syntheses); empty: model above.
+# model_write = "sonnet"
 timeout_secs = 120
 max_retries = 1
 

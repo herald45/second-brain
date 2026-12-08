@@ -63,6 +63,18 @@ pub enum LlmError {
     Failed(String),
 }
 
+/// Full model ids for the API, which has no aliases.
+fn api_model(model: &str) -> String {
+    match model {
+        "haiku" => "claude-haiku-5-5".into(),
+        "sonnet" => "claude-sonnet-5-5".into(),
+        other => other.into(),
+    }
+}
+
+/// Purposes that write for the user (prose, not sorting): `provider.model_write`.
+pub const WRITE_PURPOSES: &[&str] = &["hello", "bye", "drafts", "briefing", "synth_day", "synth_week", "synth_month"];
+
 impl Provider {
     pub fn from_config(cfg: &ProviderConfig) -> Result<Provider> {
         let model = cfg.model.clone();
@@ -73,13 +85,25 @@ impl Provider {
                 // Claude aliases make no sense for codex: fall back to its default model.
                 model: if ["haiku", "sonnet", "opus"].contains(&model.as_str()) { String::new() } else { model },
             },
-            "anthropic-api" => Provider::AnthropicApi {
-                model: if model == "haiku" { "claude-haiku-5-5".into() } else { model },
-                key_env: cfg.api_key_env.clone(),
-            },
+            "anthropic-api" => Provider::AnthropicApi { model: api_model(&model), key_env: cfg.api_key_env.clone() },
             "none" | "" => Provider::None,
             other => anyhow::bail!("unknown provider kind '{other}'"),
         })
+    }
+
+    /// The same provider with another model (aliases resolved as in `from_config`).
+    pub fn with_model(&self, model: &str) -> Provider {
+        match self {
+            Provider::ClaudeCli { cmd, .. } => Provider::ClaudeCli { cmd: cmd.clone(), model: model.into() },
+            Provider::CodexCli { cmd, .. } => Provider::CodexCli {
+                cmd: cmd.clone(),
+                model: if ["haiku", "sonnet", "opus"].contains(&model) { String::new() } else { model.into() },
+            },
+            Provider::AnthropicApi { key_env, .. } => {
+                Provider::AnthropicApi { model: api_model(model), key_env: key_env.clone() }
+            }
+            other => other.clone(),
+        }
     }
 
     pub fn name(&self) -> &'static str {
@@ -343,6 +367,14 @@ pub fn no_long_dashes(s: &str) -> String {
 pub const NO_CACHE_PURPOSES: &[&str] = &["mail-watch"];
 
 pub fn call(ctx: &CallCtx, req: &Request) -> Result<Response, LlmError> {
+    let chosen;
+    let provider = if WRITE_PURPOSES.contains(&req.purpose) && !ctx.cfg.model_write.is_empty() {
+        chosen = ctx.provider.with_model(&ctx.cfg.model_write);
+        &chosen
+    } else {
+        ctx.provider
+    };
+    let ctx = &CallCtx { provider, workdir: ctx.workdir.clone(), ..*ctx };
     if !ctx.provider.available() {
         return Err(LlmError::Unavailable);
     }

@@ -128,6 +128,18 @@ the dedicated calendar by OAuth scope, honour `dry-run`/`auto`, and are undoable
 | `anthropic-api` | Messages API with `ANTHROPIC_API_KEY` | prompt only (not live-tested here) |
 | `none` | heuristic commitment extraction only | 0 |
 
+One model can sort and another write: `provider.model_write` (e.g. `"sonnet"`)
+is used for the writing purposes (`hello`, `bye`, `drafts`, `briefing`,
+`synth_*`), `provider.model` for everything else (sorting, extraction). Empty:
+`model` for all. Both count against the same `[budget]`.
+
+```toml
+[provider]
+kind = "claude"
+model = "haiku"          # sorting, extraction
+model_write = "sonnet"   # morning note, evening synthesis, reply drafts, syntheses
+```
+
 The CLI adapters use your existing CLI login; `sb` does not assume API access.
 Check that unattended use of your plan is allowed by your provider's terms; the
 daily budget (`[budget] max_calls_per_day`, `max_input_tokens_per_day`) caps usage,
