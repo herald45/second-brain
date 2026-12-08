@@ -1108,7 +1108,8 @@ impl App {
         self.status = match (cal, crate::daemon::sync_google(brain, be, changed)) {
             (Err(e), _) => trf!("Google Calendar : {e:#}", "Google Calendar: {e:#}"),
             (_, Err(e)) => trf!("Google : {e:#}", "Google: {e:#}"),
-            (Ok(_), Ok(m)) if m.is_empty() => tr("Google à jour", "Google up to date").into(),
+            // Up to date: the status bar's sync icon says it, no message needed.
+            (Ok(_), Ok(m)) if m.is_empty() => String::new(),
             (Ok(_), Ok(m)) => m.join(" · "),
         };
         self.ensure_month(brain, true);
@@ -2184,10 +2185,12 @@ fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
         };
         let help = tr(" ? aide ", " ? help ");
         let used: usize = spans.iter().map(|s| s.content.chars().count()).sum();
-        // Integrations speak only when something needs attention.
+        // Integrations: a sync icon, green when Google is connected and in sync; words only
+        // when something needs attention.
         let (google, gcol) = match (&app.google, &app.google_err) {
             (Some(_), Some(_)) => (tr("  google ✗ reconnecter ", "  google ✗ reconnect "), DUE()),
-            _ => ("", FAINT()),
+            (Some(_), None) => (" ⇅ ", OK()),
+            (None, _) => ("", FAINT()),
         };
         let (sync, scol) = match &app.sync {
             crate::sync::Status::Off | crate::sync::Status::Ok { .. } => (String::new(), FAINT()),
