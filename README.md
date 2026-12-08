@@ -16,6 +16,7 @@ Use it from the browser, the terminal or your editor, or build your own app on t
   <a href="#-how-it-works">How it works</a> •
   <a href="#-quick-start">Quick start</a> •
   <a href="#-make-it-yours">Make it yours</a> •
+  <a href="#%EF%B8%8F-your-own-item-types">Item types</a> •
   <a href="#-build-on-it">Build on it</a> •
   <a href="#-documentation">Docs</a>
 </p>
@@ -93,7 +94,7 @@ flowchart LR
 
 1. **Change detection.** Files are hashed, then split into blocks; only new or edited blocks move on.
 2. **Explicit syntax** is extracted by Rust. A block that is only syntax never reaches the model.
-3. **Extraction.** The rest of the note goes to the model in one call, together with a compact map of what the brain already knows, so it can reuse names and link new items to old ones. It returns typed items: task, deadline, knowledge, idea, resource, decision, event, profile, goal, project, link.
+3. **Extraction.** The rest of the note goes to the model in one call, together with a compact map of what the brain already knows, so it can reuse names and link new items to old ones. It returns typed items: task, deadline, knowledge, idea, resource, decision, event, profile, goal, project, link, plus any [item type you declare](#%EF%B8%8F-your-own-item-types).
 4. **Validation.** Rust checks names, dates and ranges, removes duplicates, updates existing tasks instead of creating new ones, and applies everything in one transaction.
 5. **Organisation.** Knowledge is placed in a small, stable tree (*grand theme › theme › item*). A reflection pass (`sb connect`) adds missing connections across the whole graph.
 6. **Planning.** A pure Rust scheduler places work sessions in your free time, by deadline and priority, and replans incrementally.
@@ -161,6 +162,7 @@ Full cheatsheet (French): [docs/CHEATSHEET.md](docs/CHEATSHEET.md).
 | `sb tasks` · `sb task add "…"` | List / manage tasks |
 | `sb today` · `sb plan --apply` | Agenda · schedule work sessions |
 | `sb search` · `sb ask` | Full-text search · questions about your notes |
+| `sb items [type]` | Items of your declared types |
 | `sb synth` · `sb connect` | Syntheses · link related ideas |
 | `sb graph` | Standalone HTML knowledge graph |
 | `sb undo` · `sb log` | Undo any change · activity log |
@@ -203,6 +205,30 @@ protected  = ["sun 00:00-24:00"]
 
 Optional integrations stay off until you set them up: Google Calendar & Tasks ([guide](docs/GOOGLE_CALENDAR.md)) and git journal sync for a phone ([guide](docs/SYNC.md)).
 
+### 🗂️ Your own item types
+
+Tasks, knowledge and ideas are built in. Anything else you want to track (books, recipes, clients, workouts, films…) is declared, not coded:
+
+```toml
+[[types]]
+name = "recipe"
+describe = "A dish cooked or to try, with what it needs."
+prefix = "Recipe:"   # optional explicit syntax, no model call
+fields = [
+  { name = "ingredients", type = "list" },
+  { name = "time", type = "number", describe = "minutes" },
+  { name = "verdict", type = "choice", choices = ["to try", "ok", "keeper"] },
+]
+```
+
+- **From prose:** *"Made a mushroom risotto: arborio, mushrooms, parmesan, white wine. About 40 minutes, a keeper."* becomes a recipe with every field filled by the model and checked by Rust (a wrong type or an unknown choice is rejected).
+- **Explicitly:** `Recipe: Carbonara | time: 25 | ingredients: eggs, pecorino` is parsed without any model call.
+- **Everywhere:** each item gets a note in `items/Recipes/`, a place in the theme tree and the graph, full-text search, `sb items recipe`, a sortable table in the web UI's *Collections*, and `GET /v1/items?type=recipe`. Later mentions complete the fields; every change can be undone.
+
+Field types: `text`, `number` (with `min` / `max`), `date`, `url`, `list`, `choice`, `bool`. Ready-made examples: [examples/types.toml](examples/types.toml).
+
+![Collections in the web UI](docs/web-collections.png)
+
 ---
 
 ## 🧱 Build on it
@@ -239,7 +265,7 @@ Ideas for what to build next are in the [roadmap](#-roadmap).
 
 ## 🗺️ Roadmap
 
-- Declarative item types (a schema file instead of a fixed set), so a brain can track recipes, clients or books natively.
+- Views per item type (calendar of dated fields, boards for `choice` fields) and editing items from the web UI.
 - More providers out of the box (OpenAI-compatible and local models) behind the same `Provider` interface.
 - Publish `sb-core` on crates.io and document its API.
 - Embeddings as an optional retrieval layer next to FTS5.
