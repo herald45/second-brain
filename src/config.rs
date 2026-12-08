@@ -307,10 +307,12 @@ impl Default for SyncConfig {
 pub struct AccountConfig {
     /// Short name used in commands and storage (letters, digits, `-`, `_`).
     pub id: String,
-    /// Provider: `google` or `slack` (Slack: mail service only, read with a user token).
+    /// Provider: `google`, `slack` (mail service only, read with a user token) or
+    /// `linkedin` (network service only: the member's own data, read only).
     pub kind: String,
     /// What to use from it: `mail` (read only), `calendar` (busy times), `drafts` (with
-    /// `mail`: reply drafts created in Gmail, never sent).
+    /// `mail`: reply drafts created in Gmail, never sent), `network` (LinkedIn: read
+    /// your own data through the data portability API).
     pub services: Vec<String>,
     /// Free description shown in listings.
     pub label: String,
@@ -620,8 +622,10 @@ impl RoutineConfig {
 }
 
 pub const KIND_SLACK: &str = "slack";
-pub const ACCOUNT_KINDS: &[&str] = &["google", KIND_SLACK];
+pub const KIND_LINKEDIN: &str = "linkedin";
+pub const ACCOUNT_KINDS: &[&str] = &["google", KIND_SLACK, KIND_LINKEDIN];
 pub const GOOGLE_SERVICES: &[&str] = &["mail", "calendar", "drafts"];
+pub const SERVICE_NETWORK: &str = "network";
 
 impl AccountConfig {
     pub fn validate(&self) -> Result<()> {
@@ -639,6 +643,12 @@ impl AccountConfig {
         }
         if self.kind != KIND_SLACK && !(self.channels.is_empty() && self.ignore_channels.is_empty()) {
             bail!("account '{}': channels and ignore_channels are for slack accounts", self.id);
+        }
+        if self.kind == KIND_LINKEDIN {
+            if self.services != [SERVICE_NETWORK] {
+                bail!("account '{}': a linkedin account only supports services = [\"{SERVICE_NETWORK}\"]", self.id);
+            }
+            return Ok(());
         }
         for s in &self.services {
             if !GOOGLE_SERVICES.contains(&s.as_str()) {
@@ -1032,6 +1042,22 @@ mod tests {
         assert!(twice.validate().is_err());
         let svc: Config = toml::from_str("[[accounts]]\nid = \"a\"\nservices = [\"fax\"]\n").unwrap();
         assert!(svc.validate().is_err());
+    }
+
+    #[test]
+    fn linkedin_accounts_use_the_network_service_only() {
+        let parse = |services: &str| {
+            toml::from_str::<Config>(&format!(
+                "[[accounts]]\nid = \"li\"\nkind = \"linkedin\"\nservices = {services}\n"
+            ))
+            .unwrap()
+            .validate()
+        };
+        parse("[\"network\"]").unwrap();
+        assert!(parse("[\"mail\"]").is_err());
+        assert!(parse("[\"network\", \"drafts\"]").is_err());
+        let google: Config = toml::from_str("[[accounts]]\nid = \"g\"\nservices = [\"network\"]\n").unwrap();
+        assert!(google.validate().is_err(), "network is for linkedin accounts");
     }
 
     #[test]

@@ -27,6 +27,7 @@ pub mod gtasks;
 pub mod inference;
 pub mod ingest;
 pub mod journal;
+pub mod linkedin;
 pub mod mail;
 pub mod memory;
 pub mod notes;
