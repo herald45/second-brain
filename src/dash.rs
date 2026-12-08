@@ -2810,6 +2810,13 @@ fn draw_activity(f: &mut Frame, brain: &Brain, app: &mut App, body: Rect) {
     );
 }
 
+struct Known {
+    kind: String,
+    about: String,
+    date: Option<String>,
+    text: String,
+}
+
 /// One entity, gathered for the Themes view's detail blocks.
 struct EntityInfo {
     kind: String,
@@ -2817,7 +2824,8 @@ struct EntityInfo {
     summary: Option<String>,
     path: Vec<String>,
     children: Vec<(String, String)>,
-    knows: Vec<String>,
+    /// (memory kind, entity it is about, date, text), newest first.
+    knows: Vec<Known>,
     links: Vec<(String, Option<String>)>,
 }
 
@@ -2865,16 +2873,155 @@ fn entity_info(brain: &Brain, id: i64) -> Option<EntityInfo> {
                UNION SELECT l.src, sub.depth + 1 FROM links l JOIN sub ON l.dst = sub.id
                WHERE l.relation IN ('part_of','in_theme','in_area') AND sub.depth < 2
              )
-             SELECT DISTINCT m.content FROM memories m JOIN memory_entities me ON me.memory_id=m.id
-             WHERE me.entity_id IN (SELECT id FROM sub) AND m.status='active' ORDER BY m.id DESC LIMIT 12",
+             SELECT m.kind, min(e.name), coalesce(m.occurred_on, date(m.recorded_at)), m.content
+             FROM memories m JOIN memory_entities me ON me.memory_id=m.id JOIN entities e ON e.id=me.entity_id
+             WHERE me.entity_id IN (SELECT id FROM sub) AND m.status='active'
+             GROUP BY m.id ORDER BY m.id DESC LIMIT 12",
         )
-        .and_then(|mut st| st.query_map([id], |r| r.get(0))?.collect())
+        .and_then(|mut st| {
+            st.query_map([id], |r| Ok(Known { kind: r.get(0)?, about: r.get(1)?, date: r.get(2)?, text: r.get(3)? }))?
+                .collect()
+        })
         .unwrap_or_default();
     let links = rows(
         "SELECT e.name, l.why FROM links l JOIN entities e ON e.id = CASE WHEN l.src=?1 THEN l.dst ELSE l.src END
          WHERE (l.src=?1 OR l.dst=?1) AND l.relation NOT IN ('part_of','in_theme','in_area') AND e.status='active'",
     );
     Some(EntityInfo { kind, name, summary, path, children, knows, links })
+}
+
+/// "What the brain knows" as a small Markdown document: one heading per item (icon,
+/// name, date), its points under it as indented paragraphs or numbered lists, with
+/// inline `code`, **bold**, _emphasis_ and [[links]] styled, wrapped with a hanging indent.
+fn knows_lines(knows: &[Known], width: usize) -> Vec<Line<'static>> {
+    let mut out: Vec<Line> = vec![];
+    if knows.is_empty() {
+        out.push(Line::from(Span::styled(tr("rien encore", "nothing yet"), Style::new().fg(MUTED()))));
+        return out;
+    }
+    // Group each item's points together, items in the order they were last touched.
+    let mut order: Vec<&str> = vec![];
+    for k in knows {
+        if !order.contains(&k.about.as_str()) {
+            order.push(&k.about);
+        }
+    }
+    let mut grouped: Vec<&Known> = knows.iter().collect();
+    grouped.sort_by_key(|k| order.iter().position(|a| *a == k.about).unwrap_or(usize::MAX));
+    let mut last_about: Option<&str> = None;
+    for k in grouped {
+        if last_about != Some(k.about.as_str()) {
+            if last_about.is_some() {
+                out.push(Line::from(""));
+            }
+            let (icon, col) = kind_icon(&k.kind);
+            let date = k.date.as_deref().map(|d| d.get(5..).unwrap_or(d).replace('-', "/")).unwrap_or_default();
+            let name = crate::util::truncate_chars(&k.about, width.saturating_sub(date.chars().count() + 4));
+            let pad = width.saturating_sub(name.chars().count() + date.chars().count() + 2);
+            out.push(Line::from(vec![
+                Span::styled(format!("{icon} "), Style::new().fg(col)),
+                Span::styled(name, Style::new().fg(TEXT()).add_modifier(Modifier::BOLD)),
+                Span::raw(" ".repeat(pad)),
+                Span::styled(date, Style::new().fg(FAINT())),
+            ]));
+            last_about = Some(k.about.as_str());
+        }
+        let text = k.text.replace(['\n', '\r'], " ");
+        match crate::util::split_list(&text) {
+            Some((intro, items)) => {
+                if !intro.is_empty() {
+                    out.extend(md_wrap(&intro, "  • ", "    ", width));
+                }
+                for (i, it) in items.iter().enumerate() {
+                    let n = format!("    {}. ", i + 1);
+                    let hang = " ".repeat(n.chars().count());
+                    out.extend(md_wrap(it, &n, &hang, width));
+                }
+            }
+            None => out.extend(md_wrap(&text, "  • ", "    ", width)),
+        }
+    }
+    out
+}
+
+/// Inline Markdown to styled spans: `code`, **bold**, _em_ / *em*, [[link]].
+fn md_spans(text: &str) -> Vec<(String, Style)> {
+    let base = Style::new().fg(TEXT());
+    let mut out: Vec<(String, Style)> = vec![];
+    let mut rest = text;
+    while !rest.is_empty() {
+        let next = ["`", "**", "[[", "_", "*"]
+            .iter()
+            .filter_map(|m| rest.find(m).map(|i| (i, *m)))
+            .min_by_key(|(i, m)| (*i, std::cmp::Reverse(m.len())));
+        let Some((i, m)) = next else {
+            out.push((rest.to_string(), base));
+            break;
+        };
+        let close = match m {
+            "[[" => "]]",
+            other => other,
+        };
+        let after = &rest[i + m.len()..];
+        // Emphasis markers only count at word boundaries, so snake_case stays as written.
+        let boundary = m.len() > 1 || m == "`" || i == 0 || !rest[..i].ends_with(|c: char| c.is_alphanumeric());
+        match after.find(close).filter(|e| *e > 0 && boundary) {
+            Some(e) => {
+                if i > 0 {
+                    out.push((rest[..i].to_string(), base));
+                }
+                let inner = &after[..e];
+                let style = match m {
+                    "`" => Style::new().fg(ACCENT()).bg(SEL_BG()),
+                    "**" => base.add_modifier(Modifier::BOLD),
+                    "[[" => Style::new().fg(ACCENT()).add_modifier(Modifier::UNDERLINED),
+                    _ => base.add_modifier(Modifier::ITALIC),
+                };
+                out.push((inner.to_string(), style));
+                rest = &after[e + close.len()..];
+            }
+            None => {
+                out.push((rest[..i + m.len()].to_string(), base));
+                rest = after;
+            }
+        }
+    }
+    // Text split around a marker that was not one (a_b) joins back into one span.
+    let mut merged: Vec<(String, Style)> = vec![];
+    for (t, st) in out {
+        match merged.last_mut() {
+            Some((prev, pst)) if *pst == st => prev.push_str(&t),
+            _ => merged.push((t, st)),
+        }
+    }
+    merged
+}
+
+/// Word-wrap styled inline Markdown to `width`, the first line after `first`, the
+/// following ones after `hang` (a hanging indent).
+fn md_wrap(text: &str, first: &str, hang: &str, width: usize) -> Vec<Line<'static>> {
+    let mut lines: Vec<Line> = vec![];
+    let mut cur: Vec<Span> = vec![Span::styled(first.to_string(), Style::new().fg(FAINT()))];
+    let mut used = first.chars().count();
+    for (chunk, style) in md_spans(text) {
+        for (wi, word) in chunk.split(' ').enumerate() {
+            let piece = if wi == 0 { word.to_string() } else { format!(" {word}") };
+            let len = piece.chars().count();
+            if used + len > width && used > hang.chars().count() {
+                lines.push(Line::from(std::mem::take(&mut cur)));
+                cur.push(Span::raw(hang.to_string()));
+                used = hang.chars().count();
+                let w = piece.trim_start().to_string();
+                used += w.chars().count();
+                cur.push(Span::styled(w, style));
+            } else {
+                used += len;
+                cur.push(Span::styled(piece, style));
+            }
+        }
+    }
+    lines.push(Line::from(cur));
+    lines
 }
 
 /// Themes: a search bar over the tree on the left; on the right the selected entry as
@@ -3016,34 +3163,9 @@ fn draw_themes(f: &mut Frame, brain: &Brain, app: &mut App, body: Rect) {
         head_a,
     );
 
-    let mut knows: Vec<Line> = vec![];
-    for m in &e.knows {
-        match crate::util::split_list(m) {
-            Some((intro, items)) => {
-                if !intro.is_empty() {
-                    knows.push(Line::from(vec![
-                        Span::styled("• ", Style::new().fg(ACCENT())),
-                        Span::styled(intro, Style::new().fg(TEXT())),
-                    ]));
-                }
-                for (i, it) in items.iter().enumerate() {
-                    knows.push(Line::from(Span::styled(format!("  {}. {it}", i + 1), Style::new().fg(TEXT()))));
-                }
-            }
-            None => knows.push(Line::from(vec![
-                Span::styled("• ", Style::new().fg(ACCENT())),
-                Span::styled(m.clone(), Style::new().fg(TEXT())),
-            ])),
-        }
-        knows.push(Line::from(""));
-    }
-    if knows.is_empty() {
-        knows.push(Line::from(Span::styled(tr("rien encore", "nothing yet"), Style::new().fg(MUTED()))));
-    }
+    let knows = knows_lines(&e.knows, knows_a.width.saturating_sub(4) as usize);
     f.render_widget(
-        Paragraph::new(knows)
-            .block(panel(tr("ce que le cerveau sait", "what the brain knows"), false))
-            .wrap(Wrap { trim: false }),
+        Paragraph::new(knows).block(panel(tr("ce que le cerveau sait", "what the brain knows"), false)),
         knows_a,
     );
 
@@ -4856,6 +4978,19 @@ fn draw_themes_picker(f: &mut Frame, app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inline_markdown_is_styled_but_snake_case_is_not() {
+        let spans = md_spans("Use `EXPLAIN` with **care**, see [[Postgres]]; a_b stays _as is_.");
+        let texts: Vec<&str> = spans.iter().map(|(t, _)| t.as_str()).collect();
+        assert_eq!(texts, ["Use ", "EXPLAIN", " with ", "care", ", see ", "Postgres", "; a_b stays ", "as is", "."]);
+        assert!(spans[3].1.add_modifier.contains(Modifier::BOLD));
+        assert!(spans[5].1.add_modifier.contains(Modifier::UNDERLINED));
+        assert!(spans[7].1.add_modifier.contains(Modifier::ITALIC));
+        let wrapped = md_wrap("one two three four five six", "  • ", "    ", 14);
+        let text: Vec<String> = wrapped.iter().map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect()).collect();
+        assert_eq!(text, ["  • one two", "    three four", "    five six"]);
+    }
 
     #[test]
     fn args_months_and_streaks() {
