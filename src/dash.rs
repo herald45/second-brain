@@ -876,6 +876,9 @@ struct App {
     notes: ListState,
     recent: ListState,
     tree: ListState,
+    /// Themes view: the search text, and whether keys go to the search bar.
+    tree_filter: String,
+    tree_typing: bool,
     history_list: ListState,
     done: ListState,
     today_list: ListState,
@@ -942,6 +945,8 @@ impl App {
             notes: ListState::default(),
             recent: ListState::default(),
             tree: ListState::default(),
+            tree_filter: String::new(),
+            tree_typing: false,
             history_list: ListState::default(),
             done: ListState::default(),
             today_list: ListState::default(),
@@ -1445,6 +1450,32 @@ fn entity_note(brain: &Brain, name: &str) -> Option<PathBuf> {
 }
 
 fn normal_key(term: &mut DefaultTerminal, brain: &Brain, app: &mut App, k: KeyEvent) -> Result<()> {
+    // Themes: `/` types in the search bar; Enter keeps the filter, Esc clears it.
+    if app.view == View::Themes && app.tree_typing {
+        match k.code {
+            KeyCode::Esc => {
+                app.tree_filter.clear();
+                app.tree_typing = false;
+            }
+            KeyCode::Enter | KeyCode::Down | KeyCode::Tab => app.tree_typing = false,
+            KeyCode::Backspace => {
+                app.tree_filter.pop();
+            }
+            KeyCode::Char(c) => app.tree_filter.push(c),
+            _ => {}
+        }
+        app.tree.select((!visible_tree(app).is_empty()).then_some(0));
+        return Ok(());
+    }
+    if app.view == View::Themes && k.code == KeyCode::Char('/') {
+        app.tree_typing = true;
+        return Ok(());
+    }
+    if app.view == View::Themes && k.code == KeyCode::Esc && !app.tree_filter.is_empty() {
+        app.tree_filter.clear();
+        app.tree.select(Some(0));
+        return Ok(());
+    }
     let g = std::mem::take(&mut app.pending_g);
     let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
     // `a` on the calendar adds an event on the selected day (elsewhere: a task).
@@ -1555,10 +1586,16 @@ fn view_key(term: &mut DefaultTerminal, brain: &Brain, app: &mut App, k: KeyEven
             _ => {}
         },
         View::Themes => {
+            let visible = visible_tree(app);
             if step != 0 {
-                move_sel(&mut app.tree, app.snap.tree.len(), step);
+                move_sel(&mut app.tree, visible.len(), step);
             } else if k.code == KeyCode::Enter
-                && let Some(name) = app.tree.selected().and_then(|i| app.snap.tree.get(i)).map(|r| r.name.clone())
+                && let Some(name) = app
+                    .tree
+                    .selected()
+                    .and_then(|i| visible.get(i))
+                    .and_then(|i| app.snap.tree.get(*i))
+                    .map(|r| r.name.clone())
                 && let Some(p) = entity_note(brain, &name)
             {
                 open_in_editor(term, brain, app, p)?;
@@ -2773,20 +2810,110 @@ fn draw_activity(f: &mut Frame, brain: &Brain, app: &mut App, body: Rect) {
     );
 }
 
+/// One entity, gathered for the Themes view's detail blocks.
+struct EntityInfo {
+    kind: String,
+    name: String,
+    summary: Option<String>,
+    path: Vec<String>,
+    children: Vec<(String, String)>,
+    knows: Vec<String>,
+    links: Vec<(String, Option<String>)>,
+}
+
+fn entity_info(brain: &Brain, id: i64) -> Option<EntityInfo> {
+    let c = &brain.conn;
+    let (kind, name, summary) = c
+        .query_row("SELECT kind, name, summary FROM entities WHERE id=?1", [id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?))
+        })
+        .ok()?;
+    let rows = |sql: &str| -> Vec<(String, Option<String>)> {
+        c.prepare(sql)
+            .and_then(|mut st| st.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
+            .unwrap_or_default()
+    };
+    // Breadcrumb: up through theme and grand theme.
+    let mut path = vec![];
+    let mut cur = id;
+    for _ in 0..3 {
+        let up: Option<(i64, String)> = c
+            .query_row(
+                "SELECT e.id, e.name FROM links l JOIN entities e ON e.id=l.dst
+                 WHERE l.src=?1 AND l.relation IN ('in_theme','in_area','part_of') AND e.status='active' LIMIT 1",
+                [cur],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .ok();
+        let Some((up_id, up_name)) = up else { break };
+        path.insert(0, up_name);
+        cur = up_id;
+    }
+    let children = rows(
+        "SELECT e.kind, e.name FROM links l JOIN entities e ON e.id=l.src
+         WHERE l.dst=?1 AND l.relation IN ('part_of','in_theme','in_area') AND e.status='active'
+         ORDER BY e.kind='theme' DESC, e.name",
+    )
+    .into_iter()
+    .map(|(k, n)| (k, n.unwrap_or_default()))
+    .collect();
+    let knows = c
+        .prepare(
+            "SELECT m.content FROM memories m JOIN memory_entities me ON me.memory_id=m.id
+             WHERE me.entity_id=?1 AND m.status='active' ORDER BY m.id DESC LIMIT 12",
+        )
+        .and_then(|mut st| st.query_map([id], |r| r.get(0))?.collect())
+        .unwrap_or_default();
+    let links = rows(
+        "SELECT e.name, l.why FROM links l JOIN entities e ON e.id = CASE WHEN l.src=?1 THEN l.dst ELSE l.src END
+         WHERE (l.src=?1 OR l.dst=?1) AND l.relation NOT IN ('part_of','in_theme','in_area') AND e.status='active'",
+    );
+    Some(EntityInfo { kind, name, summary, path, children, knows, links })
+}
+
+/// Themes: a search bar over the tree on the left; on the right the selected entry as
+/// a header (name, kind, place in the tree, counts) above what the brain knows about it,
+/// what it contains and what it connects to.
 fn draw_themes(f: &mut Frame, brain: &Brain, app: &mut App, body: Rect) {
-    let [left, right] = Layout::horizontal([Constraint::Percentage(42), Constraint::Percentage(58)]).areas(body);
-    let items: Vec<ListItem> = app
-        .snap
-        .tree
+    let [left, right] =
+        Layout::horizontal([Constraint::Percentage(36), Constraint::Percentage(64)]).spacing(1).areas(body);
+    let [search_a, tree_a] = Layout::vertical([Constraint::Length(3), Constraint::Min(5)]).spacing(1).areas(left);
+
+    // Search bar.
+    let typing = app.tree_typing;
+    let block = panel(tr("chercher", "search"), typing);
+    let line = if app.tree_filter.is_empty() && !typing {
+        Line::from(vec![
+            Span::styled("⌕ ", Style::new().fg(MUTED())),
+            Span::styled(tr("/ pour filtrer les thèmes", "/ to filter themes"), Style::new().fg(FAINT())),
+        ])
+    } else {
+        Line::from(vec![
+            Span::styled("⌕ ", Style::new().fg(ACCENT())),
+            Span::styled(app.tree_filter.clone(), Style::new().fg(TEXT())),
+            Span::styled(if typing { "▏" } else { "" }, Style::new().fg(ACCENT())),
+        ])
+    };
+    f.render_widget(Paragraph::new(line).block(block), search_a);
+
+    // Tree, filtered; guides show depth.
+    let visible = visible_tree(app);
+    let q = crate::util::normalize(app.tree_filter.trim());
+    let items: Vec<ListItem> = visible
         .iter()
-        .map(|r| {
+        .map(|&i| {
+            let r = &app.snap.tree[i];
             let (glyph, color) = kind_icon(&r.kind);
+            let hit = !q.is_empty() && crate::util::normalize(&r.name).contains(&q);
             let mut name_style = Style::new().fg(if r.depth == 0 { color } else { TEXT() });
-            if r.depth == 0 {
+            if r.depth == 0 || hit {
                 name_style = name_style.add_modifier(Modifier::BOLD);
             }
+            if hit {
+                name_style = name_style.fg(ACCENT());
+            }
             let mut spans = vec![
-                Span::raw("  ".repeat(r.depth as usize)),
+                Span::styled("│ ".repeat(r.depth as usize), Style::new().fg(LINE())),
                 Span::styled(format!("{glyph} "), Style::new().fg(color)),
                 Span::styled(r.name.clone(), name_style),
             ];
@@ -2796,40 +2923,194 @@ fn draw_themes(f: &mut Frame, brain: &Brain, app: &mut App, body: Rect) {
             ListItem::new(Line::from(spans))
         })
         .collect();
-    let title = trf!(
-        "thèmes · {} grands thèmes",
-        "themes · {} grand themes",
-        app.snap.tree.iter().filter(|r| r.depth == 0).count()
-    );
+    let areas = app.snap.tree.iter().filter(|r| r.depth == 0).count();
+    let title = if q.is_empty() {
+        trf!("thèmes · {} grands thèmes", "themes · {} grand themes", areas)
+    } else {
+        trf!("thèmes · {} résultats", "themes · {} matches", visible.len())
+    };
+    let focused = !typing;
     if items.is_empty() {
+        let msg = if q.is_empty() {
+            tr("pas encore de thèmes · écris (:e) puis :w", "no themes yet · write (:e) then :w")
+        } else {
+            tr("rien ne correspond · Échap pour effacer", "no match · Esc to clear")
+        };
         f.render_widget(
-            Paragraph::new(Span::styled(
-                tr("pas encore de thèmes · écris (:e) puis :w", "no themes yet · write (:e) then :w"),
-                Style::new().fg(MUTED()),
-            ))
-            .block(panel(&title, true)),
-            left,
+            Paragraph::new(Span::styled(msg, Style::new().fg(MUTED()))).block(panel(&title, focused)),
+            tree_a,
         );
     } else {
         f.render_stateful_widget(
-            List::new(items).block(panel(&title, true)).highlight_style(sel_style()).highlight_symbol(sel_mark(true)),
-            left,
+            List::new(items)
+                .block(panel(&title, focused))
+                .highlight_style(sel_style())
+                .highlight_symbol(sel_mark(focused))
+                .highlight_spacing(HighlightSpacing::Always),
+            tree_a,
             &mut app.tree,
         );
     }
-    let detail = app
+
+    // Detail of the selected entry.
+    let info = app
         .tree
         .selected()
-        .and_then(|i| app.snap.tree.get(i))
+        .and_then(|i| visible.get(i))
+        .and_then(|i| app.snap.tree.get(*i))
         .and_then(|r| r.entity)
-        .map(|id| entity_detail(brain, id))
-        .unwrap_or_default();
+        .and_then(|id| entity_info(brain, id));
+    let Some(e) = info else {
+        f.render_widget(
+            Paragraph::new(Span::styled(
+                tr("choisis une entrée à gauche", "pick an entry on the left"),
+                Style::new().fg(MUTED()),
+            ))
+            .block(panel(tr("détail", "details"), false)),
+            right,
+        );
+        return;
+    };
+    let [head_a, rest_a] = Layout::vertical([Constraint::Length(6), Constraint::Min(6)]).spacing(1).areas(right);
+    let [knows_a, side_a] =
+        Layout::horizontal([Constraint::Percentage(58), Constraint::Percentage(42)]).spacing(1).areas(rest_a);
+    let [contains_a, links_a] =
+        Layout::vertical([Constraint::Percentage(50), Constraint::Percentage(50)]).spacing(1).areas(side_a);
+
+    let (glyph, color) = kind_icon(&e.kind);
+    let mut crumb: Vec<Span> = vec![];
+    for (i, p) in e.path.iter().enumerate() {
+        if i > 0 {
+            crumb.push(Span::styled(" › ", Style::new().fg(FAINT())));
+        }
+        crumb.push(Span::styled(p.clone(), Style::new().fg(MUTED())));
+    }
+    let mut head = vec![
+        Line::from(vec![
+            Span::styled(format!("{glyph} "), Style::new().fg(color)),
+            Span::styled(e.name.clone(), Style::new().fg(TEXT()).add_modifier(Modifier::BOLD)),
+            Span::raw("  "),
+            Span::styled(format!(" {} ", kind_label(&e.kind)), Style::new().fg(BG()).bg(color)),
+        ]),
+        Line::from(crumb),
+        Line::from(vec![
+            Span::styled(e.knows.len().to_string(), Style::new().fg(TEXT()).add_modifier(Modifier::BOLD)),
+            Span::styled(tr(" notes   ", " points   "), Style::new().fg(MUTED())),
+            Span::styled(e.children.len().to_string(), Style::new().fg(TEXT()).add_modifier(Modifier::BOLD)),
+            Span::styled(tr(" éléments   ", " inside   "), Style::new().fg(MUTED())),
+            Span::styled(e.links.len().to_string(), Style::new().fg(TEXT()).add_modifier(Modifier::BOLD)),
+            Span::styled(tr(" connexions", " connections"), Style::new().fg(MUTED())),
+        ]),
+    ];
+    if let Some(sm) = &e.summary {
+        head.push(Line::from(Span::styled(sm.clone(), Style::new().fg(TEXT()))));
+    }
     f.render_widget(
-        Paragraph::new(detail)
-            .block(panel(tr("détail · Entrée ouvre la note", "details · Enter opens the note"), false))
-            .wrap(Wrap { trim: false }),
-        right,
+        Paragraph::new(head).block(panel(tr("entrée · Entrée ouvrir la note", "entry · Enter open the note"), false)),
+        head_a,
     );
+
+    let mut knows: Vec<Line> = vec![];
+    for m in &e.knows {
+        match crate::util::split_list(m) {
+            Some((intro, items)) => {
+                if !intro.is_empty() {
+                    knows.push(Line::from(vec![
+                        Span::styled("• ", Style::new().fg(ACCENT())),
+                        Span::styled(intro, Style::new().fg(TEXT())),
+                    ]));
+                }
+                for (i, it) in items.iter().enumerate() {
+                    knows.push(Line::from(Span::styled(format!("  {}. {it}", i + 1), Style::new().fg(TEXT()))));
+                }
+            }
+            None => knows.push(Line::from(vec![
+                Span::styled("• ", Style::new().fg(ACCENT())),
+                Span::styled(m.clone(), Style::new().fg(TEXT())),
+            ])),
+        }
+        knows.push(Line::from(""));
+    }
+    if knows.is_empty() {
+        knows.push(Line::from(Span::styled(tr("rien encore", "nothing yet"), Style::new().fg(MUTED()))));
+    }
+    f.render_widget(
+        Paragraph::new(knows)
+            .block(panel(tr("ce que le cerveau sait", "what the brain knows"), false))
+            .wrap(Wrap { trim: false }),
+        knows_a,
+    );
+
+    let contains: Vec<Line> = if e.children.is_empty() {
+        vec![Line::from(Span::styled("—", Style::new().fg(FAINT())))]
+    } else {
+        e.children
+            .iter()
+            .map(|(k, n)| {
+                let (g, col) = kind_icon(k);
+                Line::from(vec![
+                    Span::styled(format!("{g} "), Style::new().fg(col)),
+                    Span::styled(n.clone(), Style::new().fg(TEXT())),
+                ])
+            })
+            .collect()
+    };
+    f.render_widget(
+        Paragraph::new(contains)
+            .block(panel(&trf!("contient ({})", "contains ({})", e.children.len()), false))
+            .wrap(Wrap { trim: true }),
+        contains_a,
+    );
+    let links: Vec<Line> = if e.links.is_empty() {
+        vec![Line::from(Span::styled("—", Style::new().fg(FAINT())))]
+    } else {
+        e.links
+            .iter()
+            .flat_map(|(n, why)| {
+                let mut v = vec![Line::from(vec![
+                    Span::styled("↔ ", Style::new().fg(ACCENT())),
+                    Span::styled(n.clone(), Style::new().fg(TEXT())),
+                ])];
+                if let Some(w) = why {
+                    v.push(Line::from(Span::styled(format!("  {w}"), Style::new().fg(MUTED()))));
+                }
+                v
+            })
+            .collect()
+    };
+    f.render_widget(
+        Paragraph::new(links)
+            .block(panel(&trf!("connexions ({})", "connections ({})", e.links.len()), false))
+            .wrap(Wrap { trim: true }),
+        links_a,
+    );
+}
+
+/// Rows of the theme tree to show: all of them, or those matching the search with
+/// their parents, so a match is always seen in its place.
+fn visible_tree(app: &App) -> Vec<usize> {
+    let q = crate::util::normalize(app.tree_filter.trim());
+    if q.is_empty() {
+        return (0..app.snap.tree.len()).collect();
+    }
+    let rows = &app.snap.tree;
+    let mut keep = vec![false; rows.len()];
+    for (i, r) in rows.iter().enumerate() {
+        if crate::util::normalize(&r.name).contains(&q) {
+            keep[i] = true;
+            let mut depth = r.depth;
+            for j in (0..i).rev() {
+                if rows[j].depth < depth {
+                    keep[j] = true;
+                    depth = rows[j].depth;
+                }
+                if depth == 0 {
+                    break;
+                }
+            }
+        }
+    }
+    (0..rows.len()).filter(|i| keep[*i]).collect()
 }
 
 fn centered(r: Rect, w: u16, h: u16) -> Rect {
@@ -3109,7 +3390,7 @@ fn draw_input(f: &mut Frame, app: &App) {
 
 /// Render one frame as text, for checks without an interactive terminal.
 /// `view`: 1-3 the views, 4 command palette, 5 finished tasks, 6 undo history, 7 commands, 8 graph,
-/// 9 calendar range with the delete picker open (nothing is deleted), 14 help and legend.
+/// 9 calendar range with the delete picker open (nothing is deleted), 14 help and legend, 15 themes with a search typed.
 pub fn preview(brain: &Brain, commands: Vec<(String, String, String)>, view: u8, w: u16, h: u16) -> Result<String> {
     let mut app = App::new(brain, commands);
     app.view = match view {
@@ -3158,6 +3439,11 @@ pub fn preview(brain: &Brain, commands: Vec<(String, String, String)>, view: u8,
     }
     if view == 14 {
         app.help = true;
+    }
+    if view == 15 {
+        app.view = View::Themes;
+        app.tree_filter = "learn".into();
+        app.tree_typing = true;
     }
     let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, h))?;
     term.draw(|f| draw(f, brain, &mut app))?;
