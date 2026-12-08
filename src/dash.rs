@@ -22,9 +22,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::symbols::Marker;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::canvas::{Canvas, Circle, Line as CLine, Points};
-use ratatui::widgets::{
-    Bar, BarChart, BarGroup, Block, BorderType, Borders, Clear, List, ListItem, ListState, Paragraph, Sparkline, Wrap,
-};
+use ratatui::widgets::{Block, BorderType, Borders, Clear, List, ListItem, ListState, Paragraph, Sparkline, Wrap};
 use ratatui::{DefaultTerminal, Frame};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -749,14 +747,7 @@ enum Panel {
 
 /// Tab order: left to right, top to bottom. Finished tasks are not a panel of their
 /// own: `f` swaps the task list between open and finished.
-const PANELS: [Panel; 6] = [
-    Panel::Notes,
-    Panel::Recent,
-    Panel::Today,
-    Panel::Tasks,
-    Panel::Calendar,
-    Panel::Day,
-];
+const PANELS: [Panel; 6] = [Panel::Notes, Panel::Recent, Panel::Today, Panel::Tasks, Panel::Calendar, Panel::Day];
 
 enum Mode {
     Normal,
@@ -2216,7 +2207,6 @@ fn draw_today(f: &mut Frame, brain: &Brain, app: &mut App, area: Rect) {
     f.render_stateful_widget(list, area, &mut app.today_list);
 }
 
-
 fn draw_calendar(f: &mut Frame, brain: &Brain, app: &App, area: Rect) {
     let today = brain.today();
     let sel = app.selected_day;
@@ -2425,7 +2415,6 @@ fn draw_notes(f: &mut Frame, app: &mut App, area: Rect) {
     f.render_stateful_widget(list, area, &mut app.notes);
 }
 
-
 fn draw_recent(f: &mut Frame, app: &mut App, area: Rect) {
     let focused = app.focus == Panel::Recent;
     let room = area.width.saturating_sub(4) as usize;
@@ -2454,7 +2443,6 @@ fn draw_recent(f: &mut Frame, app: &mut App, area: Rect) {
     }
     f.render_stateful_widget(list, area, &mut app.recent);
 }
-
 
 fn level(v: u64, max: u64) -> usize {
     if v == 0 || max == 0 {
@@ -2532,9 +2520,8 @@ fn draw_activity(f: &mut Frame, brain: &Brain, app: &mut App, body: Rect) {
     let s = &app.snap;
     let today = brain.today();
     let Some(m) = s.metrics.get(app.metric) else { return };
-    let [map_a, mid_a, low_a, jal_a] =
-        Layout::vertical([Constraint::Length(13), Constraint::Length(9), Constraint::Length(8), Constraint::Min(4)])
-            .areas(body);
+    let [map_a, cards_a, low_a] =
+        Layout::vertical([Constraint::Length(13), Constraint::Length(9), Constraint::Min(8)]).areas(body);
 
     let mut tabs = vec![];
     for (i, x) in s.metrics.iter().enumerate() {
@@ -2569,7 +2556,6 @@ fn draw_activity(f: &mut Frame, brain: &Brain, app: &mut App, body: Rect) {
     legend.push(Span::styled(tr("plus", "more"), Style::new().fg(MUTED())));
     f.render_widget(Paragraph::new(Line::from(legend)), legend_a);
 
-    let [cards_a, week_a] = Layout::horizontal([Constraint::Percentage(55), Constraint::Percentage(45)]).areas(mid_a);
     let (cur, best) = streaks(&m.days, today);
     let active = m.days.values().filter(|v| **v > 0).count();
     let best_day = m.days.iter().max_by_key(|(_, v)| **v).filter(|(_, v)| **v > 0);
@@ -2617,39 +2603,6 @@ fn draw_activity(f: &mut Frame, brain: &Brain, app: &mut App, body: Rect) {
     }
     f.render_widget(Paragraph::new(lines).block(panel(m.name, false)), cards_a);
 
-    let mut by_wd = [0u64; 7];
-    for (d, v) in &m.days {
-        by_wd[d.weekday().num_days_from_monday() as usize] += v;
-    }
-    let bars: Vec<Bar> = [
-        tr("lun", "mon"),
-        tr("mar", "tue"),
-        tr("mer", "wed"),
-        tr("jeu", "thu"),
-        tr("ven", "fri"),
-        tr("sam", "sat"),
-        tr("dim", "sun"),
-    ]
-    .iter()
-    .enumerate()
-    .map(|(i, l)| {
-        Bar::default()
-            .value(by_wd[i])
-            .label(Line::from(*l))
-            .style(Style::new().fg(HEAT()[3]))
-            .value_style(Style::new().fg(BG()).bg(HEAT()[3]))
-    })
-    .collect();
-    let bw = (week_a.width.saturating_sub(2) / 7).saturating_sub(1).clamp(3, 8);
-    f.render_widget(
-        BarChart::default()
-            .block(panel(tr("par jour de la semaine", "by day of the week"), false))
-            .data(BarGroup::default().bars(&bars))
-            .bar_width(bw)
-            .bar_gap(1),
-        week_a,
-    );
-
     let [sp1, sp2] = Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(low_a);
     let last30 = |days: &BTreeMap<NaiveDate, u64>| -> Vec<u64> {
         (0..30).rev().map(|i| days.get(&(today - Duration::days(i))).copied().unwrap_or(0)).collect()
@@ -2674,48 +2627,6 @@ fn draw_activity(f: &mut Frame, brain: &Brain, app: &mut App, body: Rect) {
             .style(Style::new().fg(ACCENT())),
         sp2,
     );
-    draw_milestones(f, brain, s, jal_a);
-}
-
-/// Totals since the start, and the next round number to reach for each.
-fn draw_milestones(f: &mut Frame, brain: &Brain, s: &Snapshot, area: Rect) {
-    let total =
-        |name: &str| -> u64 { s.metrics.iter().find(|m| m.name == name).map(|m| m.days.values().sum()).unwrap_or(0) };
-    let next = |v: u64| -> u64 {
-        [10u64, 25, 50, 100, 250, 500, 1_000, 2_500, 5_000, 10_000, 25_000, 50_000, 100_000]
-            .into_iter()
-            .find(|m| *m > v)
-            .unwrap_or(v + 1)
-    };
-    let mut lines = vec![];
-    if let Some(d) = s.metrics.first().and_then(|m| m.days.keys().next().copied()) {
-        lines.push(Line::from(Span::styled(
-            trf!("depuis le {} ({} j)", "since {} ({} d)", fr_date(d), (brain.today() - d).num_days() + 1),
-            Style::new().fg(MUTED()),
-        )));
-    }
-    for (label, name) in [
-        (tr("mots écrits", "words written"), tr("Mots écrits", "Words written")),
-        (tr("idées & savoirs", "ideas & knowledge"), tr("Idées & savoirs", "Ideas & knowledge")),
-        (tr("connexions", "connections"), tr("Connexions", "Connections")),
-        (tr("tâches faites", "tasks done"), tr("Tâches faites", "Tasks done")),
-        (tr("minutes de focus", "focus minutes"), tr("Focus", "Focus")),
-    ] {
-        let v = total(name);
-        let n = next(v);
-        let filled = ((v * 24 / n.max(1)) as usize).min(24);
-        lines.push(Line::from(vec![
-            Span::styled(format!("{v:>8} "), Style::new().fg(TEXT()).add_modifier(Modifier::BOLD)),
-            Span::styled(format!("{label:<18}"), Style::new().fg(MUTED())),
-            Span::styled("▰".repeat(filled), Style::new().fg(OK())),
-            Span::styled("▱".repeat(24 - filled), Style::new().fg(FAINT())),
-            Span::styled(
-                trf!("  prochain palier : {n} (encore {})", "  next milestone: {n} ({} to go)", n - v),
-                Style::new().fg(MUTED()),
-            ),
-        ]));
-    }
-    f.render_widget(Paragraph::new(lines).block(panel(tr("jalons", "milestones"), false)), area);
 }
 
 fn draw_themes(f: &mut Frame, brain: &Brain, app: &mut App, body: Rect) {
