@@ -254,6 +254,27 @@ souvenirs pertinents.
   - planning à valider.
 - Un rappel de connaissance n'est pas répété avant 7 jours.
 
+### Objectifs : `vault/objectifs/*.md`
+
+```markdown
+---
+objectif: Certification de langue
+echeance: 2027-03-15 (un commentaire est permis après la date)
+projet: Langues
+---
+## Jalons
+- [ ] S'inscrire à l'examen 2026-12-20 ~30m
+- [ ] Faire un examen blanc ~2h
+```
+
+- Lu par le programme seul, à chaque ingestion (`sb hello`, `sb bye`, `sb ingest`) : **0 appel IA**,
+  le texte libre n'est jamais envoyé au modèle, le fichier n'est jamais modifié.
+- `echeance` au format `AAAA-MM-JJ` → une échéance « Objectif : … ». Une date floue
+  (« mars-avril 2027 ») ne donne pas de date.
+- Chaque jalon devient une tâche (même syntaxe que le journal). Sans date, il prend l'échéance de
+  l'objectif ; sans `+projet`, il prend `projet`. Une case cochée ferme la tâche.
+- Le planificateur place ensuite les jalons avant leur date (`sb plan`).
+
 ### Routines du jour : `sb hello` et `sb bye`
 
 - `sb hello` (le matin) : lit les journaux (syntaxe explicite seulement, le reste attend le soir),

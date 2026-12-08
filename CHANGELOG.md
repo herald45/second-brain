@@ -17,6 +17,8 @@ minor versions).
 - Slack accounts (`kind = "slack"`, read only): messages of your conversations
   go through the mail pipeline, so dated events found in Slack become calendar
   proposals at the next ingestion. See [docs/MAIL.md](docs/MAIL.md#slack-read-only).
+- Goals: `vault/objectifs/*.md` (due date in the header, milestones as checkboxes)
+  become dated tasks the planner places, by rules only.
 - `provider.model_write`: a second model for writing (morning note, evening
   synthesis, reply drafts, syntheses); sorting and extraction keep `provider.model`.
 - `sb hello` (morning: the day, important items first with rule-based notes, at most

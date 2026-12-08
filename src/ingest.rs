@@ -72,6 +72,8 @@ pub fn ingest_all(brain: &Brain) -> Result<IngestReport> {
             rep.warnings.push(format!("{}: {e:#}", f.display()));
         }
     }
+    // Goals: milestones become dated tasks, by rules only.
+    crate::objectives::sync_all(brain, &mut rep)?;
     process_pending(brain, &mut rep)?;
     crate::ui::status("Writing notes");
     crate::tasks::assign_default_project(brain)?;
@@ -224,7 +226,7 @@ pub fn sync_file(brain: &Brain, path: &Path, rep: &mut IngestReport) -> Result<(
     Ok(())
 }
 
-fn explicit_to_item(conn: &rusqlite::Connection, e: Explicit) -> Result<Item> {
+pub(crate) fn explicit_to_item(conn: &rusqlite::Connection, e: Explicit) -> Result<Item> {
     Ok(match e {
         Explicit::Task(t) => {
             // `+name` creates/links a project explicitly; `[[Name]]` only links existing ones.
