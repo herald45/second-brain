@@ -147,7 +147,7 @@ Full cheatsheet (French): [docs/CHEATSHEET.md](docs/CHEATSHEET.md).
 | | |
 | :-- | :-- |
 | **Web** | `sb web`: today, journal editor with *save & analyze*, tasks, knowledge tree, graph, activity, history, `Ctrl K` search and ask. Local only, fresh token per run, light and dark, English and French. |
-| **Terminal** | `sb dash`: keyboard-driven dashboard (past · today · upcoming), activity heatmap, themes tree, braille graph, 9 themes. |
+| **Terminal** | `sb dash`: keyboard-driven dashboard of your notes, tasks and agenda, with activity, themes tree and braille graph tabs, 9 themes. |
 | **Editor** | [nvim plugin](contrib/nvim/README.md) (dashboard in a float, live theme), or open `~/second-brain/vault` in Obsidian. |
 | **CLI** | every operation as a command: `sb help`. |
 | **HTTP API** | `sb serve`: authenticated job API used by the mobile app ([docs/SYNC.md](docs/SYNC.md)). |
