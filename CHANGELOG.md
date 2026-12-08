@@ -9,6 +9,13 @@ minor versions).
 
 ### Added
 
+- Web app redone: *Aujourd'hui* (the day as `sb hello` shows it, mail as counts),
+  *Ce soir* (`sb bye`'s questions answered one at a time), *Objectifs* (milestones
+  and their tasks), *Bloc-notes* with **Ranger et pousser** (sorts now, pushes the
+  vault), *Mémoire* as a network. Routes `/v1/today`, `/v1/evening`,
+  `/v1/objectives`; jobs `evening_plan`, `pad_push`. See [docs/WEB.md](docs/WEB.md).
+- `scripts/sb-serve.sh` and `scripts/macos-autostart.sh`: `sb serve` started at
+  login on macOS (LaunchAgent).
 - Three-way Git synchronization for Markdown journals, with merge review.
 - Authenticated Android API for journal analysis, graph, activity, tasks,
   agenda, knowledge, and history. Analysis jobs survive service restarts.

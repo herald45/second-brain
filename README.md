@@ -126,7 +126,7 @@ Every command: `sb help`, or page 4 of the dashboard. AI commands only run when 
 | [Routines](docs/ROUTINES.md) | Sport, languages: recurring blocks placed before tasks |
 | [Android setup and journal sync](docs/SYNC.md) | Connect the phone to your own service and sync the journal through Git |
 | [Security](SECURITY.md) | what is stored where, what reaches the model |
-| [Web app (PWA)](docs/WEB.md) | Agenda, mail, tasks and offline capture in the browser or on the phone |
+| [Web app (PWA)](docs/WEB.md) | Today, evening validations, goals, bloc-notes, memory network and offline capture, on the computer or the phone |
 | [Privacy](PRIVACY.md) | what the app does with Google data |
 | [Changelog](CHANGELOG.md) | release notes |
 
