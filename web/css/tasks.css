@@ -23,4 +23,5 @@
 .task:hover .actions { display: flex; }
 .add-task { display: flex; gap: 8px; margin-top: 12px; }
 .add-task .input { font-size: 13px; }
-.task-groups { display: grid; grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); gap: 32px 48px; }
+.task-groups { display: grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); gap: 20px; align-items: start; }
+#tasks-add .add-task { margin-top: 0; }

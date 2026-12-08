@@ -1,8 +1,8 @@
 // Task rows, the edit drawer and the add form (shared with Today), then the Tasks page.
 "use strict";
 
-Object.assign(STRINGS.en, { noProject: "No project" });
-Object.assign(STRINGS.fr, { noProject: "Sans projet" });
+Object.assign(STRINGS.en, { noProject: "No project", newTask: "New task" });
+Object.assign(STRINGS.fr, { noProject: "Sans projet", newTask: "Nouvelle tâche" });
 
 // ---------------------------------------------------------------- task helpers
 function dueChip(due) {
@@ -116,7 +116,7 @@ views.tasks = async (params) => {
   main().innerHTML = `
   <div class="page-head"><div><h1>${esc(t("tasks"))} <span class="count">${list.length}</span></h1></div>
     <div class="seg">${["open", "all", "done"].map((f) => `<button class="${f === filter ? "on" : ""}" data-f="${f}">${esc(t(f))}</button>`).join("")}</div></div>
-  <div id="tasks-add" style="margin-bottom:28px;max-width:640px"></div>
+  <section class="sec" style="margin-bottom:20px"><h2>${esc(t("newTask"))}</h2><div id="tasks-add"></div></section>
   <div class="task-groups" id="task-groups">
     ${list.length ? [...groups].map(([k, v]) => `<section class="sec"><h2>${esc(k === "—" ? t("noProject") : k)} <span class="count">${v.length}</span></h2><ul class="tasks">${v.map((x) => taskRow(x, { compact: true })).join("")}</ul></section>`).join("") : `<div class="empty">${esc(t("noTask"))}</div>`}
   </div>`;
