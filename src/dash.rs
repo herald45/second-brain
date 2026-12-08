@@ -2207,7 +2207,7 @@ fn draw_board(f: &mut Frame, brain: &Brain, app: &mut App, body: Rect) {
     let [summary_a, body] = Layout::vertical([Constraint::Length(1), Constraint::Min(5)]).spacing(1).areas(body);
     draw_summary(f, brain, app, summary_a);
     let [c1, c2, c3] =
-        Layout::horizontal([Constraint::Percentage(27), Constraint::Percentage(38), Constraint::Percentage(35)])
+        Layout::horizontal([Constraint::Percentage(38), Constraint::Percentage(34), Constraint::Percentage(28)])
             .spacing(1)
             .areas(body);
     let [notes_a, recent_a] =
