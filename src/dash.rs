@@ -1527,10 +1527,9 @@ fn view_key(term: &mut DefaultTerminal, brain: &Brain, app: &mut App, k: KeyEven
     match app.view {
         View::Graph => graph_key(term, brain, app, k)?,
         View::Activity => match k.code {
-            KeyCode::Tab | KeyCode::Char(']' | 'l') => app.metric = (app.metric + 1) % app.snap.metrics.len().max(1),
+            KeyCode::Tab | KeyCode::Char(']' | 'l') => app.metric = (app.metric + 1) % MAP_METRICS.len(),
             KeyCode::BackTab | KeyCode::Char('[' | 'h') => {
-                let m = app.snap.metrics.len().max(1);
-                app.metric = (app.metric + m - 1) % m;
+                app.metric = (app.metric + MAP_METRICS.len() - 1) % MAP_METRICS.len();
             }
             _ => {}
         },
@@ -2655,15 +2654,21 @@ fn heatmap(f: &mut Frame, area: Rect, days: &BTreeMap<NaiveDate, u64>, today: Na
     f.render_widget(Paragraph::new(lines), area);
 }
 
+/// What the activity map can show: what you wrote, what the brain learned, and how it
+/// connects. Other series (tasks, focus, AI calls) are still computed for the web UI and
+/// the AI-calls curve, but they are not knowledge, so they are not map tabs.
+const MAP_METRICS: [&str; 3] = ["words", "knowledge", "links"];
+
 fn draw_activity(f: &mut Frame, brain: &Brain, app: &mut App, body: Rect) {
     let s = &app.snap;
     let today = brain.today();
-    let Some(m) = s.metrics.get(app.metric) else { return };
+    let shown: Vec<&Metric> = MAP_METRICS.iter().filter_map(|id| s.metrics.iter().find(|m| m.id == *id)).collect();
+    let Some(m) = shown.get(app.metric.min(shown.len().saturating_sub(1))).copied() else { return };
     let [map_a, cards_a, low_a] =
         Layout::vertical([Constraint::Length(13), Constraint::Length(8), Constraint::Min(8)]).spacing(1).areas(body);
 
     let mut tabs = vec![];
-    for (i, x) in s.metrics.iter().enumerate() {
+    for (i, x) in shown.iter().enumerate() {
         tabs.push(Span::styled(
             format!(" {} ", x.name),
             if i == app.metric {
