@@ -2324,17 +2324,25 @@ fn draw_calendar(f: &mut Frame, brain: &Brain, app: &App, area: Rect) {
     let block = panel(&title, app.focus == Panel::Calendar);
     let inner = block.inner(area);
     f.render_widget(block, area);
-    // Center the 35-column grid in the panel.
-    let pad = inner.width.saturating_sub(35) / 2;
-    let inner = Rect { x: inner.x + pad, width: inner.width - pad, ..inner };
-    let mut lines = vec![Line::from(Span::styled(
-        tr(" lu   ma   me   je   ve   sa   di", " mo   tu   we   th   fr   sa   su"),
-        Style::new().fg(MUTED()),
-    ))];
+    // The grid scales with the panel: cells as wide as the width allows, and a second
+    // line per week for the day's marks when the height allows.
+    let cw = (inner.width / 7).clamp(4, 10) as usize;
+    let tall = inner.height >= 13;
+    let grid_w = (cw * 7) as u16;
+    let inner = Rect { x: inner.x + inner.width.saturating_sub(grid_w) / 2, width: grid_w.min(inner.width), ..inner };
+    let center = |s: &str| format!("{s:^cw$}");
+    let names =
+        if en() { ["mo", "tu", "we", "th", "fr", "sa", "su"] } else { ["lu", "ma", "me", "je", "ve", "sa", "di"] };
+    let mut lines =
+        vec![Line::from(names.iter().map(|n| Span::styled(center(n), Style::new().fg(MUTED()))).collect::<Vec<_>>())];
+    if tall {
+        lines.push(Line::from(""));
+    }
     let offset = first.weekday().num_days_from_monday() as i64;
     let mut d = first - Duration::days(offset);
     for _ in 0..6 {
-        let mut spans = vec![];
+        let mut days = vec![];
+        let mut marks = vec![];
         for _ in 0..7 {
             let in_month = d.month() == first.month();
             let (ev, due, ses) = app.snap.month.get(&d).copied().unwrap_or_default();
@@ -2353,7 +2361,7 @@ fn draw_calendar(f: &mut Frame, brain: &Brain, app: &App, area: Rect) {
             if d == today {
                 st = Style::new().fg(BG()).bg(ACCENT()).add_modifier(Modifier::BOLD);
             } else if d == sel {
-                st = st.bg(SEL_BG()).add_modifier(Modifier::BOLD | Modifier::UNDERLINED);
+                st = st.bg(SEL_BG()).add_modifier(Modifier::BOLD);
             }
             let mark = match () {
                 _ if !in_month => " ",
@@ -2362,11 +2370,29 @@ fn draw_calendar(f: &mut Frame, brain: &Brain, app: &App, area: Rect) {
                 _ if ev > 0 => "•",
                 _ => " ",
             };
-            spans.push(Span::styled(format!("{:>2}", d.day()), st));
-            spans.push(Span::styled(format!("{mark}  "), Style::new().fg(if due > 0 { DUE() } else { SESSION() })));
+            let mark_st = Style::new().fg(if due > 0 { DUE() } else { SESSION() });
+            // The number sits in a 4-wide pill centred in its cell; the pill carries today/selection.
+            let num = format!(" {:>2} ", d.day());
+            let side = cw.saturating_sub(4);
+            let (l, r) = (side / 2, side - side / 2);
+            if tall {
+                days.push(Span::raw(" ".repeat(l)));
+                days.push(Span::styled(num, st));
+                days.push(Span::raw(" ".repeat(r)));
+                marks.push(Span::raw(" ".repeat(l)));
+                marks.push(Span::styled(format!("  {mark} "), mark_st)); // under the units digit
+                marks.push(Span::raw(" ".repeat(r)));
+            } else {
+                days.push(Span::raw(" ".repeat(l)));
+                days.push(Span::styled(num, st));
+                days.push(Span::styled(format!("{mark:<r$}"), mark_st));
+            }
             d += Duration::days(1);
         }
-        lines.push(Line::from(spans));
+        lines.push(Line::from(days));
+        if tall {
+            lines.push(Line::from(marks));
+        }
     }
     f.render_widget(Paragraph::new(lines), inner);
 }
