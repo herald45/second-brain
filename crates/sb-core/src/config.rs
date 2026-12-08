@@ -27,6 +27,8 @@ pub struct Config {
     pub autonomy: AutonomyConfig,
     pub sync: SyncConfig,
     pub taxonomy: TaxonomyConfig,
+    /// Item types this brain tracks beyond the built-in ones (`[[types]]`).
+    pub types: Vec<crate::types::TypeDef>,
 }
 
 impl Default for Config {
@@ -44,6 +46,7 @@ impl Default for Config {
             autonomy: AutonomyConfig::default(),
             sync: SyncConfig::default(),
             taxonomy: TaxonomyConfig::default(),
+            types: Vec::new(),
         }
     }
 }
@@ -312,6 +315,7 @@ impl Config {
         if s.min_block_minutes <= 0 || s.max_block_minutes < s.min_block_minutes {
             bail!("schedule: need 0 < min_block_minutes <= max_block_minutes");
         }
+        crate::types::check_schema(&self.types)?;
         Ok(())
     }
 
@@ -464,6 +468,20 @@ calendar_sync_minutes = 15
 daemon_llm = true
 notify_command = []
 
+# Your own item types, beyond tasks, knowledge, ideas, resources… The model fills
+# their fields from free text; Rust checks every value. Field types: text, number,
+# date, url, list, choice (with `choices`), bool. Example:
+#
+# [[types]]
+# name = "recipe"
+# describe = "A dish to cook or that was cooked."
+# prefix = "Recipe:"        # optional, no model call: Recipe: Carbonara | time: 30
+# fields = [
+#   { name = "ingredients", type = "list" },
+#   { name = "time", type = "number", describe = "minutes" },
+#   { name = "status", type = "choice", choices = ["to try", "cooked"] },
+# ]
+
 [sync]
 # Journal sync with the phone app: set up once with `sb sync init <git url>`.
 enabled = true
@@ -483,6 +501,22 @@ mod tests {
         assert_eq!(parse_window("daily 20:00-24:00").unwrap().len(), 7);
         assert_eq!(parse_window("sat,sun 10:00-11:00").unwrap().len(), 2);
         assert!(parse_window("mon 12:00-10:00").is_err());
+    }
+
+    #[test]
+    fn types_are_read_and_checked() {
+        let c: Config = toml::from_str(
+            r#"
+            [[types]]
+            name = "book"
+            fields = [{ name = "author" }, { name = "rating", type = "number", min = 1, max = 5 }]
+            "#,
+        )
+        .unwrap();
+        assert_eq!(c.types[0].plural(), "Books");
+        assert!(c.validate().is_ok());
+        let bad: Config = toml::from_str("[[types]]\nname = \"task\"\n").unwrap();
+        assert!(bad.validate().is_err());
     }
 
     #[test]

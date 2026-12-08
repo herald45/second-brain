@@ -34,6 +34,7 @@ pub mod retrieval;
 pub mod synth;
 pub mod synth_page;
 pub mod tasks;
+pub mod types;
 pub mod ui;
 pub mod util;
 
