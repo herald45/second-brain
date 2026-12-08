@@ -1558,8 +1558,8 @@ fn print_mail_sync(results: Vec<(String, Result<mail::SyncReport>)>) {
 
 fn print_mail_process(r: &mail::ProcessReport) {
     println!(
-        "mail: {} sorted · {} model call(s) · {} suggestion(s) · {} calendar change(s) · {} to confirm · {} still pending",
-        r.processed, r.llm_calls, r.suggestions, r.cal_proposals, r.doubts, r.pending_left
+        "mail: {} sorted · {} model call(s) · {} suggestion(s) · {} calendar change(s) · {} to confirm · {} reply draft(s) · {} still pending",
+        r.processed, r.llm_calls, r.suggestions, r.cal_proposals, r.doubts, r.drafts, r.pending_left
     );
     for w in &r.warnings {
         eprintln!("warning: {w}");

@@ -73,6 +73,11 @@ pub fn batch(brain: &Brain) -> Result<(crate::ingest::IngestReport, Vec<String>)
                 p.processed, p.llm_calls, p.suggestions
             ));
         }
+        // Reply drafts written by that pass (or left by an earlier one): created, never sent.
+        let d = crate::mail::drafts::push_pending(brain, &|id| apis.get(id).map(|g| g.as_ref()))?;
+        if d.created + d.failed > 0 {
+            msgs.push(format!("Evening pass: {} reply draft(s) created in Gmail, {} failed", d.created, d.failed));
+        }
     }
     Ok((rep, msgs))
 }

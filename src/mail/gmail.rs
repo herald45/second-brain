@@ -1,5 +1,6 @@
-//! Gmail API, read only (`gmail.readonly`). Only GET requests exist here: the
-//! code cannot send, delete, or label mail.
+//! Gmail API, read only (`gmail.readonly`), with one exception: accounts with the
+//! `drafts` service may create a reply draft (`create_reply_draft`, one POST to the
+//! drafts endpoint). Nothing here sends, deletes or labels mail.
 
 use crate::calendar::Google;
 use anyhow::{Result, bail};
@@ -75,6 +76,21 @@ pub trait MailApi {
     fn metadata(&self, id: &str) -> Result<Option<Meta>>;
     /// Plain text body (HTML reduced to text), read at processing time, never stored.
     fn body(&self, id: &str) -> Result<String>;
+    /// Create a reply draft in the thread of `original_id`; never sent. Returns the draft id.
+    fn create_reply_draft(&self, _original_id: &str, _body: &str) -> Result<String> {
+        bail!("this mailbox cannot hold drafts")
+    }
+    /// Drafts created since `since_ms` (milliseconds since the epoch): subject and time only.
+    fn drafts_since(&self, _since_ms: i64) -> Result<Vec<DraftInfo>> {
+        Ok(vec![])
+    }
+}
+
+/// A draft as listed by the evening routine: no recipient, no body.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DraftInfo {
+    pub subject: String,
+    pub created_ms: i64,
 }
 
 pub struct Gmail {
@@ -145,6 +161,94 @@ impl MailApi for Gmail {
         let v = self.google.req("GET", &url(&format!("/messages/{}", seg(id)?), &[("format", "full")])?, None)?;
         Ok(body_text(&v["payload"]))
     }
+
+    fn create_reply_draft(&self, original_id: &str, body: &str) -> Result<String> {
+        let p = [
+            ("format", "metadata"),
+            ("metadataHeaders", "From"),
+            ("metadataHeaders", "Reply-To"),
+            ("metadataHeaders", "Subject"),
+            ("metadataHeaders", "Message-ID"),
+            ("metadataHeaders", "References"),
+        ];
+        let original = self.google.req("GET", &url(&format!("/messages/{}", seg(original_id)?), &p)?, None)?;
+        let message = serde_json::json!({ "raw": reply_mime(&original, body)?, "threadId": original["threadId"] });
+        let v = self.google.req("POST", &url("/drafts", &[])?, Some(serde_json::json!({ "message": message })))?;
+        v["id"].as_str().map(String::from).ok_or_else(|| anyhow::anyhow!("Gmail returned no draft id"))
+    }
+
+    fn drafts_since(&self, since_ms: i64) -> Result<Vec<DraftInfo>> {
+        let v = self.google.req("GET", &url("/drafts", &[("maxResults", "50")])?, None)?;
+        let mut out = vec![];
+        for d in v["drafts"].as_array().into_iter().flatten() {
+            let Some(id) = d["id"].as_str().filter(|id| draft_id_ok(id)) else { continue };
+            let p = [("format", "metadata"), ("metadataHeaders", "Subject")];
+            let m = self.google.req("GET", &url(&format!("/drafts/{id}"), &p)?, None)?;
+            let meta = parse_meta(&m["message"]);
+            if meta.internal_ms >= since_ms {
+                out.push(DraftInfo { subject: meta.subject, created_ms: meta.internal_ms });
+            }
+        }
+        out.sort_by_key(|d| d.created_ms);
+        Ok(out)
+    }
+}
+
+/// Draft ids look like `r-1234567890`: refuse anything else before building a URL.
+fn draft_id_ok(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// A header value without line breaks (no header injection from the original mail).
+fn one_line(s: &str) -> String {
+    s.chars().map(|c| if c == '\r' || c == '\n' { ' ' } else { c }).collect::<String>().trim().to_string()
+}
+
+/// RFC 2047 encoded word when the value is not plain ASCII.
+fn encode_header(s: &str) -> String {
+    if s.is_ascii() {
+        s.to_string()
+    } else {
+        format!("=?UTF-8?B?{}?=", base64::engine::general_purpose::STANDARD.encode(s))
+    }
+}
+
+/// The raw (base64url) reply to `original` (a message read with its reply headers):
+/// to its Reply-To or sender, same subject with "Re:", threaded with In-Reply-To.
+pub fn reply_mime(original: &Value, body: &str) -> Result<String> {
+    let m = parse_meta(original);
+    let header = |name: &str| -> String {
+        original["payload"]["headers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|h| h["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name)))
+            .and_then(|h| h["value"].as_str())
+            .map(one_line)
+            .unwrap_or_default()
+    };
+    let reply_to = header("Reply-To");
+    let to = super::address(if reply_to.is_empty() { &m.from } else { &reply_to });
+    if to.is_empty() || !to.contains('@') {
+        bail!("the original mail has no sender to answer");
+    }
+    let subject = one_line(&m.subject);
+    let subject = if subject.to_lowercase().starts_with("re:") { subject } else { format!("Re: {subject}") };
+    let msg_id = header("Message-ID");
+    let refs = [header("References"), msg_id.clone()].iter().filter(|x| !x.is_empty()).cloned().collect::<Vec<_>>();
+    let mut mime = format!("To: {to}\r\nSubject: {}\r\n", encode_header(&subject));
+    if !msg_id.is_empty() {
+        mime.push_str(&format!("In-Reply-To: {msg_id}\r\nReferences: {}\r\n", refs.join(" ")));
+    }
+    mime.push_str(
+        "MIME-Version: 1.0\r\nContent-Type: text/plain; charset=\"UTF-8\"\r\nContent-Transfer-Encoding: base64\r\n\r\n",
+    );
+    let encoded = base64::engine::general_purpose::STANDARD.encode(body.replace("\r\n", "\n").replace('\n', "\r\n"));
+    for chunk in encoded.as_bytes().chunks(76) {
+        mime.push_str(std::str::from_utf8(chunk)?);
+        mime.push_str("\r\n");
+    }
+    Ok(base64::engine::general_purpose::URL_SAFE.encode(mime))
 }
 
 /// Message ids are hex; refuse anything else before building a URL with it.
@@ -308,6 +412,10 @@ pub struct FakeMail {
     pub body_calls: RefCell<HashMap<String, usize>>,
     /// Listed but deleted before being read.
     pub gone: RefCell<std::collections::HashSet<String>>,
+    /// Reply drafts created: (original message id, body).
+    pub drafts: RefCell<Vec<(String, String)>>,
+    /// Drafts already in the mailbox (written elsewhere).
+    pub other_drafts: RefCell<Vec<DraftInfo>>,
 }
 
 impl FakeMail {
@@ -354,6 +462,25 @@ impl MailApi for FakeMail {
             .find(|(m, _)| m.id == id)
             .map(|(_, b)| b.clone())
             .ok_or_else(|| anyhow::anyhow!("no message {id}"))
+    }
+
+    fn create_reply_draft(&self, original_id: &str, body: &str) -> Result<String> {
+        if !self.messages.borrow().iter().any(|(m, _)| m.id == original_id) {
+            bail!("no message {original_id}");
+        }
+        let mut d = self.drafts.borrow_mut();
+        d.push((original_id.to_string(), body.to_string()));
+        Ok(format!("r-{}", d.len()))
+    }
+
+    fn drafts_since(&self, since_ms: i64) -> Result<Vec<DraftInfo>> {
+        let mut out: Vec<DraftInfo> =
+            self.other_drafts.borrow().iter().filter(|d| d.created_ms >= since_ms).cloned().collect();
+        for (id, _) in self.drafts.borrow().iter() {
+            let subject = self.metadata(id)?.map(|m| format!("Re: {}", m.subject)).unwrap_or_default();
+            out.push(DraftInfo { subject, created_ms: since_ms });
+        }
+        Ok(out)
     }
 }
 
@@ -428,6 +555,25 @@ mod tests {
         parse_history(&v, &mut h);
         assert_eq!(h.added, vec!["a", "b"]);
         assert_eq!(h.history_id, "99");
+    }
+
+    #[test]
+    fn reply_mime_threads_and_blocks_header_injection() {
+        let original = json!({"threadId":"t1","payload":{"headers":[
+            {"name":"From","value":"Ana <ana@example.org>"},
+            {"name":"Subject","value":"Réunion\r\nBcc: x@evil.example"},
+            {"name":"Message-ID","value":"<abc@example.org>"}]}});
+        let raw = reply_mime(&original, "Bonjour,\nOui, jeudi me va.").unwrap();
+        let mime = String::from_utf8(base64::engine::general_purpose::URL_SAFE.decode(raw).unwrap()).unwrap();
+        assert!(mime.starts_with("To: ana@example.org\r\nSubject: =?UTF-8?B?"));
+        assert!(mime.contains("In-Reply-To: <abc@example.org>\r\nReferences: <abc@example.org>\r\n"));
+        assert!(!mime.contains("\r\nBcc:"), "a line break in the subject must not add a header");
+        let body = mime.split("\r\n\r\n").nth(1).unwrap().replace("\r\n", "");
+        let text = String::from_utf8(base64::engine::general_purpose::STANDARD.decode(body).unwrap()).unwrap();
+        assert_eq!(text, "Bonjour,\r\nOui, jeudi me va.");
+        let no_sender = json!({"payload":{"headers":[{"name":"Subject","value":"x"}]}});
+        assert!(reply_mime(&no_sender, "x").is_err());
+        assert!(draft_id_ok("r-123") && !draft_id_ok("../x") && !draft_id_ok(""));
     }
 
     #[test]

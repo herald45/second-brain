@@ -367,6 +367,10 @@ pub struct MailConfig {
     pub skip_suggestions: Vec<String>,
     /// Undated suggestions older than this many days are dropped from the queue.
     pub suggestion_days: i64,
+    /// Added at the end of every reply draft (accounts with the `drafts` service).
+    pub signature: String,
+    /// Categories for which no reply draft is written.
+    pub drafts_skip_categories: Vec<String>,
 }
 
 /// Built-in categories: low-importance bulk mail, and anything else.
@@ -514,6 +518,8 @@ impl Default for MailConfig {
             watch: vec![],
             skip_suggestions: vec![],
             suggestion_days: 21,
+            signature: String::new(),
+            drafts_skip_categories: vec![],
         }
     }
 }
@@ -921,6 +927,10 @@ max_calls_per_pass = 6
 # (topics that are not yours); undated suggestions leave the queue after this many days.
 skip_suggestions = []
 suggestion_days = 21
+# Reply drafts (accounts with "drafts" in services): signature added at the end, and
+# categories for which no draft is written. Drafts are created in Gmail, never sent.
+signature = ""
+drafts_skip_categories = []
 
 # Sender domain or address -> project.
 [mail.projects]
