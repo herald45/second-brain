@@ -9,6 +9,8 @@ src=$(cd "$(dirname "$0")/../examples/vault/journal" && pwd)
 sb=${SB:-sb}
 rm -rf "$home"
 SB_HOME="$home" "$sb" init >/dev/null
+# Declared item types (books, recipes): see examples/types.toml.
+cat "$(dirname "$src")/../types.toml" >> "$home/config.toml"
 if [ -n "${SB_DEMO_PROVIDER:-}" ]; then
   sed -i.bak "s/^kind = .*/kind = \"$SB_DEMO_PROVIDER\"/" "$home/config.toml" && rm -f "$home/config.toml.bak"
 fi
