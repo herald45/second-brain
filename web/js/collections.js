@@ -26,7 +26,7 @@ views.collections = async (params) => {
   if (!types.length) {
     main().innerHTML = `
     <div class="page-head"><div><h1>${esc(t("collections"))}</h1><div class="sub">${esc(t("noTypes"))}</div></div></div>
-    <section><p>${esc(t("typesHint"))}</p><pre class="types-example">${esc(TYPES_EXAMPLE)}</pre></section>`;
+    <section class="sec"><p>${esc(t("typesHint"))}</p><pre class="types-example">${esc(TYPES_EXAMPLE)}</pre></section>`;
     return;
   }
   const current = types.find((x) => x.name === params.get("type")) || types[0];
@@ -61,7 +61,7 @@ views.collections = async (params) => {
   <div class="page-head"><div><h1>${esc(t("collections"))}</h1><div class="sub">${esc(current.describe || current.plural)}${current.prefix ? ` · <code>${esc(current.prefix)} …</code>` : ""}</div></div>
     <input class="input" id="coll-filter" placeholder="${esc(t("filter"))}" style="width:240px"></div>
   <div class="seg coll-tabs">${types.map((x) => `<button class="${x.name === current.name ? "on" : ""}" data-type="${esc(x.name)}">${esc(x.plural)} <span class="count">${x.count}</span></button>`).join("")}</div>
-  <section id="coll-table" style="margin-top:20px;overflow:auto"></section>`;
+  <section class="sec" id="coll-table" style="margin-top:20px;overflow:auto"></section>`;
   render();
   $$(".coll-tabs button").forEach((b) => (b.onclick = () => (location.hash = `#/collections?type=${encodeURIComponent(b.dataset.type)}`)));
   $("#coll-filter").oninput = (e) => { filter = e.target.value.toLowerCase(); render(); };
