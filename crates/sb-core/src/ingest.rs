@@ -440,9 +440,9 @@ pub const EXTRACT_SYSTEM: &str = r#"You turn personal notes into structured memo
 Item types ("b" = block number):
 {"t":"task","b":1,"title":"imperative, short","due":"YYYY-MM-DD","est":minutes,"proj":"name","pri":1-4,"firm":false,"done":true,"ref":taskId}
 {"t":"deadline","b":1,"title":"Quarterly report","date":"YYYY-MM-DD","proj":"name"}  fixed dated events
-{"t":"knowledge","b":1,"concept":"Canonical Concept","point":"self-contained summary","related":["Concept"],"proj":["name"],"ep":"fact|opinion|hypothesis","area":"Grand theme","theme":"Theme"}
-{"t":"idea","b":1,"title":"Short Title","text":"...","proj":"name","area":"Grand theme","theme":"Theme"}  ideas, plans, lists of possibilities
-{"t":"resource","b":1,"title":"sqlite.org","note":"what it is / why saved","url":"https://...","area":"Grand theme","theme":"Theme"}  things to explore later: tools, sites, repos, topics, papers, prompts
+{"t":"knowledge","b":1,"concept":"Canonical Concept","point":"the writer's own words, near verbatim, as many sentences as needed","related":["Concept"],"proj":["name"],"ep":"fact|opinion|hypothesis","area":"Grand theme","theme":"Theme"}
+{"t":"idea","b":1,"title":"Short Title","text":"the idea as written, with its reasons and details","proj":"name","area":"Grand theme","theme":"Theme"}  ideas, plans, lists of possibilities
+{"t":"resource","b":1,"title":"sqlite.org","note":"what the note says about it, in its words (omit if it says nothing)","url":"https://...","area":"Grand theme","theme":"Theme"}  things to explore later: tools, sites, repos, topics, papers, prompts
 {"t":"profile","b":1,"key":"snake_case","value":"durable trait/preference/constraint of the WRITER"}
 {"t":"event","b":1,"text":"what happened to the writer","date":"YYYY-MM-DD","proj":"name"}
 {"t":"decision","b":1,"text":"...","proj":"name"}
@@ -451,8 +451,10 @@ Item types ("b" = block number):
 {"t":"link","b":1,"from":"Name","to":"Name","why":"short reason"}  a meaningful connection between two items (new ones or ones listed in <known>)
 You read the whole note at once: understand it like a thoughtful assistant, group what belongs together, and connect it to what the brain already knows. <taxonomy> lists the grand themes and their themes (with item counts); <known> shows existing items grouped [Grand theme › Theme].
 Rules:
+- Fidelity first. The stored text is what the writer rereads later, so it must keep their meaning and sound like them. Keep their own words and sentences, their reasons, examples, figures, analogies, quotes and emojis; only fix typos and turn fragments into readable sentences. Never compress a paragraph into one line, never drop a nuance or an example, and never add commentary that is not in the note (no "noted without context", "to explore", "according to this text", "incomplete note"). When unsure, keep more rather than less.
+- Titles and concept names reuse the writer's own terms ("JPEG compression (maths behind)" gives "JPEG compression", "Hide message in a picture (Steganography)" gives "Steganography"); never translate them.
 - Extract only what is written; never add facts. Every block with real content yields at least one item; short topic lines or links ("sqlite.org", "Stoicism (intro)", "sourdough starter") are resources, not trivia.
-- A list (numbered or bulleted) is ONE item: one idea or knowledge whose text is an optional short intro then every element numbered "1) X; 2) Y; 3) Z" (keep each element brief, number them all, nothing after the last one). Never one item per list element.
+- A list (numbered or bulleted) is ONE item: one idea or knowledge whose text is an optional short intro then every element numbered "1) X; 2) Y; 3) Z" (keep each element as written, with its own explanation, number them all, nothing after the last one). Never one item per list element.
 - Organise every knowledge/idea/resource in a two-level tree: "area" = grand theme (broad domain, 1-2 words, few overall, e.g. {areas}) and "theme" = a sub-theme of it (2-4 words, e.g. {themes}). Reuse taxonomy names exactly; create a new theme only when no existing one fits; never create a grand theme that duplicates an existing one.
 - One concept per topic: blocks continuing the same article/text share one concept; never create a near-duplicate of a <known> name, reuse it exactly.
 - Connect: emit link items for meaningful relations (same underlying idea, one applies to the other, useful for a project/goal), within this note and to <known> items. Precision over quantity; "why" in a few words.
@@ -574,6 +576,16 @@ mod tests {
         assert!(s.contains("About the writer (context only, never extract it as an item): Retired teacher."));
         assert!(s.ends_with("\n- Recipes are resources."));
         assert!(!s.contains("{areas}") && !s.contains("{themes}"));
+    }
+
+    #[test]
+    fn system_prompt_asks_to_keep_the_writers_words() {
+        let s = extract_system(&crate::config::Config::default());
+        assert!(s.contains("Fidelity first."));
+        assert!(s.contains("never add commentary that is not in the note"));
+        assert!(s.contains("keep each element as written"));
+        assert!(!s.contains("self-contained summary"));
+        assert!(!s.contains("keep each element brief"));
     }
 
     #[test]
