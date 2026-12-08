@@ -2389,13 +2389,14 @@ fn draw_tasks(f: &mut Frame, brain: &Brain, app: &mut App, area: Rect, finished:
                 let (mark, col) = if t.status == "done" { ("✓ ", OK()) } else { ("✗ ", MUTED()) };
                 (Span::styled(mark, Style::new().fg(col)), Style::new().fg(MUTED()).add_modifier(Modifier::CROSSED_OUT))
             } else {
-                let pri = match t.priority {
-                    1 => DUE(),
-                    2 => WARN(),
-                    3 => TEXT(),
-                    _ => MUTED(),
+                // Priority as a dot: filled and coloured for the urgent ones, hollow otherwise.
+                let (dot, col) = match t.priority {
+                    1 => ("● ", DUE()),
+                    2 => ("● ", WARN()),
+                    3 => ("○ ", MUTED()),
+                    _ => ("○ ", FAINT()),
                 };
-                (Span::styled(format!("p{} ", t.priority), Style::new().fg(pri)), Style::new().fg(TEXT()))
+                (Span::styled(dot, Style::new().fg(col)), Style::new().fg(TEXT()))
             };
             let mut meta: Vec<Span> = vec![];
             if finished {
