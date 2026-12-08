@@ -16,6 +16,10 @@ minor versions).
 - `[taxonomy]` configuration: your own example domains, a description of the
   writer and extra extraction rules.
 - `scripts/demo.sh` and a neutral example week of journals.
+- Declared item types: `[[types]]` in config.toml adds books, recipes, clients…
+  with typed fields, filled by the model or an explicit prefix, validated by
+  Rust, stored with provenance and undo, shown as notes in `items/`, in the
+  graph, `sb items`, `/v1/types` and `/v1/items`, and the web Collections page.
 - Three-way Git synchronization for Markdown journals, with merge review.
 - Authenticated Android API for journal analysis, graph, activity, tasks,
   agenda, knowledge, and history. Analysis jobs survive service restarts.
