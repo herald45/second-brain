@@ -210,6 +210,9 @@ button { cursor: pointer; }
 .md code { background: var(--chip); padding: 1px 5px; border-radius: 4px; }
 .md pre { background: var(--surface-2); padding: 12px; border-radius: var(--radius-sm); overflow: auto; }
 .md blockquote { margin: 8px 0; padding: 4px 14px; border-left: 3px solid var(--accent); color: var(--text-2); }
+.md table { border-collapse: collapse; margin: 8px 0 16px; font-variant-numeric: tabular-nums; }
+.md td, .md th { text-align: left; padding: 5px 18px 5px 0; border-bottom: 1px solid var(--border); vertical-align: top; }
+.md td:first-child { color: var(--muted); }
 .md hr { border: 0; border-top: 1px solid var(--border); margin: 16px 0; }
 .md .wl { color: var(--accent-2); border-bottom: 1px solid var(--accent-soft); cursor: pointer; }
 .md .wl:hover { border-bottom-color: var(--accent); }

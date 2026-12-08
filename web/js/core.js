@@ -152,14 +152,26 @@ function md(src) {
   const body = String(src || "").replace(/^---\n[\s\S]*?\n---\n?/, ""); // YAML front matter is metadata
   const lines = esc(body).split("\n");
   const out = [];
-  let list = false, code = false, para = [];
+  let list = false, code = false, para = [], table = [];
   const flush = () => { if (para.length) { out.push(`<p>${inline(para.join(" "))}</p>`); para = []; } };
-  const close = () => { if (list) { out.push("</ul>"); list = false; } };
+  // Pipe tables (item notes list their fields this way); an empty header row means none.
+  const cells = (row) => row.replace(/^\||\|$/g, "").split(/(?<!\\)\|/).map((c) => inline(c.trim().replace(/\\\|/g, "|")));
+  const flushTable = () => {
+    if (!table.length) return;
+    const rows = table.filter((r) => !/^\|?\s*:?-{3,}/.test(r));
+    const head = /^\|?\s*:?-{3,}/.test(table[1] || "") ? cells(rows.shift()) : null;
+    const thead = head && head.some((c) => c) ? `<thead><tr>${head.map((c) => `<th>${c}</th>`).join("")}</tr></thead>` : "";
+    out.push(`<table>${thead}<tbody>${rows.map((r) => `<tr>${cells(r).map((c) => `<td>${c}</td>`).join("")}</tr>`).join("")}</tbody></table>`);
+    table = [];
+  };
+  const close = () => { flushTable(); if (list) { out.push("</ul>"); list = false; } };
   for (const raw of lines) {
     const line = raw.replace(/\s+$/, "");
     if (line.startsWith("```")) { flush(); close(); out.push(code ? "</code></pre>" : "<pre><code>"); code = !code; continue; }
     if (code) { out.push(line + "\n"); continue; }
     if (/^&lt;!--.*--&gt;$/.test(line.trim())) { continue; }
+    if (/^\|.*\|$/.test(line.trim())) { flush(); if (list) { out.push("</ul>"); list = false; } table.push(line.trim()); continue; }
+    flushTable();
     let m;
     if ((m = line.match(/^(#{1,4})\s+(.*)$/))) { flush(); close(); const n = Math.min(m[1].length, 3); out.push(`<h${n}>${inline(m[2])}</h${n}>`); continue; }
     if (/^(-{3,}|\*{3,})$/.test(line.trim())) { flush(); close(); out.push("<hr>"); continue; }
