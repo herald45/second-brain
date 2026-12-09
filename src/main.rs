@@ -353,7 +353,7 @@ enum LinkedinCmd {
         /// The linkedin account (default: the only one)
         #[arg(long)]
         account: Option<String>,
-        /// Snapshot domains to read (default: PROFILE, POSITIONS, CONNECTIONS, INBOX, INVITATIONS, EVENTS)
+        /// Snapshot domains to read (default: PROFILE, POSITIONS, CONNECTIONS, INBOX, INVITATIONS)
         #[arg(long, value_delimiter = ',')]
         domains: Vec<String>,
     },

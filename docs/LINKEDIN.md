@@ -12,7 +12,7 @@ them yourself.
 
 - **Snapshot**: your data by domain: `PROFILE`, `POSITIONS`, `CONNECTIONS`
   (name, position, company, connection date), `INBOX` (messages),
-  `INVITATIONS`, `EVENTS`… ([full list](https://learn.microsoft.com/en-us/linkedin/dma/member-data-portability/shared/snapshot-domain)).
+  `INVITATIONS`… (`EVENTS` is refused by LinkedIn) ([full list](https://learn.microsoft.com/en-us/linkedin/dma/member-data-portability/shared/snapshot-domain)).
 - **Changelog**: your activity since you turned it on, for the **last 28 days
   only**. The evening pass will read it daily, so nothing is lost.
 

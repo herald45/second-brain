@@ -37,7 +37,7 @@ const MAX_PAGES: usize = 1000;
 
 /// Domains read by `sb linkedin probe` when none is given: those the network
 /// features will need.
-pub const PROBE_DOMAINS: &[&str] = &["PROFILE", "POSITIONS", "CONNECTIONS", "INBOX", "INVITATIONS", "EVENTS"];
+pub const PROBE_DOMAINS: &[&str] = &["PROFILE", "POSITIONS", "CONNECTIONS", "INBOX", "INVITATIONS"];
 
 /// One API call; faked in tests. `path` starts with `/rest/` and holds the query.
 pub trait LinkedInHttp {
