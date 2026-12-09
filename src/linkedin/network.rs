@@ -26,6 +26,8 @@ use rusqlite::{OptionalExtension, params};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+/// Shown for a person the changelog names only by id (until a newer snapshot names them).
+pub const UNKNOWN_PEER: &str = "Contact LinkedIn (nom inconnu)";
 /// A message older than this gets no reply draft.
 pub const REPLY_DAYS: i64 = 21;
 /// Snapshots read again at least this often, whatever the changelog says.
@@ -143,10 +145,100 @@ pub fn parse_inbox(entries: &[Value]) -> Inbox {
     }
     inbox.messages.sort_by_key(|m| m.at);
     // The same message can come back on two overlapping pages.
-    let mut seen = HashSet::new();
-    inbox.messages.retain(|m| seen.insert((m.conversation.clone(), m.at, m.from_url.clone(), m.content.clone())));
+    dedupe(&mut inbox.messages);
     inbox.me = guess_me(&inbox.messages);
     inbox
+}
+
+/// One message per conversation, second and text: overlapping snapshot pages, and the
+/// changelog repeating what a newer snapshot already holds.
+fn dedupe(msgs: &mut Vec<Message>) {
+    msgs.sort_by_key(|m| m.at);
+    let mut seen = HashSet::new();
+    msgs.retain(|m| seen.insert((m.conversation.clone(), m.at.timestamp(), m.content.trim().to_string())));
+}
+
+/// Messages of the changelog (the last 28 days), which the snapshot lacks: LinkedIn
+/// regenerates the snapshot only now and then. They carry no name nor profile URL:
+/// the sender is you (the event's owner) or the other person of the conversation,
+/// known from `peers` (conversation -> URL, name) when the snapshot has it, else
+/// named by its member id until a newer snapshot names them.
+pub fn changelog_messages(evs: &[Value], me: Option<&str>, peers: &HashMap<String, (String, String)>) -> Vec<Message> {
+    let mut out = vec![];
+    for e in evs {
+        if e["resourceName"].as_str() != Some("messages") || e["method"].as_str() != Some("CREATE") {
+            continue;
+        }
+        let a = &e["activity"];
+        let Some(conversation) = a["thread"].as_str().and_then(|t| t.strip_prefix("urn:li:messagingThread:")) else {
+            continue;
+        };
+        let content = a["content"]["content"]["string"].as_str().or(a["content"]["fallback"].as_str()).unwrap_or("");
+        let at = a["createdAt"]
+            .as_i64()
+            .or(a["deliveredAt"].as_i64())
+            .or(e["capturedAt"].as_i64())
+            .and_then(DateTime::from_timestamp_millis);
+        let (Some(at), false) = (at, content.trim().is_empty()) else { continue };
+        let owner = e["owner"].as_str().or(a["owner"].as_str()).unwrap_or("");
+        let author = a["author"].as_str().unwrap_or("");
+        let from_me = !owner.is_empty() && author == owner;
+        let (peer_url, peer_name) = peers.get(conversation).cloned().unwrap_or_default();
+        let me_url = me.unwrap_or(owner).to_string();
+        let (from_url, from_name, to_urls) = if from_me {
+            (me_url, String::new(), vec![peer_url.clone()].into_iter().filter(|u| !u.is_empty()).collect())
+        } else {
+            let url = if peer_url.is_empty() { author.to_string() } else { peer_url.clone() };
+            (url, peer_name.clone(), vec![me_url])
+        };
+        out.push(Message {
+            conversation: conversation.to_string(),
+            folder: "INBOX".into(),
+            from_url,
+            from_name,
+            to_urls,
+            to_names: if from_me { peer_name } else { String::new() },
+            at,
+            content: content.trim().to_string(),
+        });
+    }
+    out
+}
+
+/// The snapshot inbox completed with the changelog's messages.
+fn merge_changelog(brain: &Brain, account: &str, inbox: &mut Inbox, evs: &[Value]) -> Result<()> {
+    let mut peers: HashMap<String, (String, String)> = HashMap::new();
+    let mut st = brain.conn.prepare(
+        "SELECT conversation, peer_url, peer_name FROM linkedin_threads WHERE account=?1 AND peer_url != ''",
+    )?;
+    for r in
+        st.query_map([account], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?
+    {
+        let (c, u, n) = r?;
+        peers.insert(c, (u, n));
+    }
+    let me = inbox.me.clone();
+    for m in &inbox.messages {
+        let other = if Some(&m.from_url) != me.as_ref() {
+            Some((m.from_url.clone(), m.from_name.clone()))
+        } else {
+            m.to_urls.first().map(|u| (u.clone(), m.to_names.clone()))
+        };
+        if let Some(o) = other.filter(|(u, _)| !u.is_empty()) {
+            peers.insert(m.conversation.clone(), o);
+        }
+    }
+    inbox.messages.extend(changelog_messages(evs, me.as_deref(), &peers));
+    dedupe(&mut inbox.messages);
+    Ok(())
+}
+
+/// The inbox as complete as LinkedIn allows: snapshot, then the changelog's last 28 days.
+pub fn read_inbox(brain: &Brain, account: &str, api: &dyn LinkedInHttp) -> Result<Inbox> {
+    let mut ib = parse_inbox(&snapshot(api, "INBOX")?);
+    let evs = changelog(api, brain.now().timestamp_millis() - 28 * 86_400_000).unwrap_or_default();
+    merge_changelog(brain, account, &mut ib, &evs)?;
+    Ok(ib)
 }
 
 /// You are in every conversation: the profile URL found in the most conversations.
@@ -311,14 +403,16 @@ pub struct SyncReport {
 pub fn sync(brain: &Brain, account: &str, api: &dyn LinkedInHttp) -> Result<(SyncReport, Option<Inbox>)> {
     let mut rep = SyncReport::default();
     let now = brain.now();
-    let since = kv_get(&brain.conn, &key(account, "changelog_ms"))?
-        .and_then(|s| s.parse::<i64>().ok())
-        .unwrap_or(now.timestamp_millis() - 28 * 86_400_000);
+    let since = kv_get(&brain.conn, &key(account, "changelog_ms"))?.and_then(|s| s.parse::<i64>().ok());
     let (mut messages_moved, mut network_moved) = (false, false);
-    match changelog(api, since) {
+    // The whole window is read each time (a few events): the new ones are the signal,
+    // all of them complete the inbox, which the snapshot gives only up to its last build.
+    let evs = match changelog(api, now.timestamp_millis() - 28 * 86_400_000) {
         Ok(evs) => {
-            rep.events = evs.len();
-            for e in &evs {
+            let fresh_evs: Vec<&Value> =
+                evs.iter().filter(|e| since.is_none_or(|s| e["processedAt"].as_i64().unwrap_or(0) > s)).collect();
+            rep.events = fresh_evs.len();
+            for e in &fresh_evs {
                 let r = e["resourceName"].as_str().unwrap_or("").to_lowercase();
                 messages_moved |= r.contains("message") || r.contains("conversation");
                 network_moved |= r.contains("connection") || r.contains("invitation");
@@ -326,13 +420,15 @@ pub fn sync(brain: &Brain, account: &str, api: &dyn LinkedInHttp) -> Result<(Syn
             if let Some(last) = evs.iter().filter_map(|e| e["processedAt"].as_i64()).max() {
                 kv_set(&brain.conn, &key(account, "changelog_ms"), &last.to_string())?;
             }
+            evs
         }
         Err(e) => {
             // Without the signal, read everything: nothing is missed.
             rep.warnings.push(format!("changelog not read ({})", truncate_chars(&format!("{e:#}"), 160)));
             (messages_moved, network_moved) = (true, true);
+            vec![]
         }
-    }
+    };
     if network_moved || !fresh(brain, account, "contacts_at")? {
         let contacts = parse_connections(&snapshot(api, "CONNECTIONS")?);
         rep.contacts = Some(store_contacts(brain, account, &contacts)?);
@@ -340,8 +436,9 @@ pub fn sync(brain: &Brain, account: &str, api: &dyn LinkedInHttp) -> Result<(Syn
     }
     let mut inbox = None;
     if messages_moved || !fresh(brain, account, "inbox_at")? || pending_without_text(brain, account)? > 0 {
-        let ib = parse_inbox(&snapshot(api, "INBOX")?);
+        let mut ib = parse_inbox(&snapshot(api, "INBOX")?);
         rep.undated = ib.undated;
+        merge_changelog(brain, account, &mut ib, &evs)?;
         if ib.me.is_none() && !ib.messages.is_empty() {
             rep.warnings.push("your profile could not be told apart in the inbox: no reply asked".into());
         }
@@ -409,11 +506,11 @@ pub fn draft_items(brain: &Brain, account: &str, inbox: &Inbox, max: usize) -> R
     let rows: Vec<(i64, String, String, String)> = brain
         .conn
         .prepare(
-            "SELECT d.id, t.conversation, t.peer_url, t.peer_name FROM linkedin_drafts d
+            "SELECT d.id, t.conversation, t.peer_url, COALESCE(NULLIF(t.peer_name, ''), ?2) FROM linkedin_drafts d
              JOIN linkedin_threads t ON t.id = d.thread_id
              WHERE t.account=?1 AND d.status='pending' AND d.body IS NULL ORDER BY d.id",
         )?
-        .query_map([account], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+        .query_map(params![account, UNKNOWN_PEER], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
         .collect::<rusqlite::Result<_>>()?;
     let mut out = vec![];
     for (id, conv, peer_url, peer_name) in rows {
@@ -523,13 +620,14 @@ pub struct Ready {
 /// Replies first, then follow-ups, oldest first.
 pub fn ready(brain: &Brain) -> Result<Vec<Ready>> {
     let mut st = brain.conn.prepare(
-        "SELECT d.id, t.account, t.peer_name, COALESCE(c.company, ''), d.body, d.written_at, t.conversation
+        "SELECT d.id, t.account, COALESCE(NULLIF(t.peer_name, ''), ?1), COALESCE(c.company, ''), d.body,
+                d.written_at, t.conversation
          FROM linkedin_drafts d JOIN linkedin_threads t ON t.id = d.thread_id
          LEFT JOIN contacts c ON c.account = t.account AND c.url = t.peer_url
          WHERE d.status='ready' AND d.body IS NOT NULL ORDER BY d.written_at, d.id",
     )?;
     let mut rows: Vec<Ready> = st
-        .query_map([], |r| {
+        .query_map([UNKNOWN_PEER], |r| {
             let conv: String = r.get(6)?;
             Ok(Ready {
                 kind: Kind::Reply,
@@ -610,7 +708,7 @@ pub fn evening(brain: &Brain, max_items: usize) -> (Vec<String>, Vec<DraftItem>)
             let (rep, mut inbox) = sync(brain, id, &api)?;
             let picked = super::followups::pick(brain, id)?;
             if inbox.is_none() && super::followups::waiting(brain, id)? > 0 {
-                inbox = Some(parse_inbox(&snapshot(&api, "INBOX")?));
+                inbox = Some(read_inbox(brain, id, &api)?);
             }
             let mut found = vec![];
             if let Some(ib) = &inbox {

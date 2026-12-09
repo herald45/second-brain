@@ -251,3 +251,61 @@ fn follow_ups_one_per_evening_by_rules_then_written_and_listed() {
     assert_eq!(followups::pick(&b, "li").unwrap(), None);
     assert_eq!(one::<i64>(&b, "SELECT count(*) FROM linkedin_followups WHERE body IS NOT NULL"), 0);
 }
+
+/// A message event of the changelog, as LinkedIn sends it (no name, no profile URL).
+fn event(id: i64, conv: &str, author: &str, at: &str, text: &str) -> Value {
+    let ms = chrono::NaiveDateTime::parse_from_str(at, "%Y-%m-%d %H:%M:%S").unwrap().and_utc().timestamp_millis();
+    json!({"id": id, "resourceName": "messages", "method": "CREATE", "processedAt": ms + 500,
+           "owner": "urn:li:person:ME", "actor": format!("urn:li:person:{author}"),
+           "activity": {"author": format!("urn:li:person:{author}"),
+                        "thread": format!("urn:li:messagingThread:{conv}"), "createdAt": ms,
+                        "content": {"format": "TEXT", "content": {"string": text}}}})
+}
+
+#[test]
+fn recent_messages_come_from_the_changelog() {
+    let d = tempfile::tempdir().unwrap();
+    let log: Log = Arc::default();
+    let b = brain(d.path(), log.clone());
+    let api = Fake::default();
+    // The snapshot stops at the start of the month.
+    *api.inbox.borrow_mut() = vec![
+        msg("c1", "alex-m", "me", "2026-12-01 09:00:00 UTC", "New job, finally!"),
+        msg("c1", "me", "alex-m", "2026-12-01 18:30:00 UTC", "Congrats Alex!"),
+        msg("c2", "sam-d", "me", "2026-12-02 10:00:00 UTC", "Hello"),
+        msg("c2", "me", "sam-d", "2026-12-02 11:00:00 UTC", "Hi Sam"),
+    ];
+    network::sync(&b, "li", &api).unwrap();
+    assert_eq!(network::ready(&b).unwrap().len(), 0);
+    assert_eq!(one::<i64>(&b, "SELECT count(*) FROM linkedin_drafts"), 0, "nothing waits yet");
+
+    // Since then, only in the changelog: Alex writes again, a stranger opens a conversation,
+    // and the snapshot's last message repeats (same second, same text).
+    {
+        let mut ev = api.events.borrow_mut();
+        ev.push(event(1, "c1", "ALEX", "2026-12-08 20:00:00", "Coffee next week?"));
+        ev.push(event(2, "c9", "NEW", "2026-12-09 08:00:00", "Bonjour, je suis Lou de Fablab"));
+        ev.push(event(3, "c2", "ME", "2026-12-02 11:00:00", "Hi Sam"));
+    }
+    let (rep, inbox) = network::sync(&b, "li", &api).unwrap();
+    assert_eq!(rep.events, 3);
+    let t = rep.threads.unwrap();
+    assert_eq!((t.threads, t.asked), (3, 2));
+    let inbox = inbox.unwrap();
+    assert_eq!(inbox.messages.iter().filter(|m| m.conversation == "c2").count(), 2, "no repeat");
+
+    let items = network::draft_items(&b, "li", &inbox, 10).unwrap();
+    let alex = items.iter().find(|i| i.peer == "Alex Martin").unwrap();
+    assert!(alex.transcript.ends_with("Alex Martin: Coffee next week?"), "{}", alex.transcript);
+    assert_eq!(alex.company, "Example Robotics", "the known conversation keeps its person");
+    let stranger = items.iter().find(|i| i.peer == network::UNKNOWN_PEER).unwrap();
+    assert!(stranger.transcript.contains("Bonjour, je suis Lou de Fablab"));
+    // Nothing of the messages is stored.
+    let dump: String = one(&b, "SELECT group_concat(peer_name || peer_url || conversation) FROM linkedin_threads");
+    assert!(!dump.contains("Coffee") && !dump.contains("Fablab"));
+
+    // The same events again: nothing new, the inbox is not read again.
+    let (rep, inbox) = network::sync(&b, "li", &api).unwrap();
+    assert_eq!(rep.events, 0);
+    assert!(inbox.is_some(), "drafts wait to be written: the inbox is read for them");
+}
