@@ -165,6 +165,16 @@ export interface Today {
   agenda: AgendaEntry[];
   deadlines: DueTask[];
   mail: MailSummary;
+  messages: Message[];
+}
+export interface Message {
+  id: number;
+  channel: "mail" | "slack" | "teams" | "linkedin" | "autre";
+  to: string | null;
+  subject: string | null;
+  text: string;
+  status: "shown" | "waiting";
+  account: string | null;
 }
 export interface PlanItem {
   key: string;
@@ -189,6 +199,7 @@ export interface Evening {
   suggestions: { id: number; kind: string; title: string; date: string | null; mail_subject: string }[];
   proposed: DueTask[];
   drafts: { account: string; subject: string; by_app: boolean }[];
+  messages: Message[];
   linkedin: LinkedinDraft[];
   recap: boolean;
   synthesis: string | null;
