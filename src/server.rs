@@ -365,6 +365,24 @@ fn handle(mut req: Request, brain: &Brain, secret: &str, extra_origins: &[String
                     _ => Ok((404, json!({"error":"Route not found"}))),
                 }
             }
+            (Method::Post, p) if p.starts_with("messages/") => {
+                // messages/<id>/<sent|dismiss>: a text of the routines, sent or dropped by you
+                let mut parts = p["messages/".len()..].split('/');
+                let (Some(id), Some(action), None) = (parts.next(), parts.next(), parts.next()) else {
+                    return Ok((404, json!({"error":"Route not found"})));
+                };
+                let id: i64 = id.parse().context("message id")?;
+                let sent = match action {
+                    "sent" => true,
+                    "dismiss" => false,
+                    _ => return Ok((404, json!({"error":"Route not found"}))),
+                };
+                if crate::compose::close(brain, id, sent)? {
+                    Ok((200, json!({"closed": id})))
+                } else {
+                    Ok((404, json!({"error":"Message not found"})))
+                }
+            }
             (Method::Post, p) if p.starts_with("linkedin/") => {
                 // linkedin/<drafts|followups>/<id>/<sent|dismiss>
                 let mut parts = p["linkedin/".len()..].split('/');
