@@ -57,7 +57,7 @@ fn data(b: &Brain) {
         .execute_batch(
             "INSERT INTO entities(kind, name, norm, created_at, updated_at) VALUES ('project','sante','sante','x','x');
              INSERT INTO tasks(title, norm, status, kind, due, project_id, origin, created_at, updated_at) VALUES
-              ('Relancer Paul pour le devis','relancer paul pour le devis','open','task','2026-12-09',NULL,'user','x','x'),
+              ('Envoyer un mail à Paul pour le devis','envoyer un mail a paul pour le devis','open','task','2026-12-09',NULL,'user','x','x'),
               ('Écrire sur Slack à l''équipe pour le planning','ecrire sur slack a l equipe pour le planning','open','task',NULL,NULL,'user','x','x'),
               ('Envoyer le message Teams du point projet','envoyer le message teams du point projet','open','task','2026-12-10',NULL,'user','x','x'),
               ('Répondre au cabinet','repondre au cabinet','open','task','2026-12-09',1,'user','x','x'),
@@ -88,11 +88,12 @@ fn rules_find_what_asks_for_a_message_and_one_call_writes_it() {
     assert!(labels.iter().all(|l| !l.contains("cabinet")), "a skipped category gets no draft");
     assert!(labels.iter().all(|l| !l.contains("partiel") && !l.contains("bilan")), "no message asked, or too far");
     let by = |s: &str| needs.iter().find(|n| n.label.contains(s)).unwrap();
-    assert_eq!(by("Relancer").channel, "mail");
-    assert_eq!(by("Relancer").to.as_deref(), Some("Paul"));
+    assert_eq!(by("devis").channel, "mail");
+    assert_eq!(by("devis").to.as_deref(), Some("Paul"));
     assert_eq!(by("Slack").channel, "slack");
     assert_eq!(by("Teams").channel, "teams");
     let note = by("Claire");
+    assert!(needs.iter().all(|n| n.channel != "autre" || !n.label.contains("devis")));
     assert_eq!((note.channel, note.to.as_deref()), ("autre", Some("Claire")));
 
     let mb = FakeMail::default();
@@ -149,7 +150,7 @@ fn at_most_five_drafts_per_run_and_the_rest_is_listed() {
             .execute(
                 "INSERT INTO tasks(title, norm, status, kind, origin, created_at, updated_at)
                  VALUES (?1, ?1, 'open', 'task', 'user', 'x', 'x')",
-                [format!("Envoyer le document {i}")],
+                [format!("Envoyer le document {i} par mail")],
             )
             .unwrap();
     }
@@ -172,7 +173,7 @@ fn waiting_mails_are_created_once_the_grant_exists_without_a_new_call() {
     b.conn
         .execute_batch(
             "INSERT INTO tasks(title, norm, status, kind, origin, created_at, updated_at)
-             VALUES ('Envoyer le compte rendu','envoyer le compte rendu','open','task','user','x','x');",
+             VALUES ('Envoyer le compte rendu par mail','envoyer le compte rendu par mail','open','task','user','x','x');",
         )
         .unwrap();
     let mb = FakeMail::default();
@@ -317,8 +318,8 @@ fn a_mail_draft_goes_to_the_account_of_its_project() {
         .execute_batch(
             "INSERT INTO entities(kind, name, norm, created_at, updated_at) VALUES ('project','club echecs','club echecs','x','x');
              INSERT INTO tasks(title, norm, status, kind, project_id, origin, created_at, updated_at) VALUES
-              ('Envoyer le planning du tournoi','envoyer le planning du tournoi','open','task',1,'user','x','x'),
-              ('Envoyer le dossier de bourse','envoyer le dossier de bourse','open','task',NULL,'user','x','x');",
+              ('Envoyer le planning du tournoi par mail','envoyer le planning du tournoi par mail','open','task',1,'user','x','x'),
+              ('Envoyer le dossier de bourse par mail','envoyer le dossier de bourse par mail','open','task',NULL,'user','x','x');",
         )
         .unwrap();
     let needs = compose::collect(&b, 1).unwrap();
