@@ -303,5 +303,5 @@ cargo fmt --all && cargo clippy --workspace --all-targets -- -D warnings && carg
 Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
 
 <div align="center">
-  <sub>Built with Rust, SQLite and ratatui. If it helps you think, consider starring the repository.</sub>
+  <sub>Local-first plain Markdown and SQLite - your journal stays on your machine.</sub>
 </div>
