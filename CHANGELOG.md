@@ -17,6 +17,10 @@ minor versions).
   Gmail draft (in its thread, or a new one) once `gmail.compose` is granted; Slack,
   Teams, LinkedIn and others are text to copy. Nothing is sent. Table `compose_drafts`.
 - A watched sender with `summary_mode = "model"` may get reply drafts.
+- `schedule.sessions_all_day`: work sessions written as all-day events (free), the
+  planned time at the start of the title; moving one to another day keeps its time.
+- `mail.draft_accounts`: project of a task -> account holding its mail drafts. With
+  several draft accounts and no entry, the draft waits instead of guessing.
 - Web app redone: *Aujourd'hui* (the day as `sb hello` shows it, mail as counts),
   *Ce soir* (`sb bye`'s questions answered one at a time), *Objectifs* (milestones
   and their tasks), *Bloc-notes* with **Ranger et pousser** (sorts now, pushes the
