@@ -50,7 +50,7 @@ pub fn wanted(
     let addr = super::address(sender);
     brain.cfg.account(account).is_some_and(|a| a.uses("drafts"))
         && direction == "in"
-        && watch.is_none()
+        && watch.is_none_or(|w| cfg.watch.iter().any(|x| x.name == w && x.summary_mode == "model"))
         && category != MAIL_NEWSLETTER
         && !cfg.is_minimal(category)
         && !cfg.drafts_skip_categories.iter().any(|c| c.eq_ignore_ascii_case(category))
@@ -240,6 +240,8 @@ pub fn write_pending<'a>(
 pub struct PushReport {
     pub created: usize,
     pub failed: usize,
+    /// Written, waiting for the `gmail.compose` grant.
+    pub waiting: usize,
     /// Short reasons, never mail content.
     pub errors: Vec<String>,
 }
@@ -253,7 +255,7 @@ pub fn push_pending<'a>(brain: &Brain, api_for: &MailboxFor<'a>) -> Result<PushR
         .prepare(
             "SELECT d.id, d.message_id, d.account, d.body, m.ext_id FROM mail_drafts d
              JOIN messages m ON m.id = d.message_id
-             WHERE d.status='pending' AND d.body IS NOT NULL AND m.watch IS NULL ORDER BY d.id",
+             WHERE d.status='pending' AND d.body IS NOT NULL ORDER BY d.id",
         )?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
         .collect::<rusqlite::Result<_>>()?;
@@ -262,6 +264,11 @@ pub fn push_pending<'a>(brain: &Brain, api_for: &MailboxFor<'a>) -> Result<PushR
             continue;
         }
         let Some(api) = api_for(&account) else { continue };
+        if !api.can_draft() {
+            // Kept until `sb account auth` grants gmail.compose.
+            rep.waiting += 1;
+            continue;
+        }
         match api.create_reply_draft(&ext_id, &body) {
             Ok(draft_id) => {
                 let tx = brain.conn.unchecked_transaction()?;
@@ -317,6 +324,20 @@ pub fn of_day<'a>(brain: &Brain, date: NaiveDate, api_for: &MailboxFor<'a>) -> R
         if parse_ts(&at).is_ok_and(|t| t >= start && t < end) {
             let subject = if subject.to_lowercase().starts_with("re:") { subject } else { format!("Re: {subject}") };
             out.push(DayDraft { account, subject, by_app: true });
+        }
+    }
+    // New mails written by the routines or `sb draft` (crate::compose).
+    let rows: Vec<(String, String, String)> = brain
+        .conn
+        .prepare(
+            "SELECT coalesce(account,''), coalesce(subject,''), pushed_at FROM compose_drafts
+             WHERE channel='mail' AND status='created' AND pushed_at IS NOT NULL ORDER BY pushed_at",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (account, subject, at) in rows {
+        if parse_ts(&at).is_ok_and(|t| t >= start && t < end) {
+            out.push(DayDraft { account, subject: truncate_chars(&subject, 120), by_app: true });
         }
     }
     let mut warnings = vec![];
