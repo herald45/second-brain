@@ -340,3 +340,19 @@ fn a_mail_draft_goes_to_the_account_of_its_project() {
     let md = compose::render(&r);
     assert!(md.contains("compte à préciser"), "{md}");
 }
+
+#[test]
+fn open_messages_are_listed_then_closed_by_hand() {
+    let d = tempfile::tempdir().unwrap();
+    let log: Log = Arc::default();
+    let b = brain(d.path(), cfg(), log.clone());
+    let need = compose::ask(&b, "écrire sur Slack au groupe de projet pour la réunion", None, None);
+    compose::run(&b, vec![need], None, "draft").unwrap();
+    let open = compose::open(&b, 2).unwrap();
+    assert_eq!(open.len(), 1);
+    assert_eq!((open[0].channel.as_str(), open[0].status.as_str()), ("slack", "shown"));
+    assert!(compose::close(&b, open[0].id, true).unwrap());
+    assert!(!compose::close(&b, open[0].id, true).unwrap(), "already closed");
+    assert!(compose::open(&b, 2).unwrap().is_empty());
+    assert_eq!(count(&b, "SELECT count(*) FROM compose_drafts WHERE body IS NOT NULL"), 0, "text erased");
+}

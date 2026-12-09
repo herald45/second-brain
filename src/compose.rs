@@ -783,6 +783,55 @@ pub fn of_day(brain: &Brain, date: NaiveDate) -> Result<Vec<DayItem>> {
     Ok(out)
 }
 
+/// A message still to send by hand (Slack, Teams, LinkedIn, other) or a mail waiting for
+/// its Gmail draft, as listed in the web app.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Open {
+    pub id: i64,
+    pub channel: String,
+    pub to: Option<String>,
+    pub subject: Option<String>,
+    pub text: String,
+    pub status: String,
+    pub account: Option<String>,
+}
+
+/// Messages still open, written in the last `days` days, the newest first.
+pub fn open(brain: &Brain, days: i64) -> Result<Vec<Open>> {
+    let since = ts(brain.now() - Duration::days(days));
+    let mut st = brain.conn.prepare(
+        "SELECT id, channel, recipient, subject, body, status, account FROM compose_drafts
+         WHERE status IN ('shown','waiting') AND body IS NOT NULL AND created_at >= ?1 ORDER BY id DESC",
+    )?;
+    let rows = st
+        .query_map([since], |r| {
+            Ok(Open {
+                id: r.get(0)?,
+                channel: r.get(1)?,
+                to: r.get(2)?,
+                subject: r.get(3)?,
+                text: r.get(4)?,
+                status: r.get(5)?,
+                account: r.get(6)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(rows)
+}
+
+/// You sent the message yourself (`sent`) or dropped it: the text is erased. False: unknown.
+pub fn close(brain: &Brain, id: i64, sent: bool) -> Result<bool> {
+    let why = if sent { "envoyé par toi" } else { "écarté" };
+    let n = brain.conn.execute(
+        "UPDATE compose_drafts SET status='skipped', body=NULL, error=?2 WHERE id=?1 AND status IN ('shown','waiting')",
+        params![id, why],
+    )?;
+    if n > 0 {
+        crate::actions::log(&brain.conn, "user", "message_closed", &format!("message #{id}: {why}"), None)?;
+    }
+    Ok(n > 0)
+}
+
 /// Everything a routine does: find, write (one call at most), create or show.
 pub fn routine(brain: &Brain, api_for: Option<&MailboxFor<'_>>, name: &str, days: i64) -> Result<Report> {
     let needs = collect(brain, days)?;

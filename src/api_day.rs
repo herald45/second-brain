@@ -65,6 +65,7 @@ pub fn today(brain: &Brain) -> Result<Value> {
         "agenda": agenda,
         "deadlines": deadlines,
         "mail": daily::mail_summary(brain, today)?,
+        "messages": crate::compose::open(brain, 2)?,
     }))
 }
 
@@ -255,6 +256,7 @@ pub fn evening(brain: &Brain) -> Result<Value> {
         "suggestions": suggestions,
         "proposed": proposed,
         "drafts": drafts,
+        "messages": crate::compose::open(brain, 2)?,
         "linkedin": linkedin,
         "recap": recap.is_some(),
         "synthesis": synthesis,

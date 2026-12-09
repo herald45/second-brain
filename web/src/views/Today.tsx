@@ -1,4 +1,5 @@
 import type { AgendaEntry, Today } from "../api";
+import Messages from "../Messages";
 import { useLoad } from "../useLoad";
 import TaskDone from "../TaskDone";
 
@@ -16,6 +17,8 @@ export default function TodayView() {
   const { data: t, error, loading, stale, reload } = useLoad<Today>("today", (d) => ({
     ...d,
     mail: { ...d.mail, alerts: [] },
+    // Message texts may quote mail: never kept on the device.
+    messages: [],
   }));
 
   return (
@@ -34,6 +37,7 @@ export default function TodayView() {
       {t && (
         <>
           {t.note && <blockquote className="advice">{t.note}</blockquote>}
+          <Messages items={t.messages ?? []} onDone={reload} />
 
           <h2 className="section">Important</h2>
           {t.important.length === 0 ? (

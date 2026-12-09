@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { job, post, type Evening, type LinkedinDraft, type PlanItem } from "../api";
 import { useLoad } from "../useLoad";
+import Messages from "../Messages";
 import { cap } from "./Today";
 
 // What `sb bye` asks, one item at a time: the plan (revision tasks and work sessions), the
@@ -211,6 +212,8 @@ export default function EveningView({ onChange }: { onChange: () => void }) {
               <div className="muted small">Rien n'est envoyé : relis-les dans Gmail, puis envoie ou supprime.</div>
             )}
           </div>
+
+          <Messages items={e.messages ?? []} onDone={reload} />
 
           {e.linkedin.length > 0 && (
             <>

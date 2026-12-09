@@ -19,6 +19,8 @@ minor versions).
 - A watched sender with `summary_mode = "model"` may get reply drafts.
 - `schedule.sessions_all_day`: work sessions written as all-day events (free), the
   planned time at the start of the title; moving one to another day keeps its time.
+- Web: *Messages à envoyer* in Aujourd'hui and Ce soir (texts of the routines to copy,
+  then « Envoyé » or « Écarter »); route `POST /v1/messages/<id>/<sent|dismiss>`.
 - `sb agenda push`: writes the sessions and routine blocks already planned, without
   planning again.
 - `mail.draft_accounts`: project of a task -> account holding its mail drafts. With
