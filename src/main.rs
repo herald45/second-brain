@@ -347,6 +347,18 @@ enum AccountCmd {
 
 #[derive(Subcommand)]
 enum LinkedinCmd {
+    /// Read contacts and conversations (no model call); asks reply drafts for the
+    /// messages waiting for one, written at the evening pass
+    Sync {
+        #[arg(long)]
+        account: Option<String>,
+    },
+    /// Reply drafts ready to copy into LinkedIn (nothing is ever sent by the app)
+    Drafts,
+    /// You sent this draft yourself in LinkedIn: its text is erased
+    Sent { id: i64 },
+    /// Drop this draft: its text is erased
+    Dismiss { id: i64 },
     /// Show what your LinkedIn data holds: entries and field names per domain, changelog
     /// events per kind. Nothing is stored or printed beyond that.
     Probe {
@@ -599,6 +611,7 @@ fn run(cli: Cli) -> Result<()> {
             | Cmd::Agenda(_)
             | Cmd::Account(_)
             | Cmd::Mail(_)
+            | Cmd::Linkedin(_)
             | Cmd::Memory { retract: Some(_), .. }
             | Cmd::Undo { .. }
             | Cmd::Consolidate { .. }
@@ -1385,19 +1398,68 @@ fn account_cmd(brain: &Brain, c: AccountCmd) -> Result<()> {
     Ok(())
 }
 
+/// The linkedin account named, or the only one.
+fn linkedin_account(brain: &Brain, account: Option<&str>) -> Result<String> {
+    let ids: Vec<&str> = brain
+        .cfg
+        .accounts
+        .iter()
+        .filter(|a| a.kind == second_brain::config::KIND_LINKEDIN)
+        .map(|a| a.id.as_str())
+        .collect();
+    Ok(match (account, ids.as_slice()) {
+        (Some(a), _) if ids.contains(&a) => a.to_string(),
+        (Some(a), _) => anyhow::bail!("'{a}' is not a linkedin account (see `sb account list`)"),
+        (None, [one]) => one.to_string(),
+        (None, []) => anyhow::bail!("no linkedin account: sb account add linkedin --kind linkedin"),
+        (None, _) => anyhow::bail!("several linkedin accounts: choose one with --account"),
+    })
+}
+
 fn linkedin_cmd(brain: &Brain, c: LinkedinCmd) -> Result<()> {
-    use second_brain::config::KIND_LINKEDIN;
+    use second_brain::linkedin::network;
     match c {
+        LinkedinCmd::Sync { account } => {
+            let id = linkedin_account(brain, account.as_deref())?;
+            let api = second_brain::linkedin::connect(brain, &id)?;
+            let (rep, _) = network::sync(brain, &id, &api)?;
+            println!("LinkedIn '{id}': {} changelog event(s)", rep.events);
+            if let Some(n) = rep.contacts {
+                println!("- {n} contacts read");
+            }
+            match &rep.threads {
+                Some(t) => println!(
+                    "- {} conversations read; {} waiting for a reply (draft written at the evening pass); {} answered meanwhile",
+                    t.threads, t.asked, t.answered
+                ),
+                None => println!("- inbox unchanged since the last reading"),
+            }
+            if rep.undated > 0 {
+                println!("- {} message(s) left out: date not readable", rep.undated);
+            }
+            for w in rep.warnings {
+                println!("warning: {w}");
+            }
+        }
+        LinkedinCmd::Drafts => {
+            let ready = network::ready(brain)?;
+            if ready.is_empty() {
+                println!("No LinkedIn reply to copy.");
+            }
+            for d in ready {
+                let company = if d.company.is_empty() { String::new() } else { format!(" ({})", d.company) };
+                println!("#{} {}{company}  ·  {}\n{}\n", d.id, d.peer, d.link, d.body);
+            }
+        }
+        LinkedinCmd::Sent { id } | LinkedinCmd::Dismiss { id } => {
+            let sent = matches!(c, LinkedinCmd::Sent { .. });
+            if !network::close(brain, id, sent)? {
+                anyhow::bail!("no LinkedIn draft #{id} ready (see `sb linkedin drafts`)");
+            }
+            println!("Draft #{id} {}; its text is erased.", if sent { "marked as sent" } else { "dropped" });
+        }
         LinkedinCmd::Probe { account, domains } => {
-            let ids: Vec<&str> =
-                brain.cfg.accounts.iter().filter(|a| a.kind == KIND_LINKEDIN).map(|a| a.id.as_str()).collect();
-            let id = match (account.as_deref(), ids.as_slice()) {
-                (Some(a), _) if ids.contains(&a) => a.to_string(),
-                (Some(a), _) => anyhow::bail!("'{a}' is not a linkedin account (see `sb account list`)"),
-                (None, [one]) => one.to_string(),
-                (None, []) => anyhow::bail!("no linkedin account: sb account add linkedin --kind linkedin"),
-                (None, _) => anyhow::bail!("several linkedin accounts: choose one with --account"),
-            };
+            let id = linkedin_account(brain, account.as_deref())?;
             let api = second_brain::linkedin::connect(brain, &id)?;
             let domains: Vec<&str> = if domains.is_empty() {
                 second_brain::linkedin::PROBE_DOMAINS.to_vec()

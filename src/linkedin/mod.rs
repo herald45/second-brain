@@ -16,6 +16,8 @@
 //! (mode 600). It lasts 60 days and cannot be refreshed: the member generates a
 //! new one. Setup: `docs/LINKEDIN.md`.
 
+pub mod network;
+
 use crate::actions;
 use crate::brain::Brain;
 use crate::calendar;
@@ -211,8 +213,14 @@ pub fn authorize(brain: &Brain, id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Every entry of a snapshot domain, all pages. A domain without data is empty.
+/// Every entry of a snapshot domain, all pages, each once (LinkedIn's pages overlap:
+/// the same entry can come back on several). A domain without data is empty.
 pub fn snapshot(api: &dyn LinkedInHttp, domain: &str) -> Result<Vec<Value>> {
+    let mut seen = BTreeSet::new();
+    Ok(snapshot_pages(api, domain)?.into_iter().filter(|e| seen.insert(e.to_string())).collect())
+}
+
+fn snapshot_pages(api: &dyn LinkedInHttp, domain: &str) -> Result<Vec<Value>> {
     if domain.is_empty() || !domain.chars().all(|c| c.is_ascii_uppercase() || c == '_') {
         bail!("not a snapshot domain: {domain}");
     }
@@ -284,6 +292,8 @@ pub struct DomainShape {
     pub domain: String,
     pub entries: usize,
     pub fields: Vec<String>,
+    /// Formats of a few fields, with every private part masked (see [`FORMAT_FIELDS`]).
+    pub formats: Vec<(String, Vec<String>)>,
     /// Short reason when the domain could not be read.
     pub error: Option<String>,
 }
@@ -297,10 +307,70 @@ pub struct Probe {
     pub changelog_error: Option<String>,
 }
 
+/// How a field's values are shown by the probe: dates with digits masked, short
+/// enumerations as they are, lists with every word masked (only separators remain).
+#[derive(Clone, Copy)]
+enum Mask {
+    Digits,
+    Keep,
+    Words,
+}
+
+const FORMAT_FIELDS: &[(&str, Mask)] = &[
+    ("DATE", Mask::Digits),
+    ("Connected On", Mask::Digits),
+    ("Sent At", Mask::Digits),
+    ("Started On", Mask::Digits),
+    ("FOLDER", Mask::Keep),
+    ("Direction", Mask::Keep),
+    ("TO", Mask::Words),
+    ("RECIPIENT PROFILE URLS", Mask::Words),
+];
+
+fn mask(v: &str, m: Mask) -> String {
+    match m {
+        Mask::Keep => crate::util::truncate_chars(v, 24),
+        Mask::Digits => v.chars().map(|c| if c.is_ascii_digit() { '0' } else { c }).collect(),
+        Mask::Words => {
+            let mut out = String::new();
+            for c in v.chars() {
+                if c.is_alphanumeric() || "-_%.'".contains(c) {
+                    if !out.ends_with('x') {
+                        out.push('x');
+                    }
+                } else {
+                    out.push(c);
+                }
+            }
+            out
+        }
+    }
+}
+
 fn shape(domain: &str, entries: &[Value]) -> DomainShape {
     let fields: BTreeSet<String> =
         entries.iter().filter_map(Value::as_object).flat_map(|o| o.keys().cloned()).collect();
-    DomainShape { domain: domain.into(), entries: entries.len(), fields: fields.into_iter().collect(), error: None }
+    let mut formats = vec![];
+    for (f, m) in FORMAT_FIELDS {
+        let mut seen: BTreeMap<String, usize> = BTreeMap::new();
+        for e in entries {
+            if let Some(v) = e[*f].as_str() {
+                *seen.entry(mask(v, *m)).or_insert(0) += 1;
+            }
+        }
+        if !seen.is_empty() {
+            let mut top: Vec<(String, usize)> = seen.into_iter().collect();
+            top.sort_by(|a, b| b.1.cmp(&a.1));
+            formats.push((f.to_string(), top.into_iter().take(6).map(|(k, n)| format!("\"{k}\" ×{n}")).collect()));
+        }
+    }
+    DomainShape {
+        domain: domain.into(),
+        entries: entries.len(),
+        fields: fields.into_iter().collect(),
+        formats,
+        error: None,
+    }
 }
 
 /// Read the domains and the changelog and keep only their shape: nothing read is
@@ -339,6 +409,9 @@ impl Probe {
                 None if d.entries == 0 => format!("{:<12} empty", d.domain),
                 None => format!("{:<12} {} entries · fields: {}", d.domain, d.entries, d.fields.join(", ")),
             });
+            for (f, shapes) in &d.formats {
+                out.push(format!("{:<12}   {f}: {}", "", shapes.join(", ")));
+            }
         }
         match (&self.changelog, &self.changelog_error) {
             (Some(by), _) if by.is_empty() => out.push("changelog (28 days): no event".into()),
@@ -410,6 +483,22 @@ mod tests {
         let got = snapshot(&api, "CONNECTIONS").unwrap();
         assert_eq!(got.len(), 3);
         assert_eq!(api.calls.borrow().len(), 3, "stops at the 404 after the last page");
+    }
+
+    #[test]
+    fn snapshot_keeps_each_entry_once_across_overlapping_pages() {
+        let api = Fake::default()
+            .on(
+                "/rest/memberSnapshotData?q=criteria&domain=CONNECTIONS&start=0",
+                200,
+                page("CONNECTIONS", json!([{"URL": "a"}, {"URL": "b"}]), true),
+            )
+            .on(
+                "/rest/memberSnapshotData?q=criteria&domain=CONNECTIONS&start=1",
+                200,
+                page("CONNECTIONS", json!([{"URL": "b"}, {"URL": "a"}, {"URL": "c"}]), false),
+            );
+        assert_eq!(snapshot(&api, "CONNECTIONS").unwrap().len(), 3);
     }
 
     #[test]
@@ -485,6 +574,16 @@ mod tests {
         let text = p.lines().join("\n");
         assert!(text.contains("messages 1") && text.contains("SKILLS       empty"), "{text}");
         assert!(!text.contains("secret") && !text.contains("Alex"), "no value printed: {text}");
+    }
+
+    #[test]
+    fn formats_mask_private_parts() {
+        assert_eq!(mask("2024-05-10 14:32:11 UTC", Mask::Digits), "0000-00-00 00:00:00 UTC");
+        assert_eq!(mask("Alex Example, Sam O'Neil", Mask::Words), "x x, x x");
+        assert_eq!(mask("https://www.linkedin.com/in/alex-ex", Mask::Words), "x://x/x/x");
+        let s = shape("INBOX", &[json!({"TO": "Alex Example", "DATE": "2024-05-10", "FOLDER": "INBOX"})]);
+        let text = format!("{:?}", s.formats);
+        assert!(text.contains("0000-00-00") && text.contains("INBOX") && !text.contains("Alex"), "{text}");
     }
 
     #[test]
