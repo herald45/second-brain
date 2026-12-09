@@ -172,6 +172,9 @@ export interface PlanItem {
   text: string;
 }
 export interface LinkedinDraft {
+  kind: "reply" | "followup";
+  reason: "event" | "silence" | "anniversary" | null;
+  detail: string | null;
   id: number;
   peer: string;
   company: string;

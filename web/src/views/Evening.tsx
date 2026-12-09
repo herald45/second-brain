@@ -214,13 +214,14 @@ export default function EveningView({ onChange }: { onChange: () => void }) {
 
           {e.linkedin.length > 0 && (
             <>
-              <h2 className="section">Réponses LinkedIn à copier</h2>
+              <h2 className="section">LinkedIn : messages à copier</h2>
               <div className="card list">
                 {e.linkedin.map((d) => (
-                  <LinkedinReply key={d.id} d={d} onDone={reload} />
+                  <LinkedinReply key={`${d.kind}${d.id}`} d={d} onDone={reload} />
                 ))}
                 <div className="muted small">
-                  LinkedIn ne permet pas de créer de brouillon : copie le texte, relis-le et envoie-le toi-même.
+                  LinkedIn ne permet pas de créer de brouillon : copie le texte, relis-le et envoie-le toi-même. Les
+                  relances servent à garder le contact, jamais à démarcher.
                 </div>
               </div>
             </>
@@ -231,13 +232,26 @@ export default function EveningView({ onChange }: { onChange: () => void }) {
   );
 }
 
-// One LinkedIn reply: copy it, open the conversation, then say whether you sent it.
+function why(d: LinkedinDraft): string {
+  switch (d.reason) {
+    case "event":
+      return "relance après une note commune";
+    case "silence":
+      return `relance, dernier échange le ${d.detail}`;
+    case "anniversary":
+      return `relance, connectés depuis ${d.detail}`;
+    default:
+      return "réponse";
+  }
+}
+
+// One LinkedIn text (reply or follow-up): copy it, open the conversation, then say whether you sent it.
 function LinkedinReply({ d, onDone }: { d: LinkedinDraft; onDone: () => void }) {
   const [copied, setCopied] = useState(false);
   const [err, setErr] = useState("");
   const close = async (action: "sent" | "dismiss") => {
     try {
-      await post(`linkedin/drafts/${d.id}/${action}`, {});
+      await post(`linkedin/${d.kind === "followup" ? "followups" : "drafts"}/${d.id}/${action}`, {});
       onDone();
     } catch (x) {
       setErr(String(x));
@@ -254,6 +268,9 @@ function LinkedinReply({ d, onDone }: { d: LinkedinDraft; onDone: () => void }) 
         <div>
           {d.peer}
           {d.company && <span className="muted"> · {d.company}</span>}
+        </div>
+        <div className="meta">
+          <span className="pill">{why(d)}</span>
         </div>
         <div className="draft-body">{d.body}</div>
         <div className="actions">
