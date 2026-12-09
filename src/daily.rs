@@ -80,6 +80,11 @@ const MEETING: &[&str] = &[
     "interview",
     "call",
     "appel",
+    "appele",
+    "appeler",
+    "atelier",
+    "ateliers",
+    "workshop",
     "comite",
     "conseil",
     "medecin",
@@ -1127,6 +1132,8 @@ mod tests {
         assert_eq!(kind_of("Partiel de mécanique"), Some(Kind::Evaluation));
         assert_eq!(kind_of("Soutenance de stage"), Some(Kind::Presentation));
         assert_eq!(kind_of("RDV dentiste"), Some(Kind::Meeting));
+        assert_eq!(kind_of("Atelier préparation"), Some(Kind::Meeting));
+        assert_eq!(kind_of("Appele avec Sam"), Some(Kind::Meeting));
         assert_eq!(kind_of("Réunion de bureau"), Some(Kind::Meeting));
         assert_eq!(kind_of("Rendre le rapport"), Some(Kind::Deliverable));
         assert_eq!(kind_of("Cours de physique"), None);
