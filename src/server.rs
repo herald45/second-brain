@@ -365,6 +365,21 @@ fn handle(mut req: Request, brain: &Brain, secret: &str, extra_origins: &[String
                     _ => Ok((404, json!({"error":"Route not found"}))),
                 }
             }
+            (Method::Post, p) if p.starts_with("linkedin/drafts/") => {
+                let rest = &p["linkedin/drafts/".len()..];
+                let (id, action) = rest.split_once('/').context("draft action")?;
+                let id: i64 = id.parse().context("draft id")?;
+                let sent = match action {
+                    "sent" => true,
+                    "dismiss" => false,
+                    _ => return Ok((404, json!({"error":"Route not found"}))),
+                };
+                if crate::linkedin::network::close(brain, id, sent)? {
+                    Ok((200, json!({"closed": id})))
+                } else {
+                    Ok((404, json!({"error":"Draft not found"})))
+                }
+            }
             (Method::Get, "pad") => Ok((200, crate::pad::read(brain)?)),
             (Method::Post, "pad/append") => {
                 let p: Value = serde_json::from_slice(&body(&mut req, MAX_BODY)?)?;

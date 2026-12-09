@@ -5,8 +5,7 @@ Second Brain reads **your own** LinkedIn data through the
 (DMA). LinkedIn opens it to members located in the **EEA and Switzerland** only.
 
 The API is read only: nothing can be posted, sent or drafted on LinkedIn. Reply
-and follow-up drafts (coming next) stay in Second Brain; you copy them and send
-them yourself.
+drafts stay in Second Brain; you copy them and send them yourself.
 
 ## What is read
 
@@ -53,6 +52,33 @@ them yourself.
    Only the number of entries and the field names are shown; nothing is
    stored. Some domains may be empty or refused: LinkedIn opens them at
    different times.
+
+## Contacts and replies
+
+```sh
+sb linkedin sync          # contacts and conversations (no model call)
+sb linkedin drafts        # replies ready to copy, with a link to each conversation
+sb linkedin sent 12       # you sent #12 yourself: its text is erased
+sb linkedin dismiss 12    # drop it: its text is erased
+```
+
+- **Contacts**: name, company, position, connection date, profile URL, and the
+  e-mail address when the person shares it (kept locally to tie them to their
+  mail, never sent to the model), plus the dates of your last message to and
+  from them.
+- **Conversations**: only who, when and who wrote last are stored. The messages
+  are read again from LinkedIn when a reply is written, never kept on disk.
+- A conversation **waits for a reply** when the other person wrote last, in the
+  main folder (not archived), in the last 21 days. Its reply is written at the
+  evening pass, in the same batched call as the mail replies (no extra call when
+  there is nothing to answer), with what your notes say about the person or
+  their company. It then shows in `sb bye` and in **Ce soir** with *Copier*,
+  *Ouvrir la conversation*, *Envoyé* and *Ignorer*.
+- If you answer in LinkedIn before using the draft, the next pass sees it and
+  closes the draft.
+- The changelog tells when to read again: the inbox when it shows message
+  activity, the contacts when it shows connections or invitations, and both at
+  least once a week. LinkedIn's snapshot pages overlap: each entry is kept once.
 
 ## Token lifetime
 

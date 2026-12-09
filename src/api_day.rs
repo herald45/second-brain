@@ -228,6 +228,11 @@ pub fn evening(brain: &Brain) -> Result<Value> {
     let (drafts, _) = crate::mail::drafts::of_day(brain, today, &none)?;
     let drafts: Vec<Value> =
         drafts.iter().map(|d| json!({"account": d.account, "subject": d.subject, "by_app": d.by_app})).collect();
+    // LinkedIn replies: LinkedIn has no draft API, so they are copied from here.
+    let linkedin: Vec<Value> = crate::linkedin::network::ready(brain)?
+        .into_iter()
+        .map(|d| json!({"id": d.id, "peer": d.peer, "company": d.company, "body": d.body, "link": d.link}))
+        .collect();
     // The synthesis written by tonight's `sb bye`, if it ran.
     let recap = std::fs::read_to_string(crate::evening::path(brain, today)).ok();
     let synthesis = recap.as_deref().and_then(|r| {
@@ -246,6 +251,7 @@ pub fn evening(brain: &Brain) -> Result<Value> {
         "suggestions": suggestions,
         "proposed": proposed,
         "drafts": drafts,
+        "linkedin": linkedin,
         "recap": recap.is_some(),
         "synthesis": synthesis,
         "auto": {

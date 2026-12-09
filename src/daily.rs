@@ -972,6 +972,21 @@ pub fn bye(
         ));
     }
 
+    // LinkedIn replies: kept here until copied into LinkedIn (no draft API there).
+    let li = crate::linkedin::network::ready(brain)?;
+    rep.drafts += li.len();
+    if !li.is_empty() {
+        q.ask.say(&format!("\n## {}", t("Réponses LinkedIn à copier", "LinkedIn replies to copy")));
+        for d in &li {
+            let company = if d.company.is_empty() { String::new() } else { format!(" ({})", d.company) };
+            q.ask.say(&format!("- #{} {}{company}\n{}\n  {}", d.id, d.peer, indent(&d.body), d.link));
+        }
+        q.ask.say(t(
+            "Copie, envoie toi-même, puis `sb linkedin sent <n>` (ou `dismiss <n>`). Rien n'est envoyé seul.",
+            "Copy, send it yourself, then `sb linkedin sent <n>` (or `dismiss <n>`). Nothing is sent alone.",
+        ));
+    }
+
     // 4. Tasks to add: mail suggestions and proposed tasks, one by one.
     let sugg = crate::mail::suggestions(brain)?;
     let proposed: Vec<_> = tasks::open_tasks(brain)?.into_iter().filter(|x| x.status == "proposed").collect();
@@ -1043,6 +1058,11 @@ pub fn bye(
         q.ask.say(&format!("_{}: {w}_", t("avertissement", "warning")));
     }
     Ok(rep)
+}
+
+/// Each line of a draft, indented under its list item.
+fn indent(text: &str) -> String {
+    text.lines().map(|l| format!("  > {l}")).collect::<Vec<_>>().join("\n")
 }
 
 #[cfg(test)]
