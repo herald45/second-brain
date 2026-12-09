@@ -171,6 +171,19 @@ enum Cmd {
         #[arg(long)]
         no_llm: bool,
     },
+    /// Write what you have to say about a situation, in your style (one model call). A mail
+    /// becomes a Gmail draft when the account allows it; any other channel is text to copy.
+    /// Nothing is ever sent
+    Draft {
+        /// The situation, in your words: who, what, which channel
+        situation: String,
+        /// mail, slack, teams, linkedin or autre (default: guessed from the text)
+        #[arg(long)]
+        channel: Option<String>,
+        /// Account to hold a mail draft (default: the first with the drafts service)
+        #[arg(long)]
+        account: Option<String>,
+    },
     /// Process the bloc-notes now (vault/inbox/bloc-notes.md): only the text added since the last pass
     Pad,
     /// Evening recap now (no model): today's mail, calendar changes, tomorrow, what to prepare
@@ -611,6 +624,7 @@ fn run(cli: Cli) -> Result<()> {
             | Cmd::Briefing { .. }
             | Cmd::Hello { .. }
             | Cmd::Bye { .. }
+            | Cmd::Draft { .. }
             | Cmd::Session { .. }
             | Cmd::Calendar(_)
             | Cmd::Agenda(_)
@@ -1022,7 +1036,37 @@ fn run(cli: Cli) -> Result<()> {
             )?;
             drop(sp);
             print!("{}", r.markdown);
-            println!("\n{} model call(s) · nothing written outside", r.llm_calls);
+            println!("\n{} model call(s) · nothing sent", r.llm_calls);
+        }
+        Cmd::Draft { situation, channel, account } => {
+            if situation.trim().is_empty() {
+                anyhow::bail!(
+                    "describe the situation, e.g. sb draft \"remercier l'équipe pour la réunion de ce matin\""
+                );
+            }
+            if let Some(c) = &channel
+                && !second_brain::compose::CHANNELS.contains(&c.as_str())
+            {
+                anyhow::bail!("unknown channel {c} (mail, slack, teams, linkedin, autre)");
+            }
+            let mail_apis = connect_mail(&brain);
+            let mf =
+                |id: &str| mail_apis.as_ref().and_then(|a| a.get(id)).map(|g| g.as_ref() as &dyn mail::gmail::MailApi);
+            let need = second_brain::compose::ask(&brain, &situation, channel.as_deref(), account.as_deref());
+            let sp = Spinner::start("Brouillon");
+            let r = second_brain::compose::run(
+                &brain,
+                vec![need],
+                mail_apis.as_ref().map(|_| &mf as &mail::MailboxFor),
+                "draft",
+            )?;
+            drop(sp);
+            let md = second_brain::compose::render(&r);
+            if md.is_empty() {
+                println!("Aucun brouillon écrit (modèle indisponible ou rien à dire).");
+            }
+            print!("{md}");
+            println!("\n{} model call(s) · nothing sent", r.llm_calls);
         }
         Cmd::Bye { no_llm } => {
             let mail_apis = connect_mail(&brain);

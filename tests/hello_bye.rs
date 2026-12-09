@@ -363,3 +363,35 @@ fn auto_mode_is_offered_after_seven_days_of_right_proposals_only() {
         .unwrap();
     assert_eq!(proposal_streak(&b).unwrap(), 0);
 }
+
+#[test]
+fn bye_writes_what_to_say_in_one_drafts_call_and_lists_it() {
+    let d = tempfile::tempdir().unwrap();
+    let log: Log = Arc::default();
+    let l = log.clone();
+    let p = Provider::Mock(Arc::new(move |req: &Request| {
+        l.lock().unwrap().push((req.purpose.to_string(), req.prompt.clone()));
+        Ok(if req.purpose == "drafts" {
+            r#"{"drafts":[{"n":1,"channel":"slack","to":"[à compléter]","text":"Salut, [à compléter]"}]}"#.into()
+        } else {
+            "Bonne soirée.".into()
+        })
+    }));
+    let b = Brain::open_with(d.path(), cfg(), p, evening()).unwrap();
+    b.conn
+        .execute_batch(
+            "INSERT INTO tasks(title, norm, status, kind, origin, created_at, updated_at)
+             VALUES ('Écrire sur Slack au groupe de TP','ecrire sur slack au groupe de tp','open','task','user','x','x');",
+        )
+        .unwrap();
+    let mut ask = daily::Scripted::new(&[]);
+    let r = daily::bye(&b, None, None, &mut ask, true).unwrap();
+    let out = &ask.out;
+    println!("{out}");
+    let purposes: Vec<String> = log.lock().unwrap().iter().map(|(p, _)| p.clone()).collect();
+    assert_eq!(purposes.iter().filter(|p| *p == "drafts").count(), 1, "{purposes:?}");
+    assert!(out.contains("### Slack · [à compléter] — à copier\n\nSalut, [à compléter]"));
+    assert!(out.contains("- Slack · [à compléter] : Salut, [à compléter] (à copier)"));
+    assert_eq!(r.drafts, 1);
+    assert_eq!(r.llm_calls, 2, "drafts, then the synthesis");
+}

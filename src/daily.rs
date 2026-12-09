@@ -685,6 +685,16 @@ pub fn hello(
         }
     }
     md.push_str(&mail_brief(brain, today)?);
+    // What to say today: one drafts call at most, after the rules.
+    if use_llm {
+        match crate::compose::routine(brain, mail, "hello", 1) {
+            Ok(d) => {
+                rep.llm_calls += d.llm_calls;
+                md.push_str(&crate::compose::render(&d));
+            }
+            Err(e) => rep.warnings.push(format!("brouillons : {e:#}")),
+        }
+    }
     for w in &rep.warnings {
         md.push_str(&format!("\n_{}: {w}_\n", t("avertissement", "warning")));
     }
@@ -847,11 +857,13 @@ pub fn bye(
         Ok(_) => {}
         Err(e) => rep.warnings.push(format!("bloc-notes: {e:#}")),
     }
-    match crate::evening::batch_with(brain, mail) {
-        Ok((_, msgs)) => {
+    let mut linkedin = vec![];
+    match crate::evening::pass(brain, mail, false) {
+        Ok((_, msgs, items)) => {
             for m in msgs {
                 q.ask.say(&m);
             }
+            linkedin = items;
         }
         Err(e) => rep.warnings.push(format!("{}: {e:#}", t("passage du soir", "evening pass"))),
     }
@@ -952,23 +964,54 @@ pub fn bye(
         }
     }
 
-    // 3. Reply drafts of the day: listed, never sent.
+    // 3. What to say: one drafts call at most (mail replies included), then every
+    // draft of the day listed. Nothing is ever sent.
+    if use_llm {
+        let needs = crate::compose::collect(brain, 2).map(|n| crate::compose::with_linkedin(n, &linkedin));
+        match needs.and_then(|n| crate::compose::run(brain, n, mail, "bye")) {
+            Ok(d) => {
+                rep.llm_calls += d.llm_calls;
+                let md = crate::compose::render(&d);
+                if !md.is_empty() {
+                    q.ask.say(md.trim_end());
+                }
+            }
+            Err(e) => rep.warnings.push(format!("brouillons : {e:#}")),
+        }
+    }
     let none = |_: &str| -> Option<&dyn crate::mail::gmail::MailApi> { None };
     let (drafts, warn) = crate::mail::drafts::of_day(brain, today, mail.unwrap_or(&none))?;
     rep.warnings.extend(warn);
-    rep.drafts = drafts.len();
+    let others = crate::compose::of_day(brain, today)?;
+    rep.drafts = drafts.len() + others.iter().filter(|d| !(d.channel == "mail" && d.status == "created")).count();
     q.ask.say(&format!("\n## {}", t("Brouillons du jour", "Today's drafts")));
-    if drafts.is_empty() {
+    if rep.drafts == 0 {
         q.ask.say(t("Aucun brouillon.", "No draft."));
     }
     for d in &drafts {
         let who = if d.by_app { "" } else { t(" (pas de Second Brain)", " (not by Second Brain)") };
         q.ask.say(&format!("- [{}] {}{who}", d.account, d.subject));
     }
-    if !drafts.is_empty() {
+    for d in &others {
+        if d.channel == "mail" && d.status == "created" {
+            continue; // already listed from the mailbox
+        }
+        let state = match (d.channel.as_str(), d.status.as_str()) {
+            ("mail", "waiting") => " (en attente de gmail.compose)",
+            ("mail", _) => "",
+            _ => " (à copier)",
+        };
+        q.ask.say(&format!(
+            "- {} · {} : {}{state}",
+            crate::compose::label(&d.channel),
+            d.to.as_deref().unwrap_or("[à compléter]"),
+            d.what
+        ));
+    }
+    if rep.drafts > 0 {
         q.ask.say(t(
-            "Rien n'est envoyé : relis-les dans Gmail, envoie ou supprime.",
-            "Nothing is sent: review them in Gmail, then send or delete.",
+            "Rien n'est envoyé : relis les mails dans Gmail, copie les autres messages là où ils vont.",
+            "Nothing is sent: review mail drafts in Gmail, copy the other messages where they belong.",
         ));
     }
 
