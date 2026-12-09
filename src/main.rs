@@ -36,13 +36,16 @@ enum Cmd {
         #[arg(long)]
         allowed_origin: Vec<String>,
     },
-    /// Open the web UI in your browser (local only, a fresh access token per run)
+    /// Open the web UI in your browser (a fresh access token per run, or SB_API_TOKEN on a server)
     Web {
         #[arg(long, default_value = "127.0.0.1:7878")]
         bind: String,
         /// Print the URL without opening a browser
         #[arg(long)]
         no_open: bool,
+        /// Extra browser origin allowed to call the API (e.g. the HTTPS address of a server)
+        #[arg(long)]
+        allowed_origin: Vec<String>,
     },
     /// Create the vault layout, config and database
     Init,
@@ -423,9 +426,11 @@ fn run(cli: Cli) -> Result<()> {
             }
         }
         Cmd::Serve { bind, allowed_origin } => second_brain::server::run(&brain.home, &bind, allowed_origin)?,
-        Cmd::Web { bind, no_open } => {
-            second_brain::server::serve(&brain.home, &bind, second_brain::server::Mode::Web { open: !no_open })?
-        }
+        Cmd::Web { bind, no_open, allowed_origin } => second_brain::server::serve(
+            &brain.home,
+            &bind,
+            second_brain::server::Mode::Web { open: !no_open, origins: allowed_origin },
+        )?,
         Cmd::Daemon => daemon::run(&mut brain)?,
         Cmd::Sync { cmd } => {
             let rep = match cmd {
