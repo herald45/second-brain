@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { job, type Evening, type PlanItem } from "../api";
+import { job, post, type Evening, type LinkedinDraft, type PlanItem } from "../api";
 import { useLoad } from "../useLoad";
 import { cap } from "./Today";
 
@@ -211,9 +211,66 @@ export default function EveningView({ onChange }: { onChange: () => void }) {
               <div className="muted small">Rien n'est envoyé : relis-les dans Gmail, puis envoie ou supprime.</div>
             )}
           </div>
+
+          {e.linkedin.length > 0 && (
+            <>
+              <h2 className="section">Réponses LinkedIn à copier</h2>
+              <div className="card list">
+                {e.linkedin.map((d) => (
+                  <LinkedinReply key={d.id} d={d} onDone={reload} />
+                ))}
+                <div className="muted small">
+                  LinkedIn ne permet pas de créer de brouillon : copie le texte, relis-le et envoie-le toi-même.
+                </div>
+              </div>
+            </>
+          )}
         </>
       )}
     </section>
+  );
+}
+
+// One LinkedIn reply: copy it, open the conversation, then say whether you sent it.
+function LinkedinReply({ d, onDone }: { d: LinkedinDraft; onDone: () => void }) {
+  const [copied, setCopied] = useState(false);
+  const [err, setErr] = useState("");
+  const close = async (action: "sent" | "dismiss") => {
+    try {
+      await post(`linkedin/drafts/${d.id}/${action}`, {});
+      onDone();
+    } catch (x) {
+      setErr(String(x));
+    }
+  };
+  const copy = async () => {
+    await navigator.clipboard.writeText(d.body);
+    setCopied(true);
+  };
+  return (
+    <div className="row-item">
+      <span className="mark">in</span>
+      <div className="grow">
+        <div>
+          {d.peer}
+          {d.company && <span className="muted"> · {d.company}</span>}
+        </div>
+        <div className="draft-body">{d.body}</div>
+        <div className="actions">
+          <button onClick={copy}>{copied ? "Copié" : "Copier"}</button>
+          <a className="button" href={d.link} target="_blank" rel="noreferrer">
+            Ouvrir la conversation
+          </a>
+          <button className="ghost" onClick={() => close("sent")}>
+            Envoyé
+          </button>
+          <button className="ghost" onClick={() => close("dismiss")}>
+            Ignorer
+          </button>
+        </div>
+        {err && <div className="muted small">{err}</div>}
+      </div>
+    </div>
   );
 }
 

@@ -171,6 +171,13 @@ export interface PlanItem {
   group: "revision" | "session" | "routine" | "cancel";
   text: string;
 }
+export interface LinkedinDraft {
+  id: number;
+  peer: string;
+  company: string;
+  body: string;
+  link: string;
+}
 export interface Evening {
   date: string;
   label: string;
@@ -179,6 +186,7 @@ export interface Evening {
   suggestions: { id: number; kind: string; title: string; date: string | null; mail_subject: string }[];
   proposed: DueTask[];
   drafts: { account: string; subject: string; by_app: boolean }[];
+  linkedin: LinkedinDraft[];
   recap: boolean;
   synthesis: string | null;
   auto: { streak: number; after: number; mode: string };
