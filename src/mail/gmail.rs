@@ -80,6 +80,14 @@ pub trait MailApi {
     fn create_reply_draft(&self, _original_id: &str, _body: &str) -> Result<String> {
         bail!("this mailbox cannot hold drafts")
     }
+    /// A new draft (not a reply); `to` may be empty. Never sent. Returns the draft id.
+    fn create_draft(&self, _to: &str, _subject: &str, _body: &str) -> Result<String> {
+        bail!("this mailbox cannot hold drafts")
+    }
+    /// The stored grant allows creating drafts (`gmail.compose`).
+    fn can_draft(&self) -> bool {
+        false
+    }
     /// Drafts created since `since_ms` (milliseconds since the epoch): subject and time only.
     fn drafts_since(&self, _since_ms: i64) -> Result<Vec<DraftInfo>> {
         Ok(vec![])
@@ -177,6 +185,16 @@ impl MailApi for Gmail {
         v["id"].as_str().map(String::from).ok_or_else(|| anyhow::anyhow!("Gmail returned no draft id"))
     }
 
+    fn create_draft(&self, to: &str, subject: &str, body: &str) -> Result<String> {
+        let message = serde_json::json!({ "raw": new_mime(to, subject, body)? });
+        let v = self.google.req("POST", &url("/drafts", &[])?, Some(serde_json::json!({ "message": message })))?;
+        v["id"].as_str().map(String::from).ok_or_else(|| anyhow::anyhow!("Gmail returned no draft id"))
+    }
+
+    fn can_draft(&self) -> bool {
+        self.google.has_scope(crate::accounts::GMAIL_COMPOSE)
+    }
+
     fn drafts_since(&self, since_ms: i64) -> Result<Vec<DraftInfo>> {
         let v = self.google.req("GET", &url("/drafts", &[("maxResults", "50")])?, None)?;
         let mut out = vec![];
@@ -240,6 +258,28 @@ pub fn reply_mime(original: &Value, body: &str) -> Result<String> {
     if !msg_id.is_empty() {
         mime.push_str(&format!("In-Reply-To: {msg_id}\r\nReferences: {}\r\n", refs.join(" ")));
     }
+    mime.push_str(
+        "MIME-Version: 1.0\r\nContent-Type: text/plain; charset=\"UTF-8\"\r\nContent-Transfer-Encoding: base64\r\n\r\n",
+    );
+    let encoded = base64::engine::general_purpose::STANDARD.encode(body.replace("\r\n", "\n").replace('\n', "\r\n"));
+    for chunk in encoded.as_bytes().chunks(76) {
+        mime.push_str(std::str::from_utf8(chunk)?);
+        mime.push_str("\r\n");
+    }
+    Ok(base64::engine::general_purpose::URL_SAFE.encode(mime))
+}
+
+/// A new plain-text mail (draft). `to`: one address or empty; header values on one line.
+pub fn new_mime(to: &str, subject: &str, body: &str) -> Result<String> {
+    let to = one_line(to);
+    if !to.is_empty() && (!to.contains('@') || to.contains(',') || to.contains(';') || to.contains(' ')) {
+        bail!("one address only");
+    }
+    let mut mime = String::new();
+    if !to.is_empty() {
+        mime.push_str(&format!("To: {to}\r\n"));
+    }
+    mime.push_str(&format!("Subject: {}\r\n", encode_header(&one_line(subject))));
     mime.push_str(
         "MIME-Version: 1.0\r\nContent-Type: text/plain; charset=\"UTF-8\"\r\nContent-Transfer-Encoding: base64\r\n\r\n",
     );
@@ -416,6 +456,10 @@ pub struct FakeMail {
     pub drafts: RefCell<Vec<(String, String)>>,
     /// Drafts already in the mailbox (written elsewhere).
     pub other_drafts: RefCell<Vec<DraftInfo>>,
+    /// New drafts created: (to, subject, body).
+    pub new_drafts: RefCell<Vec<(String, String, String)>>,
+    /// The grant lacks `gmail.compose`.
+    pub no_compose: RefCell<bool>,
 }
 
 impl FakeMail {
@@ -462,6 +506,17 @@ impl MailApi for FakeMail {
             .find(|(m, _)| m.id == id)
             .map(|(_, b)| b.clone())
             .ok_or_else(|| anyhow::anyhow!("no message {id}"))
+    }
+
+    fn create_draft(&self, to: &str, subject: &str, body: &str) -> Result<String> {
+        new_mime(to, subject, body)?;
+        let mut d = self.new_drafts.borrow_mut();
+        d.push((to.to_string(), subject.to_string(), body.to_string()));
+        Ok(format!("n-{}", d.len()))
+    }
+
+    fn can_draft(&self) -> bool {
+        !*self.no_compose.borrow()
     }
 
     fn create_reply_draft(&self, original_id: &str, body: &str) -> Result<String> {

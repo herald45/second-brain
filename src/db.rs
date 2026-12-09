@@ -418,6 +418,88 @@ CREATE TABLE mail_drafts(
   pushed_at TEXT
 );
 "#,
+    r#"
+-- People of your network (LinkedIn connections), read from your own data.
+-- last_in / last_out: last message received from / sent to them.
+CREATE TABLE contacts(
+  id INTEGER PRIMARY KEY,
+  account TEXT NOT NULL,
+  url TEXT NOT NULL,
+  name TEXT NOT NULL,
+  company TEXT NOT NULL DEFAULT '',
+  position TEXT NOT NULL DEFAULT '',
+  email TEXT,
+  connected_on TEXT,
+  last_in TEXT,
+  last_out TEXT,
+  updated_at TEXT NOT NULL,
+  UNIQUE(account, url)
+);
+-- LinkedIn conversations: metadata only, the messages are read again when needed.
+CREATE TABLE linkedin_threads(
+  id INTEGER PRIMARY KEY,
+  account TEXT NOT NULL,
+  conversation TEXT NOT NULL,
+  peer_url TEXT NOT NULL DEFAULT '',
+  peer_name TEXT NOT NULL DEFAULT '',
+  folder TEXT NOT NULL DEFAULT '',
+  messages INTEGER NOT NULL DEFAULT 0,
+  last_at TEXT NOT NULL,
+  last_from_me INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL,
+  UNIQUE(account, conversation)
+);
+-- Reply drafts to LinkedIn messages. LinkedIn has no draft API: the text stays here
+-- until you copy and send it yourself (done) or drop it (dismissed); then it is erased.
+CREATE TABLE linkedin_drafts(
+  id INTEGER PRIMARY KEY,
+  thread_id INTEGER NOT NULL REFERENCES linkedin_threads(id) ON DELETE CASCADE,
+  for_at TEXT NOT NULL,
+  body TEXT,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','ready','done','dismissed','failed')),
+  error TEXT,
+  created_at TEXT NOT NULL,
+  written_at TEXT,
+  UNIQUE(thread_id, for_at)
+);
+"#,
+    r#"
+-- Follow-ups: a message to keep in touch with a contact, chosen by rules
+-- (reason: event, silence, anniversary). Text kept until you send or drop it.
+CREATE TABLE linkedin_followups(
+  id INTEGER PRIMARY KEY,
+  contact_id INTEGER NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
+  reason TEXT NOT NULL CHECK(reason IN ('event','silence','anniversary')),
+  detail TEXT NOT NULL DEFAULT '',
+  body TEXT,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','ready','done','dismissed','failed')),
+  error TEXT,
+  created_at TEXT NOT NULL,
+  written_at TEXT,
+  closed_at TEXT
+);
+CREATE INDEX linkedin_followups_contact ON linkedin_followups(contact_id, created_at);
+"#,
+    r#"
+-- Messages written for the user by the routines and `sb draft` (never sent by the app).
+-- Mail: created as Gmail drafts once gmail.compose is granted (the text is then erased);
+-- other channels: text to copy. `source` is written once.
+CREATE TABLE compose_drafts(
+  id INTEGER PRIMARY KEY,
+  source TEXT NOT NULL UNIQUE,
+  channel TEXT NOT NULL,
+  recipient TEXT,
+  subject TEXT,
+  body TEXT,
+  account TEXT,
+  status TEXT NOT NULL CHECK(status IN ('created','waiting','shown','failed','skipped')),
+  ext_draft_id TEXT,
+  error TEXT,
+  routine TEXT,
+  created_at TEXT NOT NULL,
+  pushed_at TEXT
+);
+"#,
 ];
 
 pub fn open(path: &Path) -> Result<Connection> {

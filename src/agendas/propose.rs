@@ -431,6 +431,7 @@ pub fn accept(brain: &Brain, id: i64, api_for: &AgendaFor) -> Result<String> {
                 start: p.start.context("no start")?,
                 end: p.end.context("no end")?,
                 location: p.location.clone(),
+                day: None,
             };
             let eid = api.insert(&cal_id, &ev)?;
             store_local(brain, &account, &calendar, &cal_id, &eid, &ev, &src.kind)?;
@@ -439,8 +440,13 @@ pub fn accept(brain: &Brain, id: i64, api_for: &AgendaFor) -> Result<String> {
         Op::Move | Op::Cancel => {
             let (cal_id, eid) = p.cal_id.clone().zip(p.event_id.clone()).context("proposal without event")?;
             let old = api.event(&cal_id, &eid)?.filter(|e| !e.cancelled).context("the event no longer exists")?;
-            let before =
-                NewEv { title: old.title.clone(), start: old.start, end: old.end, location: old.location.clone() };
+            let before = NewEv {
+                title: old.title.clone(),
+                start: old.start,
+                end: old.end,
+                location: old.location.clone(),
+                day: old.all_day.then(|| old.start.with_timezone(&brain.tz).date_naive()),
+            };
             if p.op == Op::Move {
                 let start = p.start.context("no start")?;
                 let ev = NewEv {
@@ -448,6 +454,7 @@ pub fn accept(brain: &Brain, id: i64, api_for: &AgendaFor) -> Result<String> {
                     start,
                     end: p.end.unwrap_or(start + (old.end - old.start)),
                     location: p.location.clone().or(old.location.clone()),
+                    day: None,
                 };
                 api.patch(&cal_id, &eid, &ev)?;
                 store_local(brain, &account, &calendar, &cal_id, &eid, &ev, &src.kind)?;

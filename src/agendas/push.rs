@@ -112,14 +112,18 @@ pub fn push(brain: &Brain, api_for: &AgendaFor) -> Result<PushReport> {
                     rep.removed += 1;
                     return Ok(true);
                 }
-                // A session already written keeps its title in step (task renamed, prefix changed).
+                // A session already written keeps its title and form in step (task renamed,
+                // prefix changed, `sessions_all_day` switched).
                 if let (Some((a, c, e)), "sessions") = (&r.ext, r.table)
                     && r.iv.end > now
                 {
-                    let want = crate::planner::session_title(brain, r.what.parse()?, &r.iv);
+                    let want = session_ev(brain, r.what.parse()?, &r.iv);
                     let api = api_for(a).with_context(|| format!("account '{a}' not connected"))?;
-                    if let Some(ev) = api.event(c, e)?.filter(|x| !x.cancelled && x.title != want) {
-                        api.patch(c, e, &NewEv { title: want, start: ev.start, end: ev.end, location: ev.location })?;
+                    if let Some(ev) = api
+                        .event(c, e)?
+                        .filter(|x| !x.cancelled && (x.title != want.title || x.all_day != want.day.is_some()))
+                    {
+                        api.patch(c, e, &NewEv { location: ev.location, ..want })?;
                         rep.renamed += 1;
                         return Ok(true);
                     }
@@ -129,11 +133,13 @@ pub fn push(brain: &Brain, api_for: &AgendaFor) -> Result<PushReport> {
                 if r.ext.is_some() || r.gcal_id.is_some() || r.iv.end <= now {
                     return Ok(false);
                 }
-                let (target, title) = if r.table == "routine_blocks" {
-                    (routine_target(brain, &r.what), r.what.clone())
+                let (target, ev) = if r.table == "routine_blocks" {
+                    let ev =
+                        NewEv { title: r.what.clone(), start: r.iv.start, end: r.iv.end, location: None, day: None };
+                    (routine_target(brain, &r.what), ev)
                 } else {
                     let tid: i64 = r.what.parse()?;
-                    (session_target(brain, tid), crate::planner::session_title(brain, tid, &r.iv))
+                    (session_target(brain, tid), session_ev(brain, tid, &r.iv))
                 };
                 let Some((account, name)) = target else { return Ok(false) };
                 let api = api_for(&account).with_context(|| format!("account '{account}' not connected"))?;
@@ -146,7 +152,7 @@ pub fn push(brain: &Brain, api_for: &AgendaFor) -> Result<PushReport> {
                     })
                     .clone()
                     .map_err(|e| anyhow::anyhow!("{account}/{name}: {e}"))?;
-                let id = api.insert(&cal_id, &NewEv { title, start: r.iv.start, end: r.iv.end, location: None })?;
+                let id = api.insert(&cal_id, &ev)?;
                 let sql = format!("UPDATE {} SET ext_account=?2, ext_cal_id=?3, ext_event_id=?4 WHERE id=?1", r.table);
                 brain.conn.execute(&sql, params![r.id, account, cal_id, id])?;
                 rep.created += 1;
@@ -170,6 +176,23 @@ pub fn push(brain: &Brain, api_for: &AgendaFor) -> Result<PushReport> {
         )?;
     }
     Ok(rep)
+}
+
+/// The event of a work session: timed, or all day with the time in the title
+/// (`schedule.sessions_all_day`).
+pub fn session_ev(brain: &Brain, task_id: i64, iv: &Iv) -> NewEv {
+    let title = crate::planner::session_title(brain, task_id, iv);
+    if !brain.cfg.schedule.sessions_all_day {
+        return NewEv { title, start: iv.start, end: iv.end, location: None, day: None };
+    }
+    let (s, e) = (iv.start.with_timezone(&brain.tz), iv.end.with_timezone(&brain.tz));
+    NewEv {
+        title: format!("{}-{} · {title}", s.format("%H:%M"), e.format("%H:%M")),
+        start: iv.start,
+        end: iv.end,
+        location: None,
+        day: Some(s.date_naive()),
+    }
 }
 
 /// Ids of the events the app wrote in this calendar (any status).
@@ -214,6 +237,18 @@ pub fn reconcile(
             let now_ev = match ours.iter().find(|x| x.id == eid) {
                 Some(x) => Some(x.clone()),
                 None => api.event(cal_id, &eid)?.filter(|x| !x.cancelled),
+            };
+            // An all-day session moved to another day keeps its planned time on that day.
+            let now_ev = match now_ev {
+                Some(mut x) if x.all_day => {
+                    let (old_s, old_e) = (parse_ts(&s)?, parse_ts(&e)?);
+                    let shift =
+                        x.start.with_timezone(&brain.tz).date_naive() - old_s.with_timezone(&brain.tz).date_naive();
+                    x.start = old_s + shift;
+                    x.end = old_e + shift;
+                    Some(x)
+                }
+                other => other,
             };
             match now_ev {
                 Some(x) if ts(x.start) != s || ts(x.end) != e => {

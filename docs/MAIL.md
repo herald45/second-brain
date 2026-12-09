@@ -200,7 +200,11 @@ needs an answer; the evening pass then writes the replies in **one batched call*
 wrapped in `<mail>` as untrusted data, and creates them in Gmail in the right
 thread. Nothing
 is ever sent: you read it in Gmail, then send or delete it. `sb bye` lists the
-day's drafts by subject.
+day's drafts by subject. Run by `sb bye`, the replies are written in the routine's
+single drafts call, with the other messages you have to send (`crate::compose`,
+see the cheatsheet). Until the account grants `gmail.compose`, written drafts wait
+and are shown in the terminal. A watched sender gets drafts only with
+`summary_mode = "model"`.
 
 ```toml
 [[accounts]]

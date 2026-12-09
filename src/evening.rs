@@ -56,9 +56,9 @@ impl L {
 pub fn batch(brain: &Brain) -> Result<(crate::ingest::IngestReport, Vec<String>)> {
     if brain.cfg.mail.enabled && !crate::mail::mail_accounts(brain).is_empty() {
         let apis = crate::mail::connect_all(brain)?;
-        batch_with(brain, Some(&|id| apis.get(id).map(|g| g.as_ref())))
+        batch_with(brain, Some(&|id| apis.get(id).map(|g| g.as_ref())), true)
     } else {
-        batch_with(brain, None)
+        batch_with(brain, None, true)
     }
 }
 
@@ -66,12 +66,29 @@ pub fn batch(brain: &Brain) -> Result<(crate::ingest::IngestReport, Vec<String>)
 pub fn batch_with(
     brain: &Brain,
     mail: Option<&crate::mail::MailboxFor<'_>>,
+    write_drafts: bool,
 ) -> Result<(crate::ingest::IngestReport, Vec<String>)> {
+    pass(brain, mail, write_drafts).map(|(r, m, _)| (r, m))
+}
+
+/// The evening pass. `write_drafts`: write the mail and LinkedIn replies here, in one
+/// call (the daemon). Without it (`sb bye`), nothing is written and the LinkedIn items
+/// come back, for the routine's single drafts call (`crate::compose`).
+pub fn pass(
+    brain: &Brain,
+    mail: Option<&crate::mail::MailboxFor<'_>>,
+    write_drafts: bool,
+) -> Result<(crate::ingest::IngestReport, Vec<String>, Vec<crate::linkedin::network::DraftItem>)> {
     let mut msgs = vec![];
     let rep = crate::ingest::ingest_all(brain)?;
     if rep.files_changed > 0 || rep.llm_calls > 0 {
         msgs.push(format!("Evening pass: {} journal file(s), {} model call(s)", rep.files_changed, rep.llm_calls));
     }
+    // LinkedIn (no model call here): conversations waiting for a reply join the mail
+    // replies in the same draft call below.
+    let (li_msgs, li_items) = crate::linkedin::network::evening(brain, crate::mail::drafts::WRITE_BATCH);
+    msgs.extend(li_msgs);
+    let mut li_items = Some(li_items);
     if let Some(api_for) = mail
         && brain.cfg.mail.enabled
     {
@@ -90,7 +107,10 @@ pub fn batch_with(
         }
         // Replies asked by that sorting (or left by an earlier pass): written in one
         // call, then created as drafts, never sent.
-        let w = crate::mail::drafts::write_pending(brain, api_for)?;
+        if !write_drafts {
+            return Ok((rep, msgs, li_items.take().unwrap_or_default()));
+        }
+        let w = crate::mail::drafts::write_pending(brain, api_for, &li_items.take().unwrap_or_default())?;
         if w.llm_calls > 0 {
             msgs.push(format!("Evening pass: {} reply draft(s) written, {} model call(s)", w.written, w.llm_calls));
         }
@@ -100,7 +120,21 @@ pub fn batch_with(
             msgs.push(format!("Evening pass: {} reply draft(s) created in Gmail, {} failed", d.created, d.failed));
         }
     }
-    Ok((rep, msgs))
+    if !write_drafts {
+        return Ok((rep, msgs, li_items.unwrap_or_default()));
+    }
+    if let Some(items) = li_items.filter(|i| !i.is_empty()) {
+        let none = |_: &str| -> Option<&dyn crate::mail::gmail::MailApi> { None };
+        let w = crate::mail::drafts::write_pending(brain, &none, &items)?;
+        if w.llm_calls > 0 {
+            msgs.push(format!(
+                "Evening pass: {} LinkedIn reply draft(s) written, {} model call(s)",
+                w.written, w.llm_calls
+            ));
+        }
+        msgs.extend(w.warnings.into_iter().map(|x| format!("Evening pass: {x}")));
+    }
+    Ok((rep, msgs, vec![]))
 }
 
 /// "mardi 8 décembre" (or "Tuesday 08 December"), as in the recap title.

@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ApiError, get, getToken, put, type Pad } from "../api";
+import { ApiError, get, getToken, job, put, type Pad } from "../api";
 import { flushAdds, pendingAdds, putAdd, removeAdd, type QueuedAdd } from "../padQueue";
 
 const CACHE = "sb.pad";
 
 // The bloc-notes: one big text, `vault/inbox/bloc-notes.md`. Online, edit it whole (saved only
 // if nobody changed it meanwhile). Online or not, add at the end: additions wait on the device
-// until the server answers. The 20:00 pass reads what is below the last "--- traité le" line.
+// until the server answers. "Ranger et pousser" sorts what is below the last "--- traité le"
+// line now (tasks, ideas, questions, a journal note read by the 20:00 pass) and pushes the vault.
 export default function PadView({ online, onQueued }: { online: boolean; onQueued: () => void }) {
   const [pad, setPad] = useState<Pad | null>(() => {
     const c = localStorage.getItem(CACHE);
@@ -18,6 +19,7 @@ export default function PadView({ online, onQueued }: { online: boolean; onQueue
   const [msg, setMsg] = useState("");
   const [conflict, setConflict] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [sorted, setSorted] = useState<string[] | null>(null);
   const area = useRef<HTMLTextAreaElement>(null);
   const dirty = pad !== null && text !== pad.content;
 
@@ -41,8 +43,8 @@ export default function PadView({ online, onQueued }: { online: boolean; onQueue
     load();
   }, [online]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  async function save() {
-    if (!pad) return;
+  async function save(): Promise<boolean> {
+    if (!pad) return false;
     setBusy(true);
     try {
       const r = await put<{ revision: string }>("pad", { revision: pad.revision, content: text });
@@ -52,12 +54,14 @@ export default function PadView({ online, onQueued }: { online: boolean; onQueue
       localStorage.setItem(CACHE, JSON.stringify(p));
       setPad(p);
       setText(p.content);
+      return true;
     } catch (e) {
       if (e instanceof ApiError && e.status === 409) {
         // Nothing merged: your version stays here, to copy what you need after reloading.
         setConflict(text);
         setMsg("Le bloc-notes a changé ailleurs. Ta version est gardée ci-dessous ; recharge puis recopie ce qu'il faut.");
       } else setMsg(e instanceof Error ? e.message : "Échec");
+      return false;
     } finally {
       setBusy(false);
     }
@@ -74,27 +78,75 @@ export default function PadView({ online, onQueued }: { online: boolean; onQueue
     await load();
   }
 
+  async function sortAndPush() {
+    setBusy(true);
+    setSorted(null);
+    try {
+      if (dirty && !(await save())) return;
+      setBusy(true);
+      await flushAdds(getToken());
+      const r = await job("pad_push", {});
+      const res = r.result ?? {};
+      setSorted([String(res.summary ?? ""), ...((res.messages as string[] | undefined) ?? [])].filter(Boolean));
+      setMsg("");
+      await load(true);
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : "Échec");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const lines = text.split("\n");
   const sep = lines.map((l) => l.trim().startsWith("--- traité le ")).lastIndexOf(true);
   const fresh = sep < 0 ? text.trim().length : lines.slice(sep + 1).join("\n").trim().length;
 
   return (
-    <section className="pad">
-      <header className="bar">
-        <h2>Bloc-notes</h2>
-        <span className="muted small">
-          {fresh > 0 ? `${fresh} caractère(s) à traiter au passage de 20h` : "tout est traité"}
-        </span>
-        <span className="grow" />
-        {online && (
-          <button onClick={() => load(true)} disabled={busy}>
-            Recharger
+    <section className="page pad">
+      <header className="page-head">
+        <div>
+          <div className="eyebrow">{fresh > 0 ? `${fresh} caractère(s) à ranger` : "tout est rangé"}</div>
+          <h1>Bloc-notes</h1>
+        </div>
+        <div className="head-actions">
+          {online && (
+            <button className="ghost" onClick={() => load(true)} disabled={busy}>
+              ↻
+            </button>
+          )}
+          <button onClick={() => save()} disabled={!online || !dirty || busy}>
+            Enregistrer
           </button>
-        )}
-        <button className="primary" onClick={save} disabled={!online || !dirty || busy}>
-          Enregistrer
-        </button>
+          <button
+            className="primary"
+            onClick={sortAndPush}
+            disabled={!online || busy || (fresh === 0 && !dirty)}
+            title="Tâches, idées et questions rangées maintenant ; le texte libre devient une note du journal ; puis le vault est poussé"
+          >
+            {busy ? "…" : "Ranger et pousser ⇡"}
+          </button>
+        </div>
       </header>
+
+      {sorted && (
+        <div className="card done-card">
+          <b>Rangé ✓</b>
+          <ul>
+            {sorted.map((l, i) => (
+              <li key={i}>{l}</li>
+            ))}
+          </ul>
+          <div className="muted small">Le texte libre sera lu par le modèle au passage de 20 h (aucun appel maintenant).</div>
+        </div>
+      )}
+
+      <div className="legend">
+        <span><code>#thème</code> pour les lignes suivantes</span>
+        <span><code>- [ ]</code> tâche</span>
+        <span><code>!</code> idée</span>
+        <span><code>?</code> question</span>
+        <span><code>#système</code> demande pour Second Brain</span>
+      </div>
 
       <div className="card">
         <textarea

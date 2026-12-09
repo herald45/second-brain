@@ -82,15 +82,28 @@ pub struct NewEv {
     pub start: DateTime<Utc>,
     pub end: DateTime<Utc>,
     pub location: Option<String>,
+    /// Written as an all-day event on this day (start and end then only keep the time
+    /// the app has in mind, shown in the title).
+    #[serde(default)]
+    pub day: Option<NaiveDate>,
 }
 
 impl NewEv {
     fn json(&self) -> Value {
-        let mut v = serde_json::json!({
-            "summary": self.title,
-            "start": {"dateTime": ts(self.start)},
-            "end": {"dateTime": ts(self.end)},
-        });
+        let mut v = match self.day {
+            // An all-day event: free, so it never blocks the day for others.
+            Some(d) => serde_json::json!({
+                "summary": self.title,
+                "start": {"date": d.to_string(), "dateTime": null},
+                "end": {"date": (d + chrono::Duration::days(1)).to_string(), "dateTime": null},
+                "transparency": "transparent",
+            }),
+            None => serde_json::json!({
+                "summary": self.title,
+                "start": {"dateTime": ts(self.start), "date": null},
+                "end": {"dateTime": ts(self.end), "date": null},
+            }),
+        };
         v["location"] = self.location.clone().map(Value::from).unwrap_or(Value::Null);
         v
     }
@@ -328,10 +341,10 @@ impl AgendaApi for FakeAgenda {
                 series_id: None,
                 title: ev.title.clone(),
                 location: ev.location.clone(),
-                start: ev.start,
-                end: ev.end,
-                all_day: false,
-                busy: true,
+                start: fake_point(ev).0,
+                end: fake_point(ev).1,
+                all_day: ev.day.is_some(),
+                busy: ev.day.is_none(),
                 cancelled: false,
                 updated: None,
             },
@@ -345,8 +358,8 @@ impl AgendaApi for FakeAgenda {
         let mut m = self.events.borrow_mut();
         let e = m.get_mut(cal).and_then(|l| l.iter_mut().find(|e| e.id == id)).context("404 no such event")?;
         e.title = ev.title.clone();
-        e.start = ev.start;
-        e.end = ev.end;
+        (e.start, e.end) = fake_point(ev);
+        e.all_day = ev.day.is_some();
         e.location = ev.location.clone();
         Ok(())
     }
@@ -356,6 +369,17 @@ impl AgendaApi for FakeAgenda {
         }
         self.remove(cal, id);
         Ok(())
+    }
+}
+
+/// As Google gives an event back: an all-day one spans its day (UTC here).
+fn fake_point(ev: &NewEv) -> (DateTime<Utc>, DateTime<Utc>) {
+    match ev.day {
+        Some(d) => {
+            let s = d.and_hms_opt(0, 0, 0).unwrap_or_default().and_utc();
+            (s, s + chrono::Duration::days(1))
+        }
+        None => (ev.start, ev.end),
     }
 }
 

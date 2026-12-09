@@ -113,6 +113,111 @@ export interface Theme {
   tasks: { id: number; title: string; due: string | null }[];
   memories: Memory[];
 }
+// ---- Routines and goals (/v1/today, /v1/evening, /v1/objectives) ----
+
+export interface Important {
+  kind: string;
+  start: string | null;
+  end: string | null;
+  title: string;
+  place: string | null;
+  task: number | null;
+  notes: string[];
+}
+export interface AgendaEntry {
+  start: string | null;
+  end: string | null;
+  title: string;
+  place: string | null;
+  kind: "event" | "session" | "routine";
+  status: string | null;
+}
+export interface DueTask {
+  id: number;
+  title: string;
+  kind: "task" | "deadline";
+  project: string | null;
+  due: string | null;
+  due_label: string | null;
+  rel: string | null;
+  late: boolean;
+  version: string;
+}
+export interface MailAction {
+  category: string;
+  action: string;
+  due: string | null;
+}
+export interface MailSummary {
+  alerts: string[];
+  due: MailAction[];
+  requests: MailAction[];
+  counts: [string, number][];
+  total: number;
+  doubts: number;
+  suggestions: number;
+}
+export interface Today {
+  date: string;
+  label: string;
+  important: Important[];
+  note: string | null;
+  agenda: AgendaEntry[];
+  deadlines: DueTask[];
+  mail: MailSummary;
+}
+export interface PlanItem {
+  key: string;
+  group: "revision" | "session" | "routine" | "cancel";
+  text: string;
+}
+export interface LinkedinDraft {
+  kind: "reply" | "followup";
+  reason: "event" | "silence" | "anniversary" | null;
+  detail: string | null;
+  id: number;
+  peer: string;
+  company: string;
+  body: string;
+  link: string;
+}
+export interface Evening {
+  date: string;
+  label: string;
+  plan: { items: PlanItem[]; info: string[] };
+  proposals: { id: number; origin: string; text: string }[];
+  suggestions: { id: number; kind: string; title: string; date: string | null; mail_subject: string }[];
+  proposed: DueTask[];
+  drafts: { account: string; subject: string; by_app: boolean }[];
+  linkedin: LinkedinDraft[];
+  recap: boolean;
+  synthesis: string | null;
+  auto: { streak: number; after: number; mode: string };
+  pad_waiting: number;
+}
+export interface Milestone {
+  title: string;
+  status: "open" | "done" | "cancelled" | "proposed";
+  task: number | null;
+  version: string | null;
+  due: string | null;
+  due_label: string | null;
+  rel: string | null;
+  late: boolean;
+}
+export interface Goal {
+  file: string;
+  name: string;
+  project: string | null;
+  due: string | null;
+  due_label: string | null;
+  rel: string | null;
+  written_due: string | null;
+  done: number;
+  total: number;
+  milestones: Milestone[];
+}
+
 export interface Suggestion {
   id: number;
   kind: "task" | "event" | "other";

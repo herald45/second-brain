@@ -28,6 +28,8 @@ pub struct Config {
     pub autonomy: AutonomyConfig,
     pub sync: SyncConfig,
     pub mail: MailConfig,
+    /// LinkedIn network (`[linkedin]`): follow-up messages to keep in touch.
+    pub linkedin: LinkedinConfig,
     /// Connected accounts (`[[accounts]]`): Google today, other services later.
     pub accounts: Vec<AccountConfig>,
     /// Calendars of connected accounts (`[[calendars]]`): busy time, events, edits.
@@ -51,6 +53,7 @@ impl Default for Config {
             autonomy: AutonomyConfig::default(),
             sync: SyncConfig::default(),
             mail: MailConfig::default(),
+            linkedin: LinkedinConfig::default(),
             accounts: vec![],
             calendars: vec![],
             routines: vec![],
@@ -177,6 +180,9 @@ pub struct ScheduleConfig {
     pub session_prefix: String,
     /// When `session_prefix` applies, `work_hours` syntax (empty: always).
     pub session_prefix_hours: Vec<String>,
+    /// Work sessions written in your calendars as all-day events (marked free), the
+    /// planned time at the start of the title ("10:00-11:00 · …"). Off: timed events.
+    pub sessions_all_day: bool,
 }
 
 impl Default for ScheduleConfig {
@@ -198,6 +204,7 @@ impl Default for ScheduleConfig {
             session_calendars: Default::default(),
             session_prefix: String::new(),
             session_prefix_hours: vec![],
+            sessions_all_day: false,
         }
     }
 }
@@ -307,10 +314,12 @@ impl Default for SyncConfig {
 pub struct AccountConfig {
     /// Short name used in commands and storage (letters, digits, `-`, `_`).
     pub id: String,
-    /// Provider: `google` or `slack` (Slack: mail service only, read with a user token).
+    /// Provider: `google`, `slack` (mail service only, read with a user token) or
+    /// `linkedin` (network service only: the member's own data, read only).
     pub kind: String,
     /// What to use from it: `mail` (read only), `calendar` (busy times), `drafts` (with
-    /// `mail`: reply drafts created in Gmail, never sent).
+    /// `mail`: reply drafts created in Gmail, never sent), `network` (LinkedIn: read
+    /// your own data through the data portability API).
     pub services: Vec<String>,
     /// Free description shown in listings.
     pub label: String,
@@ -375,6 +384,9 @@ pub struct MailConfig {
     pub signature: String,
     /// Categories for which no reply draft is written.
     pub drafts_skip_categories: Vec<String>,
+    /// Project of a task -> account that holds its mail drafts (e.g. a club's mailbox).
+    /// Without an entry, and with several draft accounts, a new mail waits for an account.
+    pub draft_accounts: BTreeMap<String, String>,
 }
 
 /// Built-in categories: low-importance bulk mail, and anything else.
@@ -504,6 +516,25 @@ impl MailConfig {
     }
 }
 
+/// Follow-ups: short messages to keep in touch with people of your network, chosen
+/// by rules (no model) and written at the evening pass. Never sent by the app.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct LinkedinConfig {
+    /// Follow-ups proposed per rolling week (0: none). At most one per evening.
+    pub followups_per_week: usize,
+    /// A person you exchanged with and have not since this many months is proposed.
+    pub silence_months: i64,
+    /// A person proposed (sent or dropped) is not proposed again before this many days.
+    pub cooldown_days: i64,
+}
+
+impl Default for LinkedinConfig {
+    fn default() -> Self {
+        LinkedinConfig { followups_per_week: 3, silence_months: 4, cooldown_days: 90 }
+    }
+}
+
 impl Default for MailConfig {
     fn default() -> Self {
         MailConfig {
@@ -524,6 +555,7 @@ impl Default for MailConfig {
             suggestion_days: 21,
             signature: String::new(),
             drafts_skip_categories: vec![],
+            draft_accounts: BTreeMap::new(),
         }
     }
 }
@@ -620,8 +652,10 @@ impl RoutineConfig {
 }
 
 pub const KIND_SLACK: &str = "slack";
-pub const ACCOUNT_KINDS: &[&str] = &["google", KIND_SLACK];
+pub const KIND_LINKEDIN: &str = "linkedin";
+pub const ACCOUNT_KINDS: &[&str] = &["google", KIND_SLACK, KIND_LINKEDIN];
 pub const GOOGLE_SERVICES: &[&str] = &["mail", "calendar", "drafts"];
+pub const SERVICE_NETWORK: &str = "network";
 
 impl AccountConfig {
     pub fn validate(&self) -> Result<()> {
@@ -639,6 +673,12 @@ impl AccountConfig {
         }
         if self.kind != KIND_SLACK && !(self.channels.is_empty() && self.ignore_channels.is_empty()) {
             bail!("account '{}': channels and ignore_channels are for slack accounts", self.id);
+        }
+        if self.kind == KIND_LINKEDIN {
+            if self.services != [SERVICE_NETWORK] {
+                bail!("account '{}': a linkedin account only supports services = [\"{SERVICE_NETWORK}\"]", self.id);
+            }
+            return Ok(());
         }
         for s in &self.services {
             if !GOOGLE_SERVICES.contains(&s.as_str()) {
@@ -885,6 +925,8 @@ sessions_calendar = ""
 # Title prefix of work sessions within these hours (e.g. the place you work at).
 session_prefix = ""
 session_prefix_hours = []
+# Work sessions as all-day events (free), the planned time at the start of the title.
+sessions_all_day = false
 
 [calendar]
 # Connect with `sb calendar auth` (guided). Set to false to pause calendar use.
@@ -937,6 +979,8 @@ suggestion_days = 21
 # categories for which no draft is written. Drafts are created in Gmail, never sent.
 signature = ""
 drafts_skip_categories = []
+# Project of a task -> account of its mail drafts, e.g. { "club" = "club-mailbox" }.
+draft_accounts = {}
 
 # Sender domain or address -> project.
 [mail.projects]
@@ -1032,6 +1076,22 @@ mod tests {
         assert!(twice.validate().is_err());
         let svc: Config = toml::from_str("[[accounts]]\nid = \"a\"\nservices = [\"fax\"]\n").unwrap();
         assert!(svc.validate().is_err());
+    }
+
+    #[test]
+    fn linkedin_accounts_use_the_network_service_only() {
+        let parse = |services: &str| {
+            toml::from_str::<Config>(&format!(
+                "[[accounts]]\nid = \"li\"\nkind = \"linkedin\"\nservices = {services}\n"
+            ))
+            .unwrap()
+            .validate()
+        };
+        parse("[\"network\"]").unwrap();
+        assert!(parse("[\"mail\"]").is_err());
+        assert!(parse("[\"network\", \"drafts\"]").is_err());
+        let google: Config = toml::from_str("[[accounts]]\nid = \"g\"\nservices = [\"network\"]\n").unwrap();
+        assert!(google.validate().is_err(), "network is for linkedin accounts");
     }
 
     #[test]

@@ -136,6 +136,9 @@ enum Cmd {
     /// Mail (read only): sync, read with the model, list, mark sensitive
     #[command(subcommand)]
     Mail(MailCmd),
+    /// LinkedIn (read only, data portability API)
+    #[command(subcommand)]
+    Linkedin(LinkedinCmd),
     /// Show the agenda for today (or --date / tomorrow)
     Today {
         #[arg(long)]
@@ -167,6 +170,19 @@ enum Cmd {
         /// Without the evening synthesis call (the evening pass keeps its own)
         #[arg(long)]
         no_llm: bool,
+    },
+    /// Write what you have to say about a situation, in your style (one model call). A mail
+    /// becomes a Gmail draft when the account allows it; any other channel is text to copy.
+    /// Nothing is ever sent
+    Draft {
+        /// The situation, in your words: who, what, which channel
+        situation: String,
+        /// mail, slack, teams, linkedin or autre (default: guessed from the text)
+        #[arg(long)]
+        channel: Option<String>,
+        /// Account to hold a mail draft (default: the first with the drafts service)
+        #[arg(long)]
+        account: Option<String>,
     },
     /// Process the bloc-notes now (vault/inbox/bloc-notes.md): only the text added since the last pass
     Pad,
@@ -328,10 +344,10 @@ enum AccountCmd {
     Add {
         /// Short name: perso, pro, junior…
         id: String,
-        /// Provider
+        /// Provider: google, slack, linkedin
         #[arg(long, default_value = "google")]
         kind: String,
-        /// Services, comma separated: mail, calendar
+        /// Services, comma separated: mail, calendar, drafts (linkedin: network)
         #[arg(long, default_value = "mail", value_delimiter = ',')]
         services: Vec<String>,
         /// Free description
@@ -340,6 +356,37 @@ enum AccountCmd {
     },
     /// Connect an account in the browser (read-only access for its services)
     Auth { id: String },
+}
+
+#[derive(Subcommand)]
+enum LinkedinCmd {
+    /// Read contacts and conversations (no model call); asks reply drafts for the
+    /// messages waiting for one, written at the evening pass
+    Sync {
+        #[arg(long)]
+        account: Option<String>,
+    },
+    /// Replies and follow-ups ready to copy into LinkedIn (nothing is ever sent by the app)
+    Drafts,
+    /// You sent this text yourself in LinkedIn (r12: reply, f3: follow-up): its text is erased
+    Sent { reference: String },
+    /// Drop this text (r12: reply, f3: follow-up): its text is erased
+    Dismiss { reference: String },
+    /// Propose tonight's follow-up now, if the week allows one (written at the evening pass)
+    Followup {
+        #[arg(long)]
+        account: Option<String>,
+    },
+    /// Show what your LinkedIn data holds: entries and field names per domain, changelog
+    /// events per kind. Nothing is stored or printed beyond that.
+    Probe {
+        /// The linkedin account (default: the only one)
+        #[arg(long)]
+        account: Option<String>,
+        /// Snapshot domains to read (default: PROFILE, POSITIONS, CONNECTIONS, INBOX, INVITATIONS)
+        #[arg(long, value_delimiter = ',')]
+        domains: Vec<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -577,11 +624,13 @@ fn run(cli: Cli) -> Result<()> {
             | Cmd::Briefing { .. }
             | Cmd::Hello { .. }
             | Cmd::Bye { .. }
+            | Cmd::Draft { .. }
             | Cmd::Session { .. }
             | Cmd::Calendar(_)
             | Cmd::Agenda(_)
             | Cmd::Account(_)
             | Cmd::Mail(_)
+            | Cmd::Linkedin(_)
             | Cmd::Memory { retract: Some(_), .. }
             | Cmd::Undo { .. }
             | Cmd::Consolidate { .. }
@@ -987,7 +1036,37 @@ fn run(cli: Cli) -> Result<()> {
             )?;
             drop(sp);
             print!("{}", r.markdown);
-            println!("\n{} model call(s) · nothing written outside", r.llm_calls);
+            println!("\n{} model call(s) · nothing sent", r.llm_calls);
+        }
+        Cmd::Draft { situation, channel, account } => {
+            if situation.trim().is_empty() {
+                anyhow::bail!(
+                    "describe the situation, e.g. sb draft \"remercier l'équipe pour la réunion de ce matin\""
+                );
+            }
+            if let Some(c) = &channel
+                && !second_brain::compose::CHANNELS.contains(&c.as_str())
+            {
+                anyhow::bail!("unknown channel {c} (mail, slack, teams, linkedin, autre)");
+            }
+            let mail_apis = connect_mail(&brain);
+            let mf =
+                |id: &str| mail_apis.as_ref().and_then(|a| a.get(id)).map(|g| g.as_ref() as &dyn mail::gmail::MailApi);
+            let need = second_brain::compose::ask(&brain, &situation, channel.as_deref(), account.as_deref());
+            let sp = Spinner::start("Brouillon");
+            let r = second_brain::compose::run(
+                &brain,
+                vec![need],
+                mail_apis.as_ref().map(|_| &mf as &mail::MailboxFor),
+                "draft",
+            )?;
+            drop(sp);
+            let md = second_brain::compose::render(&r);
+            if md.is_empty() {
+                println!("Aucun brouillon écrit (modèle indisponible ou rien à dire).");
+            }
+            print!("{md}");
+            println!("\n{} model call(s) · nothing sent", r.llm_calls);
         }
         Cmd::Bye { no_llm } => {
             let mail_apis = connect_mail(&brain);
@@ -1031,6 +1110,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Session { id, status } => println!("{}", planner::mark_session(&brain, id, &status)?),
         Cmd::Account(c) => account_cmd(&brain, c)?,
         Cmd::Mail(c) => mail_cmd(&brain, c)?,
+        Cmd::Linkedin(c) => linkedin_cmd(&brain, c)?,
         Cmd::Agenda(c) => agenda_cmd(&brain, c)?,
         Cmd::Calendar(c) => match c {
             CalCmd::Auth { reset, events } => {
@@ -1325,12 +1405,22 @@ fn account_cmd(brain: &Brain, c: AccountCmd) -> Result<()> {
                 println!("No account yet. Add one: sb account add perso --services mail");
             }
             for a in &brain.cfg.accounts {
-                let state = if accounts::is_connected(brain, &a.id) { "connected" } else { "not connected" };
+                let mut state =
+                    if accounts::is_connected(brain, &a.id) { "connected" } else { "not connected" }.to_string();
+                if a.kind == second_brain::config::KIND_LINKEDIN
+                    && let Ok(Some(t)) = second_brain::linkedin::token(brain, &a.id)
+                {
+                    let left = t.days_left(brain.now().timestamp());
+                    state = if left < 0 { "token expired".into() } else { format!("connected, {left} days left") };
+                }
                 let label = if a.label.is_empty() { String::new() } else { format!(" · {}", a.label) };
                 println!("{:<12} {:<7} {:<22} {state}{label}", a.id, a.kind, a.services.join(","));
             }
         }
-        AccountCmd::Add { id, kind, services, label } => {
+        AccountCmd::Add { id, kind, mut services, label } => {
+            if kind == second_brain::config::KIND_LINKEDIN && services == ["mail"] {
+                services = vec![second_brain::config::SERVICE_NETWORK.into()];
+            }
             let acct =
                 second_brain::config::AccountConfig { id: id.clone(), kind, services, label, ..Default::default() };
             accounts::add(brain, &acct)?;
@@ -1341,6 +1431,9 @@ fn account_cmd(brain: &Brain, c: AccountCmd) -> Result<()> {
         }
         AccountCmd::Auth { id } => {
             accounts::authorize(brain, &id)?;
+            if brain.cfg.account(&id).is_some_and(|a| a.kind == second_brain::config::KIND_LINKEDIN) {
+                println!("Next: sb linkedin probe  (shows what your data holds, stores nothing)");
+            }
             if brain.cfg.account(&id).is_some_and(|a| a.uses("mail")) {
                 let days = if brain.cfg.account(&id).is_some_and(|a| a.kind == second_brain::config::KIND_SLACK) {
                     brain.cfg.mail.bootstrap_days.min(mail::slack::MAX_BOOTSTRAP_DAYS)
@@ -1348,6 +1441,100 @@ fn account_cmd(brain: &Brain, c: AccountCmd) -> Result<()> {
                     brain.cfg.mail.bootstrap_days
                 };
                 println!("Next: sb mail sync --account {id}  (first sync reads {days} days)");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The linkedin account named, or the only one.
+fn linkedin_account(brain: &Brain, account: Option<&str>) -> Result<String> {
+    let ids: Vec<&str> = brain
+        .cfg
+        .accounts
+        .iter()
+        .filter(|a| a.kind == second_brain::config::KIND_LINKEDIN)
+        .map(|a| a.id.as_str())
+        .collect();
+    Ok(match (account, ids.as_slice()) {
+        (Some(a), _) if ids.contains(&a) => a.to_string(),
+        (Some(a), _) => anyhow::bail!("'{a}' is not a linkedin account (see `sb account list`)"),
+        (None, [one]) => one.to_string(),
+        (None, []) => anyhow::bail!("no linkedin account: sb account add linkedin --kind linkedin"),
+        (None, _) => anyhow::bail!("several linkedin accounts: choose one with --account"),
+    })
+}
+
+fn linkedin_cmd(brain: &Brain, c: LinkedinCmd) -> Result<()> {
+    use second_brain::linkedin::network;
+    match c {
+        LinkedinCmd::Sync { account } => {
+            let id = linkedin_account(brain, account.as_deref())?;
+            let api = second_brain::linkedin::connect(brain, &id)?;
+            let (rep, _) = network::sync(brain, &id, &api)?;
+            println!("LinkedIn '{id}': {} changelog event(s)", rep.events);
+            if let Some(n) = rep.contacts {
+                println!("- {n} contacts read");
+            }
+            match &rep.threads {
+                Some(t) => println!(
+                    "- {} conversations read; {} waiting for a reply (draft written at the evening pass); {} answered meanwhile",
+                    t.threads, t.asked, t.answered
+                ),
+                None => println!("- inbox unchanged since the last reading"),
+            }
+            if rep.undated > 0 {
+                println!("- {} message(s) left out: date not readable", rep.undated);
+            }
+            for w in rep.warnings {
+                println!("warning: {w}");
+            }
+        }
+        LinkedinCmd::Drafts => {
+            let fr = brain.cfg.language.to_lowercase().starts_with("fr");
+            let ready = network::ready(brain)?;
+            if ready.is_empty() {
+                println!("No LinkedIn text to copy.");
+            }
+            for d in ready {
+                let company = if d.company.is_empty() { String::new() } else { format!(" ({})", d.company) };
+                let why = match &d.reason {
+                    None => "reply".to_string(),
+                    Some(r) => second_brain::linkedin::followups::why(&r.reason, &r.detail, fr),
+                };
+                println!("{} {}{company} · {why}  ·  {}\n{}\n", network::ref_of(d.kind, d.id), d.peer, d.link, d.body);
+            }
+        }
+        LinkedinCmd::Sent { ref reference } | LinkedinCmd::Dismiss { ref reference } => {
+            let sent = matches!(c, LinkedinCmd::Sent { .. });
+            let (kind, id) = network::parse_ref(reference)
+                .with_context(|| format!("'{reference}' is not a reference (r12: reply, f3: follow-up)"))?;
+            if !network::close(brain, kind, id, sent)? {
+                anyhow::bail!("nothing ready under {reference} (see `sb linkedin drafts`)");
+            }
+            println!("{reference} {}; its text is erased.", if sent { "marked as sent" } else { "dropped" });
+        }
+        LinkedinCmd::Followup { account } => {
+            let id = linkedin_account(brain, account.as_deref())?;
+            match second_brain::linkedin::followups::pick(brain, &id)? {
+                Some(p) => println!("Follow-up proposed ({p}); written at the evening pass."),
+                None => println!(
+                    "No follow-up tonight: the week's quota is reached, one was proposed today, or nobody fits."
+                ),
+            }
+        }
+        LinkedinCmd::Probe { account, domains } => {
+            let id = linkedin_account(brain, account.as_deref())?;
+            let api = second_brain::linkedin::connect(brain, &id)?;
+            let domains: Vec<&str> = if domains.is_empty() {
+                second_brain::linkedin::PROBE_DOMAINS.to_vec()
+            } else {
+                domains.iter().map(String::as_str).collect()
+            };
+            println!("Reading {} domains of '{id}' (read only, nothing stored)...", domains.len());
+            let p = second_brain::linkedin::probe(&api, &domains, brain.now().timestamp_millis());
+            for l in p.lines() {
+                println!("{l}");
             }
         }
     }

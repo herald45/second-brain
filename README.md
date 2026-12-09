@@ -93,7 +93,8 @@ Full cheatsheet (French): [docs/CHEATSHEET.md](docs/CHEATSHEET.md).
 | `sb ingest` | Process changed journals |
 | `sb tasks` · `sb task add "…"` | List / manage tasks |
 | `sb today` · `sb plan --apply` | Agenda · schedule work sessions |
-| `sb hello` · `sb bye` | Morning routine (the day, important items first, no write) · evening routine (evening pass, then you confirm each change) |
+| `sb hello` · `sb bye` | Morning routine (the day, important items first) · evening routine (evening pass, then you confirm each change). Both write what you have to say (see `sb draft`); nothing is sent |
+| `sb draft "<situation>"` | One message written in your style: a Gmail draft for a mail, text to copy for Slack, Teams, LinkedIn or anything else; never sent |
 | `sb search` · `sb ask` | Full-text search · questions about your notes |
 | `sb synth` · `sb connect` | AI syntheses · link related ideas |
 | `sb calendar auth` · `sb calendar sync` | Google Calendar & Tasks |
@@ -122,11 +123,12 @@ Every command: `sb help`, or page 4 of the dashboard. AI commands only run when 
 | [Architecture & internals](docs/ARCHITECTURE.md) | memory model, guarantees, scheduler, providers, token costs, limitations |
 | [Google Calendar & Tasks](docs/GOOGLE_CALENDAR.md) | one-time OAuth setup |
 | [Accounts and mail](docs/MAIL.md) | Read-only Gmail: summaries and proposed tasks, nothing sent |
+| [LinkedIn](docs/LINKEDIN.md) | Your own data through the data portability API (EEA/Switzerland), read only |
 | [Calendars of your accounts](docs/AGENDAS.md) | Courses, exams, work calendars as busy time; changes detected |
 | [Routines](docs/ROUTINES.md) | Sport, languages: recurring blocks placed before tasks |
 | [Android setup and journal sync](docs/SYNC.md) | Connect the phone to your own service and sync the journal through Git |
 | [Security](SECURITY.md) | what is stored where, what reaches the model |
-| [Web app (PWA)](docs/WEB.md) | Agenda, mail, tasks and offline capture in the browser or on the phone |
+| [Web app (PWA)](docs/WEB.md) | Today, evening validations, goals, bloc-notes, memory network and offline capture, on the computer or the phone |
 | [Privacy](PRIVACY.md) | what the app does with Google data |
 | [Changelog](CHANGELOG.md) | release notes |
 

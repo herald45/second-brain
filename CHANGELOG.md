@@ -9,6 +9,25 @@ minor versions).
 
 ### Added
 
+- Message drafts in `sb hello`, `sb bye` and the new `sb draft "<situation>"`: rules
+  find what asks for a message (tasks and events with envoyer, répondre, relancer,
+  écrire, mail, message, remercier; mails to answer; a meeting noted in today's
+  journal), then **one** `drafts` call writes at most 5 in the style of
+  `vault/contexte/style-ecriture.md`, the rest listed « à rédiger ». A mail becomes a
+  Gmail draft (in its thread, or a new one) once `gmail.compose` is granted; Slack,
+  Teams, LinkedIn and others are text to copy. Nothing is sent. Table `compose_drafts`.
+- A watched sender with `summary_mode = "model"` may get reply drafts.
+- `schedule.sessions_all_day`: work sessions written as all-day events (free), the
+  planned time at the start of the title; moving one to another day keeps its time.
+- `mail.draft_accounts`: project of a task -> account holding its mail drafts. With
+  several draft accounts and no entry, the draft waits instead of guessing.
+- Web app redone: *Aujourd'hui* (the day as `sb hello` shows it, mail as counts),
+  *Ce soir* (`sb bye`'s questions answered one at a time), *Objectifs* (milestones
+  and their tasks), *Bloc-notes* with **Ranger et pousser** (sorts now, pushes the
+  vault), *Mémoire* as a network. Routes `/v1/today`, `/v1/evening`,
+  `/v1/objectives`; jobs `evening_plan`, `pad_push`. See [docs/WEB.md](docs/WEB.md).
+- `scripts/sb-serve.sh` and `scripts/macos-autostart.sh`: `sb serve` started at
+  login on macOS (LaunchAgent).
 - Three-way Git synchronization for Markdown journals, with merge review.
 - Authenticated Android API for journal analysis, graph, activity, tasks,
   agenda, knowledge, and history. Analysis jobs survive service restarts.

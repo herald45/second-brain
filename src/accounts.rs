@@ -18,11 +18,14 @@
 //! A `slack` account uses the `mail` service only: its user token (`xoxp-…`,
 //! read scopes listed in `mail::slack`) is pasted once by `sb account auth <id>`
 //! (or read from `SB_SLACK_TOKEN`) and stored in `data/secrets/slack_<id>.token`.
+//!
+//! A `linkedin` account uses the `network` service only: a token of the data
+//! portability API, pasted once (`linkedin::authorize`), read only.
 
 use crate::actions;
 use crate::brain::Brain;
 use crate::calendar::{self, Google};
-use crate::config::{AccountConfig, CalendarSource, KIND_SLACK};
+use crate::config::{AccountConfig, CalendarSource, KIND_LINKEDIN, KIND_SLACK};
 use anyhow::{Context, Result, bail};
 use std::path::PathBuf;
 
@@ -34,8 +37,10 @@ pub const EVENTS_READONLY: &str = "https://www.googleapis.com/auth/calendar.even
 pub const EVENTS: &str = "https://www.googleapis.com/auth/calendar.events";
 
 pub fn token_path(brain: &Brain, id: &str) -> PathBuf {
-    if brain.cfg.account(id).is_some_and(|a| a.kind == KIND_SLACK) {
-        return brain.secrets_dir().join(format!("slack_{id}.token"));
+    match brain.cfg.account(id).map(|a| a.kind.as_str()) {
+        Some(KIND_SLACK) => return brain.secrets_dir().join(format!("slack_{id}.token")),
+        Some(KIND_LINKEDIN) => return crate::linkedin::token_path(brain, id),
+        _ => {}
     }
     brain.secrets_dir().join(format!("google_{id}.json"))
 }
@@ -111,7 +116,7 @@ fn account_scopes(brain: &Brain, acct: &AccountConfig) -> String {
 /// Scopes the configuration needs that the stored token lacks (empty: none, or not connected).
 pub fn missing_scopes(brain: &Brain, id: &str) -> Result<Vec<String>> {
     let acct = get(brain, id)?;
-    if acct.kind == KIND_SLACK {
+    if acct.kind == KIND_SLACK || acct.kind == KIND_LINKEDIN {
         return Ok(vec![]);
     }
     let Some(g) = google(brain, id)? else { return Ok(vec![]) };
@@ -137,6 +142,9 @@ pub fn authorize(brain: &Brain, id: &str) -> Result<()> {
     let acct = get(brain, id)?.clone();
     if acct.kind == KIND_SLACK {
         return authorize_slack(brain, id);
+    }
+    if acct.kind == KIND_LINKEDIN {
+        return crate::linkedin::authorize(brain, id);
     }
     let scopes = account_scopes(brain, &acct);
     if scopes.is_empty() {
@@ -173,6 +181,10 @@ pub fn describe(brain: &Brain, acct: &AccountConfig) -> String {
     let mut out = vec![];
     if acct.kind == KIND_SLACK {
         return "read Slack messages of your conversations (read only)".into();
+    }
+    if acct.kind == KIND_LINKEDIN {
+        return "read your own LinkedIn data: profile, connections, messages (read only, nothing posted or sent)"
+            .into();
     }
     if acct.uses("mail") {
         out.push("read mail (read only)");

@@ -1,24 +1,38 @@
 # Web app (PWA)
 
 A small React app in `web/`, served by `sb serve` on top of the `/v1/` API.
-On the computer it shows **what Second Brain knows about you**, by theme:
-areas > themes > projects and the notions under them, with what was learned
-about each (knowledge, decisions, ideas, goals, resources), its open tasks and
-related themes. **À valider** lists the tasks suggested from mail (create or
-set aside). **Bloc-notes** is one big text to write in, on both. On the phone,
-**Note** adds offline capture.
+The same app on the computer (side bar) and on the phone (tab bar, installable):
+
+| View | What it shows |
+|---|---|
+| **Aujourd'hui** | What `sb hello` shows, read from the server without syncing and without the model: the important items (meetings, evaluations, presentations, deliverables) with their notes, the day's agenda, deadlines of the next 7 days, and mail as alerts, actions and counts per category (never a list of mail). The model note of this morning's `sb hello`, when it ran. |
+| **Ce soir** | What `sb bye` asks, one item at a time: the plan (revision tasks and work sessions), event proposals, tasks suggested by mail, proposed tasks. *Oui* writes (logged, undone with `sb undo`), *Non* rejects, *Plus tard* leaves it pending. The day's reply drafts are listed, never sent. The evening synthesis appears once `sb bye` wrote it. |
+| **Objectifs** | Each file of `vault/objectifs/`: due date, progress, milestones with the state of the task made from each. |
+| **Bloc-notes** | One big text to write in; **Ranger et pousser** sorts it now and pushes the vault (below). |
+| **Mémoire** | The memory as a network (below). |
+| **Note** (phone) | Offline capture with attachments. |
+
+Routes: `GET /v1/today`, `GET /v1/evening`, `GET /v1/objectives`; the answers go through
+the job queue (`evening_plan` with the version shown, `agenda_accept`/`agenda_reject`,
+`mail_accept`/`mail_reject`, `task_status`, `pad_push`).
 
 ## Build and run
 
 ```sh
 cd web && npm install && npm run build      # web/dist
 ln -s "$PWD/dist" ~/second-brain/web        # default folder served by sb serve (or pass --web)
-umask 077; openssl rand -base64 32 | tr -d '\n/+=' > ~/second-brain/data/secrets/api_token
-SB_API_TOKEN="$(cat ~/second-brain/data/secrets/api_token)" sb serve
+scripts/sb-serve.sh                         # token from data/secrets/api_token (created if missing)
 ```
 
-Open <http://127.0.0.1:8787> and paste the token once (kept in the browser's
-local storage). `sb serve` also runs the daemon's schedule (evening pass, mail,
+Open <http://127.0.0.1:8787> and paste the token (`data/secrets/api_token`) once
+(kept in the browser's local storage).
+
+**Start at login (macOS).** `scripts/macos-autostart.sh install` writes a
+LaunchAgent (`~/Library/LaunchAgents/local.second-brain.serve.plist`) that runs
+`scripts/sb-serve.sh` at login and restarts it if it stops; logs in
+`data/logs/serve.log`. `status` and `uninstall` do what they say. Install the
+current binary first (`cargo install --path .`): the agent runs the `sb` found
+at install time, with the shell's `PATH` (the daemon needs `claude` and `git`). `sb serve` also runs the daemon's schedule (evening pass, mail,
 calendars, briefing); `--no-daemon` keeps it off. Do not run `sb daemon` at the
 same time: the two are alternative controllers of the same vault.
 
@@ -81,13 +95,22 @@ instructions) and checked against the same whitelist as the journal. A dated
 separator then marks the text as processed. Edit above it freely: only what is
 below the last separator is read.
 
-## Graphe
+**Ranger et pousser** (web) runs that pass now: saves the text if it was edited,
+sends the waiting additions, sorts the new text (tasks, ideas, questions,
+backlog, journal note), reads the note's explicit lines without the model (the
+free text waits for the 20:00 pass: no call now), then runs the vault's own
+`scripts/sync.sh` when there is one (pull, commit, push of the private vault).
+Without that script nothing is pushed.
 
-Themes › sub-themes › items, as an interactive graph (d3-force, bundled: no
-CDN). Solid line: *fait partie de*; dashed: *lié à*. Drag the background to
-move, wheel to zoom, drag a node to pin it, click it for a panel with its notes,
-tasks and deadlines. Filter by theme or by date ("depuis"), search by name
-(Enter centres on the first match).
+## Mémoire
+
+The memory as a network (d3-force, drawn on a canvas, bundled: no CDN): areas,
+themes, projects, goals, notions and ideas. A node grows with what is known
+about it; a ring marks open tasks. Solid line: *fait partie de*; dashed: *lié à*.
+Drag the background to move, wheel or pinch to zoom, drag a node to pin it,
+hover to light its neighbours, click it for a panel with its notes, tasks,
+deadlines and links (each opens its node). Search by name, show only the last
+30 days, hide a kind from the legend.
 
 **Your themes** live in `vault/contexte/themes.md`, an indented list you edit:
 
@@ -125,5 +148,8 @@ proposals), `GET /v1/node/<id>`, `POST /v1/graph/proposals/<id>/accept`
 - Static files: only files inside the web folder are served; strict
   Content-Security-Policy, no framing, no referrer.
 - The service worker caches the page and its files, never the API's answers.
+  To show the last known *Aujourd'hui* and *Objectifs* offline, the app keeps
+  their last answer in local storage, without the alerts of watched senders;
+  *Ce soir* is never kept.
 - Mail bodies are never stored, so the app cannot show them; sensitive mail
   shows neither sender nor subject.

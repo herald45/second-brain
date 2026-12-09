@@ -285,7 +285,7 @@ projet: Langues
   l'événement précédent, tâche de préparation ou son absence. Ensuite l'agenda du jour, les
   échéances à 7 jours. Côté mails, jamais la liste : seulement les alertes des expéditeurs
   surveillés, les échéances et demandes trouvées au tri du soir, et un compteur par catégorie. **1 appel IA au plus** (un court conseil, jamais
-  le contenu des mails), 0 avec `--no-llm` ou un budget épuisé. Rien n'est écrit à l'extérieur.
+  le contenu des mails), 0 avec `--no-llm` ou un budget épuisé. Plus les brouillons (ci-dessous).
 - `sb bye` (le soir) : fait le passage du soir (bloc-notes, journaux, tri des mails, brouillons
   de réponse ; le démon ne le refait pas le même jour), puis demande avant chaque écriture :
   révisions d'examen et plan (montrés d'abord sans rien écrire), propositions d'événements,
@@ -294,6 +294,22 @@ projet: Langues
   dernier, avec une courte synthèse (1 appel IA, sans aucun mail ; `--no-llm` pour s'en passer). Hors terminal, elle liste sans rien changer. Après 7 jours de propositions d'agenda
   acceptées telles quelles (un refus ou une annulation remet à zéro), elle propose le passage en
   `calendar_writes = "auto"`, pour les cas sûrs seulement ; elle ne change jamais la config.
+
+### Ce que tu dois dire : brouillons de `sb hello`, `sb bye` et `sb draft`
+
+- Repérage sans IA : tâches ouvertes (échéance à 7 jours ou sans date) et événements dont le titre
+  contient envoyer, répondre, relancer, écrire, mail, message ou remercier ; mails marqués « réponse
+  attendue » au tri ; lignes du journal du jour sur une rencontre (« réunion avec … », « RDV avec … »),
+  pour un remerciement. Canal deviné dans le texte (Slack, Teams, LinkedIn, mail), sinon « autre ».
+- **1 appel IA par routine** (`drafts`, modèle d'écriture) pour 5 brouillons au plus, dans ton style
+  (`vault/contexte/style-ecriture.md`) ; le reste est listé « à rédiger ». Ce qui manque reste
+  `[à compléter]`. Chaque élément n'est rédigé qu'une fois.
+- Mail : brouillon Gmail (dans le fil du mail auquel tu réponds, sinon nouveau), dès que le compte a
+  le droit `gmail.compose` (`sb account auth <id>`) ; d'ici là le texte est affiché et attend.
+  Slack, Teams, LinkedIn, autre : texte à copier, affiché et listé le soir. **Aucun envoi.**
+- `sb draft "remercier l'équipe pour la réunion de ce matin"` : la même chose pour une situation
+  (`--channel slack|teams|linkedin|mail|autre`, `--account <id>`).
+- Pas de brouillon pour les catégories `drafts_skip_categories` ni les catégories `minimal`.
 
 ---
 

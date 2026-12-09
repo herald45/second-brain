@@ -192,7 +192,7 @@ pub fn covering_event(brain: &Brain, title: &str, day: NaiveDate) -> Result<Opti
     Ok(strong.or_else(|| (weak.len() == 1).then(|| weak.remove(0))))
 }
 
-/// Letters and digits only, folded: "WEFAH 26" and "Wefah26" give the same key.
+/// Letters and digits only, folded: "Forum 26" and "forum26" give the same key.
 fn compact(s: &str) -> String {
     fold(s).chars().filter(|c| c.is_alphanumeric()).collect()
 }

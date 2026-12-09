@@ -226,12 +226,12 @@ fn reply_drafts_are_created_in_the_thread_and_never_kept() {
     assert_eq!(one::<i64>(&brain, "SELECT count(*) FROM mail_drafts WHERE body IS NOT NULL"), 0);
 
     // The replies: one call for all, bodies read again, wrapped as data.
-    let w = mail::drafts::write_pending(&brain, &|_| Some(&mb as &dyn MailApi)).unwrap();
+    let w = mail::drafts::write_pending(&brain, &|_| Some(&mb as &dyn MailApi), &[]).unwrap();
     assert_eq!((w.written, w.llm_calls), (queued.len(), 1));
     let prompt = log.lock().unwrap().iter().rev().find(|(p, _)| p == "drafts").unwrap().1.clone();
     assert!(prompt.contains("Please confirm a slot.") && !prompt.contains("> old"), "quoted text removed");
     assert!(!prompt.contains("Confidential") && !prompt.contains("talent@bank.example"));
-    assert_eq!(mail::drafts::write_pending(&brain, &|_| Some(&mb as &dyn MailApi)).unwrap().llm_calls, 0);
+    assert_eq!(mail::drafts::write_pending(&brain, &|_| Some(&mb as &dyn MailApi), &[]).unwrap().llm_calls, 0);
 
     let p = mail::drafts::push_pending(&brain, &|_| Some(&mb as &dyn MailApi)).unwrap();
     assert_eq!((p.created, p.failed), (queued.len(), 0));
