@@ -291,6 +291,8 @@ enum AgendaCmd {
     },
     /// Read the configured calendars now (no model call)
     Sync,
+    /// Write the planned sessions and routine blocks not yet in your calendars (nothing re-planned)
+    Push,
     /// Events of the configured calendars
     List {
         #[arg(long, default_value_t = 7)]
@@ -1692,6 +1694,10 @@ fn agenda_cmd(brain: &Brain, c: AgendaCmd) -> Result<()> {
                     println!("  note: the config needs more access than granted: sb account auth {id}");
                 }
             }
+        }
+        AgendaCmd::Push => {
+            agenda_push(brain);
+            println!("done (only what is already planned; nothing re-planned)");
         }
         AgendaCmd::Sync => {
             if agendas::agenda_accounts(brain).is_empty() {
