@@ -299,3 +299,43 @@ fn linkedin_replies_of_the_evening_pass_share_the_single_call() {
     assert_eq!(count(&b, "SELECT count(*) FROM linkedin_drafts WHERE status='ready' AND body IS NOT NULL"), 1);
     assert_eq!(r.drafts[0].channel, "teams");
 }
+
+#[test]
+fn a_mail_draft_goes_to_the_account_of_its_project() {
+    let d = tempfile::tempdir().unwrap();
+    let log: Log = Arc::default();
+    let mut c = cfg();
+    let acct = |id: &str| AccountConfig {
+        id: id.into(),
+        services: vec!["mail".into(), "drafts".into()],
+        ..Default::default()
+    };
+    c.accounts = vec![acct("perso"), acct("club")];
+    c.mail.draft_accounts.insert("Club Échecs".into(), "club".into());
+    let b = brain(d.path(), c, log.clone());
+    b.conn
+        .execute_batch(
+            "INSERT INTO entities(kind, name, norm, created_at, updated_at) VALUES ('project','club echecs','club echecs','x','x');
+             INSERT INTO tasks(title, norm, status, kind, project_id, origin, created_at, updated_at) VALUES
+              ('Envoyer le planning du tournoi','envoyer le planning du tournoi','open','task',1,'user','x','x'),
+              ('Envoyer le dossier de bourse','envoyer le dossier de bourse','open','task',NULL,'user','x','x');",
+        )
+        .unwrap();
+    let needs = compose::collect(&b, 1).unwrap();
+    let of = |s: &str| needs.iter().find(|n| n.label.contains(s)).unwrap().account.clone();
+    assert_eq!(of("tournoi").as_deref(), Some("club"));
+    assert_eq!(of("bourse"), None, "two draft accounts and no project: no guess");
+
+    let perso = FakeMail::default();
+    let club = FakeMail::default();
+    let mf = |a: &str| match a {
+        "perso" => Some(&perso as &dyn MailApi),
+        "club" => Some(&club as &dyn MailApi),
+        _ => None,
+    };
+    let r = compose::run(&b, needs, Some(&mf), "hello").unwrap();
+    assert_eq!(club.new_drafts.borrow().len(), 1);
+    assert!(perso.new_drafts.borrow().is_empty());
+    let md = compose::render(&r);
+    assert!(md.contains("compte à préciser"), "{md}");
+}

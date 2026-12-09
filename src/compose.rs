@@ -193,9 +193,21 @@ fn done(brain: &Brain, source: &str) -> Result<bool> {
     Ok(brain.conn.query_row("SELECT 1 FROM compose_drafts WHERE source=?1", [source], |_| Ok(())).optional()?.is_some())
 }
 
-/// First account that may hold mail drafts (`drafts` service).
-fn mail_account(brain: &Brain) -> Option<String> {
-    brain.cfg.accounts.iter().find(|a| a.uses("drafts")).map(|a| a.id.clone())
+/// Account that holds the mail drafts of a project (`mail.draft_accounts`, names compared
+/// without case or accents); the only draft account when there is one; else None.
+pub fn account_for(brain: &Brain, project: Option<&str>) -> Option<String> {
+    let usable = |id: &str| brain.cfg.account(id).is_some_and(|a| a.uses("drafts"));
+    if let Some(p) = project {
+        let key = normalize(&deunicode(p));
+        if let Some(a) = brain.cfg.mail.draft_accounts.iter().find(|(k, _)| normalize(&deunicode(k)) == key) {
+            return usable(a.1).then(|| a.1.clone());
+        }
+    }
+    let mut all = brain.cfg.accounts.iter().filter(|a| a.uses("drafts"));
+    match (all.next(), all.next()) {
+        (Some(a), None) => Some(a.id.clone()),
+        _ => None,
+    }
 }
 
 fn skipped(brain: &Brain, project: Option<&str>) -> bool {
@@ -261,7 +273,7 @@ pub fn collect(brain: &Brain, days: i64) -> Result<Vec<Need>> {
             subject: None,
             context: format!("{}{due}{proj}", t.title),
             tag: "tache",
-            account: (channel == "mail").then(|| mail_account(brain)).flatten(),
+            account: account_for(brain, t.project.as_deref()),
             reply: None,
             linkedin: None,
             extra: String::new(),
@@ -271,12 +283,12 @@ pub fn collect(brain: &Brain, days: i64) -> Result<Vec<Need>> {
 
     // 3. Calendar events of the coming days whose words ask for a message.
     let (from, to) = (brain.day_start(today), brain.day_start(today + Duration::days(days.max(1))));
-    let events: Vec<(i64, String, String)> = brain
+    let events: Vec<(i64, String, String, String)> = brain
         .conn
-        .prepare("SELECT id, title, start FROM cal_events WHERE start >= ?1 AND start < ?2 ORDER BY start")?
-        .query_map(params![ts(from), ts(to)], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .prepare("SELECT id, title, start, account FROM cal_events WHERE start >= ?1 AND start < ?2 ORDER BY start")?
+        .query_map(params![ts(from), ts(to)], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
         .collect::<rusqlite::Result<_>>()?;
-    for (id, title, start) in events {
+    for (id, title, start, cal_account) in events {
         if !asks(&title) {
             continue;
         }
@@ -293,7 +305,13 @@ pub fn collect(brain: &Brain, days: i64) -> Result<Vec<Need>> {
             subject: None,
             context: format!("{title} (agenda, {day})"),
             tag: "evenement",
-            account: (channel == "mail").then(|| mail_account(brain)).flatten(),
+            // The account of the calendar the event is in.
+            account: brain
+                .cfg
+                .account(&cal_account)
+                .is_some_and(|a| a.uses("drafts"))
+                .then_some(cal_account)
+                .or_else(|| account_for(brain, None)),
             reply: None,
             linkedin: None,
             extra: String::new(),
@@ -318,7 +336,7 @@ pub fn collect(brain: &Brain, days: i64) -> Result<Vec<Need>> {
             subject: None,
             context: format!("Note du jour : {line}. Remerciement ou suite à donner, si c'est utile."),
             tag: "note",
-            account: (channel == "mail").then(|| mail_account(brain)).flatten(),
+            account: account_for(brain, None),
             reply: None,
             linkedin: None,
             extra: String::new(),
@@ -542,7 +560,7 @@ fn deliver(
         return Ok(d);
     }
     if channel == "mail" {
-        d.account = d.account.clone().or_else(|| mail_account(brain));
+        d.account = d.account.clone().or_else(|| account_for(brain, None));
         d.status = "waiting".into();
     }
     brain.conn.execute(
@@ -667,7 +685,9 @@ pub fn ask(brain: &Brain, situation: &str, channel: Option<&str>, account: Optio
         subject: None,
         context: truncate_chars(situation.trim(), 3000),
         tag: "note",
-        account: (channel == "mail").then(|| account.map(str::to_string).or_else(|| mail_account(brain))).flatten(),
+        account: (channel == "mail")
+            .then(|| account.map(str::to_string).or_else(|| account_for(brain, None)))
+            .flatten(),
         reply: None,
         linkedin: None,
         extra: String::new(),
@@ -686,6 +706,9 @@ pub fn render(rep: &Report) -> String {
         let state = match (d.channel.as_str(), d.status.as_str()) {
             ("mail", "created") => format!("brouillon Gmail créé ({})", d.account.as_deref().unwrap_or("?")),
             ("mail", "failed") => "brouillon Gmail non créé, texte ci-dessous".into(),
+            ("mail", _) if d.account.is_none() => {
+                "compte à préciser (`mail.draft_accounts` de la config), texte ci-dessous".into()
+            }
             ("mail", _) => "en attente du droit gmail.compose (`sb account auth`), texte ci-dessous".into(),
             _ => "à copier".into(),
         };
