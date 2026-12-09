@@ -480,6 +480,26 @@ CREATE TABLE linkedin_followups(
 );
 CREATE INDEX linkedin_followups_contact ON linkedin_followups(contact_id, created_at);
 "#,
+    r#"
+-- Messages written for the user by the routines and `sb draft` (never sent by the app).
+-- Mail: created as Gmail drafts once gmail.compose is granted (the text is then erased);
+-- other channels: text to copy. `source` is written once.
+CREATE TABLE compose_drafts(
+  id INTEGER PRIMARY KEY,
+  source TEXT NOT NULL UNIQUE,
+  channel TEXT NOT NULL,
+  recipient TEXT,
+  subject TEXT,
+  body TEXT,
+  account TEXT,
+  status TEXT NOT NULL CHECK(status IN ('created','waiting','shown','failed','skipped')),
+  ext_draft_id TEXT,
+  error TEXT,
+  routine TEXT,
+  created_at TEXT NOT NULL,
+  pushed_at TEXT
+);
+"#,
 ];
 
 pub fn open(path: &Path) -> Result<Connection> {

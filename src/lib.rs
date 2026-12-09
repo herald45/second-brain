@@ -12,6 +12,7 @@ pub(crate) mod api_workspace;
 pub mod brain;
 pub mod briefing;
 pub mod calendar;
+pub mod compose;
 pub mod config;
 pub mod connect;
 pub mod consolidate;
