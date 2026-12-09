@@ -976,14 +976,24 @@ pub fn bye(
     let li = crate::linkedin::network::ready(brain)?;
     rep.drafts += li.len();
     if !li.is_empty() {
-        q.ask.say(&format!("\n## {}", t("Réponses LinkedIn à copier", "LinkedIn replies to copy")));
+        q.ask.say(&format!("\n## {}", t("LinkedIn : messages à copier", "LinkedIn: messages to copy")));
         for d in &li {
             let company = if d.company.is_empty() { String::new() } else { format!(" ({})", d.company) };
-            q.ask.say(&format!("- #{} {}{company}\n{}\n  {}", d.id, d.peer, indent(&d.body), d.link));
+            let why = match &d.reason {
+                None => t("réponse", "reply").to_string(),
+                Some(r) => crate::linkedin::followups::why(&r.reason, &r.detail, fr),
+            };
+            q.ask.say(&format!(
+                "- {} {}{company} · {why}\n{}\n  {}",
+                crate::linkedin::network::ref_of(d.kind, d.id),
+                d.peer,
+                indent(&d.body),
+                d.link
+            ));
         }
         q.ask.say(t(
-            "Copie, envoie toi-même, puis `sb linkedin sent <n>` (ou `dismiss <n>`). Rien n'est envoyé seul.",
-            "Copy, send it yourself, then `sb linkedin sent <n>` (or `dismiss <n>`). Nothing is sent alone.",
+            "Copie, envoie toi-même, puis `sb linkedin sent <ref>` (ou `dismiss <ref>`). Rien n'est envoyé seul.",
+            "Copy, send it yourself, then `sb linkedin sent <ref>` (or `dismiss <ref>`). Nothing is sent alone.",
         ));
     }
 

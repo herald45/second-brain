@@ -463,6 +463,23 @@ CREATE TABLE linkedin_drafts(
   UNIQUE(thread_id, for_at)
 );
 "#,
+    r#"
+-- Follow-ups: a message to keep in touch with a contact, chosen by rules
+-- (reason: event, silence, anniversary). Text kept until you send or drop it.
+CREATE TABLE linkedin_followups(
+  id INTEGER PRIMARY KEY,
+  contact_id INTEGER NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
+  reason TEXT NOT NULL CHECK(reason IN ('event','silence','anniversary')),
+  detail TEXT NOT NULL DEFAULT '',
+  body TEXT,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','ready','done','dismissed','failed')),
+  error TEXT,
+  created_at TEXT NOT NULL,
+  written_at TEXT,
+  closed_at TEXT
+);
+CREATE INDEX linkedin_followups_contact ON linkedin_followups(contact_id, created_at);
+"#,
 ];
 
 pub fn open(path: &Path) -> Result<Connection> {

@@ -353,12 +353,17 @@ enum LinkedinCmd {
         #[arg(long)]
         account: Option<String>,
     },
-    /// Reply drafts ready to copy into LinkedIn (nothing is ever sent by the app)
+    /// Replies and follow-ups ready to copy into LinkedIn (nothing is ever sent by the app)
     Drafts,
-    /// You sent this draft yourself in LinkedIn: its text is erased
-    Sent { id: i64 },
-    /// Drop this draft: its text is erased
-    Dismiss { id: i64 },
+    /// You sent this text yourself in LinkedIn (r12: reply, f3: follow-up): its text is erased
+    Sent { reference: String },
+    /// Drop this text (r12: reply, f3: follow-up): its text is erased
+    Dismiss { reference: String },
+    /// Propose tonight's follow-up now, if the week allows one (written at the evening pass)
+    Followup {
+        #[arg(long)]
+        account: Option<String>,
+    },
     /// Show what your LinkedIn data holds: entries and field names per domain, changelog
     /// events per kind. Nothing is stored or printed beyond that.
     Probe {
@@ -1442,21 +1447,37 @@ fn linkedin_cmd(brain: &Brain, c: LinkedinCmd) -> Result<()> {
             }
         }
         LinkedinCmd::Drafts => {
+            let fr = brain.cfg.language.to_lowercase().starts_with("fr");
             let ready = network::ready(brain)?;
             if ready.is_empty() {
-                println!("No LinkedIn reply to copy.");
+                println!("No LinkedIn text to copy.");
             }
             for d in ready {
                 let company = if d.company.is_empty() { String::new() } else { format!(" ({})", d.company) };
-                println!("#{} {}{company}  ·  {}\n{}\n", d.id, d.peer, d.link, d.body);
+                let why = match &d.reason {
+                    None => "reply".to_string(),
+                    Some(r) => second_brain::linkedin::followups::why(&r.reason, &r.detail, fr),
+                };
+                println!("{} {}{company} · {why}  ·  {}\n{}\n", network::ref_of(d.kind, d.id), d.peer, d.link, d.body);
             }
         }
-        LinkedinCmd::Sent { id } | LinkedinCmd::Dismiss { id } => {
+        LinkedinCmd::Sent { ref reference } | LinkedinCmd::Dismiss { ref reference } => {
             let sent = matches!(c, LinkedinCmd::Sent { .. });
-            if !network::close(brain, id, sent)? {
-                anyhow::bail!("no LinkedIn draft #{id} ready (see `sb linkedin drafts`)");
+            let (kind, id) = network::parse_ref(reference)
+                .with_context(|| format!("'{reference}' is not a reference (r12: reply, f3: follow-up)"))?;
+            if !network::close(brain, kind, id, sent)? {
+                anyhow::bail!("nothing ready under {reference} (see `sb linkedin drafts`)");
             }
-            println!("Draft #{id} {}; its text is erased.", if sent { "marked as sent" } else { "dropped" });
+            println!("{reference} {}; its text is erased.", if sent { "marked as sent" } else { "dropped" });
+        }
+        LinkedinCmd::Followup { account } => {
+            let id = linkedin_account(brain, account.as_deref())?;
+            match second_brain::linkedin::followups::pick(brain, &id)? {
+                Some(p) => println!("Follow-up proposed ({p}); written at the evening pass."),
+                None => println!(
+                    "No follow-up tonight: the week's quota is reached, one was proposed today, or nobody fits."
+                ),
+            }
         }
         LinkedinCmd::Probe { account, domains } => {
             let id = linkedin_account(brain, account.as_deref())?;

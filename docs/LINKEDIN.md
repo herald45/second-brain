@@ -57,9 +57,10 @@ drafts stay in Second Brain; you copy them and send them yourself.
 
 ```sh
 sb linkedin sync          # contacts and conversations (no model call)
-sb linkedin drafts        # replies ready to copy, with a link to each conversation
-sb linkedin sent 12       # you sent #12 yourself: its text is erased
-sb linkedin dismiss 12    # drop it: its text is erased
+sb linkedin drafts        # replies (r12) and follow-ups (f3) ready to copy, with links
+sb linkedin sent r12      # you sent it yourself: its text is erased
+sb linkedin dismiss f3    # drop it: its text is erased
+sb linkedin followup      # propose tonight's follow-up now (else the evening pass does)
 ```
 
 - **Contacts**: name, company, position, connection date, profile URL, and the
@@ -79,6 +80,32 @@ sb linkedin dismiss 12    # drop it: its text is erased
 - The changelog tells when to read again: the inbox when it shows message
   activity, the contacts when it shows connections or invitations, and both at
   least once a week. LinkedIn's snapshot pages overlap: each entry is kept once.
+
+## Follow-ups (keep in touch, never prospect)
+
+Each evening pass may propose **one** person, at most `followups_per_week` a
+rolling week, chosen by rules (no model), in this order:
+
+1. **event**: a note of the last 14 days names them (full name), and you have
+   not written to them since;
+2. **silence**: you exchanged messages before, none for `silence_months`; the
+   richest exchanges first;
+3. **anniversary**: you exchanged before and connected on this day (± 3 days)
+   one or more years ago.
+
+A person with a reply waiting, or proposed in the last `cooldown_days`, is
+skipped. The message is written in the same evening draft call: it asks how
+their job goes, or shares in one sentence what you are up to (from your
+profile notes) when it relates to them. Never a sales pitch or a favour.
+LinkedIn shows nobody's job changes or work anniversaries through this API,
+so those cannot be triggers.
+
+```toml
+[linkedin]
+followups_per_week = 3   # 0: none
+silence_months = 4
+cooldown_days = 90
+```
 
 ## Token lifetime
 

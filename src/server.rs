@@ -365,16 +365,24 @@ fn handle(mut req: Request, brain: &Brain, secret: &str, extra_origins: &[String
                     _ => Ok((404, json!({"error":"Route not found"}))),
                 }
             }
-            (Method::Post, p) if p.starts_with("linkedin/drafts/") => {
-                let rest = &p["linkedin/drafts/".len()..];
-                let (id, action) = rest.split_once('/').context("draft action")?;
+            (Method::Post, p) if p.starts_with("linkedin/") => {
+                // linkedin/<drafts|followups>/<id>/<sent|dismiss>
+                let mut parts = p["linkedin/".len()..].split('/');
+                let (Some(kind), Some(id), Some(action), None) =
+                    (parts.next(), parts.next(), parts.next(), parts.next())
+                else {
+                    return Ok((404, json!({"error":"Route not found"})));
+                };
+                let Some(kind) = crate::linkedin::network::Kind::parse(kind) else {
+                    return Ok((404, json!({"error":"Route not found"})));
+                };
                 let id: i64 = id.parse().context("draft id")?;
                 let sent = match action {
                     "sent" => true,
                     "dismiss" => false,
                     _ => return Ok((404, json!({"error":"Route not found"}))),
                 };
-                if crate::linkedin::network::close(brain, id, sent)? {
+                if crate::linkedin::network::close(brain, kind, id, sent)? {
                     Ok((200, json!({"closed": id})))
                 } else {
                     Ok((404, json!({"error":"Draft not found"})))

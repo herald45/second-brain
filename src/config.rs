@@ -28,6 +28,8 @@ pub struct Config {
     pub autonomy: AutonomyConfig,
     pub sync: SyncConfig,
     pub mail: MailConfig,
+    /// LinkedIn network (`[linkedin]`): follow-up messages to keep in touch.
+    pub linkedin: LinkedinConfig,
     /// Connected accounts (`[[accounts]]`): Google today, other services later.
     pub accounts: Vec<AccountConfig>,
     /// Calendars of connected accounts (`[[calendars]]`): busy time, events, edits.
@@ -51,6 +53,7 @@ impl Default for Config {
             autonomy: AutonomyConfig::default(),
             sync: SyncConfig::default(),
             mail: MailConfig::default(),
+            linkedin: LinkedinConfig::default(),
             accounts: vec![],
             calendars: vec![],
             routines: vec![],
@@ -503,6 +506,25 @@ impl MailConfig {
             }
         }
         Ok(())
+    }
+}
+
+/// Follow-ups: short messages to keep in touch with people of your network, chosen
+/// by rules (no model) and written at the evening pass. Never sent by the app.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct LinkedinConfig {
+    /// Follow-ups proposed per rolling week (0: none). At most one per evening.
+    pub followups_per_week: usize,
+    /// A person you exchanged with and have not since this many months is proposed.
+    pub silence_months: i64,
+    /// A person proposed (sent or dropped) is not proposed again before this many days.
+    pub cooldown_days: i64,
+}
+
+impl Default for LinkedinConfig {
+    fn default() -> Self {
+        LinkedinConfig { followups_per_week: 3, silence_months: 4, cooldown_days: 90 }
     }
 }
 

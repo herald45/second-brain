@@ -16,6 +16,7 @@
 //! (mode 600). It lasts 60 days and cannot be refreshed: the member generates a
 //! new one. Setup: `docs/LINKEDIN.md`.
 
+pub mod followups;
 pub mod network;
 
 use crate::actions;

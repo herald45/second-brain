@@ -362,17 +362,46 @@ fn pending_without_text(brain: &Brain, account: &str) -> Result<i64> {
     )?)
 }
 
-/// A conversation to answer, as given to the batched draft call.
+/// Why a follow-up is proposed, and its detail ("2026-03-14", "3 ans"…).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Followup {
+    pub reason: String,
+    pub detail: String,
+}
+
+/// A conversation to answer, or a follow-up to write, as given to the batched draft call.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DraftItem {
+    /// `linkedin_drafts.id`, or `linkedin_followups.id` when `followup` is set.
     pub draft_id: i64,
     pub peer: String,
     pub company: String,
     pub position: String,
-    /// The last messages, "Name: text", the latest last.
+    /// The last messages, "Name: text", the latest last (may be empty for a follow-up).
     pub transcript: String,
     /// What your notes say about the person or their company (may be empty).
     pub notes: String,
+    pub followup: Option<Followup>,
+}
+
+/// The last `n` messages of a conversation, "[date] Name: text" ("Moi" for you).
+pub fn transcript(brain: &Brain, inbox: &Inbox, conversation: &str, n: usize) -> Option<String> {
+    let me = inbox.me.as_deref().unwrap_or("");
+    let msgs: Vec<&Message> = inbox.messages.iter().filter(|m| m.conversation == conversation).collect();
+    if msgs.is_empty() {
+        return None;
+    }
+    Some(
+        msgs[msgs.len().saturating_sub(n)..]
+            .iter()
+            .map(|m| {
+                let who = if m.from_url == me { "Moi".to_string() } else { m.from_name.clone() };
+                let date = brain.local(m.at).format("%Y-%m-%d");
+                format!("[{date}] {who}: {}", truncate_chars(m.content.trim(), MESSAGE_CHARS))
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
 }
 
 /// The waiting drafts of `account`, with their conversation read from `inbox`, at most `max`.
@@ -386,29 +415,18 @@ pub fn draft_items(brain: &Brain, account: &str, inbox: &Inbox, max: usize) -> R
         )?
         .query_map([account], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
         .collect::<rusqlite::Result<_>>()?;
-    let me = inbox.me.as_deref().unwrap_or("");
     let mut out = vec![];
     for (id, conv, peer_url, peer_name) in rows {
         if out.len() >= max {
             break;
         }
-        let msgs: Vec<&Message> = inbox.messages.iter().filter(|m| m.conversation == conv).collect();
-        if msgs.is_empty() {
+        let Some(transcript) = transcript(brain, inbox, &conv, TRANSCRIPT_MESSAGES) else {
             brain.conn.execute(
                 "UPDATE linkedin_drafts SET status='failed', error='conversation unavailable' WHERE id=?1",
                 [id],
             )?;
             continue;
-        }
-        let transcript = msgs[msgs.len().saturating_sub(TRANSCRIPT_MESSAGES)..]
-            .iter()
-            .map(|m| {
-                let who = if m.from_url == me { "Moi".to_string() } else { m.from_name.clone() };
-                let date = brain.local(m.at).format("%Y-%m-%d");
-                format!("[{date}] {who}: {}", truncate_chars(m.content.trim(), MESSAGE_CHARS))
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
+        };
         let (company, position): (String, String) = brain
             .conn
             .query_row(
@@ -419,39 +437,90 @@ pub fn draft_items(brain: &Brain, account: &str, inbox: &Inbox, max: usize) -> R
             .optional()?
             .unwrap_or_default();
         let (notes, _) = crate::retrieval::memory_context(brain, &format!("{peer_name} {company}"), 300)?;
-        out.push(DraftItem { draft_id: id, peer: peer_name, company, position, transcript, notes });
+        out.push(DraftItem { draft_id: id, peer: peer_name, company, position, transcript, notes, followup: None });
     }
     Ok(out)
 }
 
-/// Keep the reply written for a draft (None: the model wrote none).
-pub fn store_reply(brain: &Brain, draft_id: i64, reply: Option<&str>) -> Result<usize> {
+/// Keep the text written for an item (None: the model wrote none).
+pub fn store_reply(brain: &Brain, item: &DraftItem, reply: Option<&str>) -> Result<usize> {
+    let table = if item.followup.is_some() { "linkedin_followups" } else { "linkedin_drafts" };
     Ok(match reply {
         Some(body) => brain.conn.execute(
-            "UPDATE linkedin_drafts SET body=?2, status='ready', written_at=?3, error=NULL
-             WHERE id=?1 AND status='pending'",
-            params![draft_id, body, ts(brain.now())],
+            &format!(
+                "UPDATE {table} SET body=?2, status='ready', written_at=?3, error=NULL WHERE id=?1 AND status='pending'"
+            ),
+            params![item.draft_id, body, ts(brain.now())],
         )?,
         None => brain.conn.execute(
-            "UPDATE linkedin_drafts SET status='failed', error='no reply written' WHERE id=?1 AND body IS NULL",
-            [draft_id],
+            &format!("UPDATE {table} SET status='failed', error='nothing written' WHERE id=?1 AND body IS NULL"),
+            [item.draft_id],
         )?,
     })
 }
 
-/// A reply ready to copy into LinkedIn.
+/// Kind of a ready text: an answer to a message, or a follow-up you start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Reply,
+    Followup,
+}
+
+impl Kind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Kind::Reply => "reply",
+            Kind::Followup => "followup",
+        }
+    }
+    pub fn parse(s: &str) -> Option<Kind> {
+        match s {
+            "reply" | "replies" | "drafts" => Some(Kind::Reply),
+            "followup" | "followups" => Some(Kind::Followup),
+            _ => None,
+        }
+    }
+    fn table(self) -> &'static str {
+        match self {
+            Kind::Reply => "linkedin_drafts",
+            Kind::Followup => "linkedin_followups",
+        }
+    }
+}
+
+/// "r12" (reply #12) or "f3" (follow-up #3): how texts are named in listings and commands.
+pub fn ref_of(kind: Kind, id: i64) -> String {
+    format!("{}{id}", if kind == Kind::Followup { 'f' } else { 'r' })
+}
+
+/// Read "r12", "f3" or "12" (a reply).
+pub fn parse_ref(s: &str) -> Option<(Kind, i64)> {
+    let s = s.trim().trim_start_matches('#');
+    let (kind, n) = match s.chars().next()? {
+        'f' | 'F' => (Kind::Followup, &s[1..]),
+        'r' | 'R' => (Kind::Reply, &s[1..]),
+        _ => (Kind::Reply, s),
+    };
+    n.parse().ok().map(|n| (kind, n))
+}
+
+/// A text ready to copy into LinkedIn.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Ready {
+    pub kind: Kind,
     pub id: i64,
     pub account: String,
     pub peer: String,
     pub company: String,
     pub body: String,
     pub written_at: String,
-    /// Opens the conversation in LinkedIn.
+    /// Follow-ups: why ("event", "silence", "anniversary") and its detail.
+    pub reason: Option<Followup>,
+    /// Opens the conversation in LinkedIn (or the profile, without one).
     pub link: String,
 }
 
+/// Replies first, then follow-ups, oldest first.
 pub fn ready(brain: &Brain) -> Result<Vec<Ready>> {
     let mut st = brain.conn.prepare(
         "SELECT d.id, t.account, t.peer_name, COALESCE(c.company, ''), d.body, d.written_at, t.conversation
@@ -459,42 +528,76 @@ pub fn ready(brain: &Brain) -> Result<Vec<Ready>> {
          LEFT JOIN contacts c ON c.account = t.account AND c.url = t.peer_url
          WHERE d.status='ready' AND d.body IS NOT NULL ORDER BY d.written_at, d.id",
     )?;
-    let rows = st
+    let mut rows: Vec<Ready> = st
         .query_map([], |r| {
             let conv: String = r.get(6)?;
             Ok(Ready {
+                kind: Kind::Reply,
                 id: r.get(0)?,
                 account: r.get(1)?,
                 peer: r.get(2)?,
                 company: r.get(3)?,
                 body: r.get(4)?,
                 written_at: r.get(5)?,
+                reason: None,
                 link: format!("https://www.linkedin.com/messaging/thread/{conv}/"),
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
+    let mut st = brain.conn.prepare(
+        "SELECT f.id, c.account, c.name, c.company, f.body, f.written_at, f.reason, f.detail, c.url,
+                (SELECT t.conversation FROM linkedin_threads t WHERE t.account=c.account AND t.peer_url=c.url
+                 ORDER BY t.last_at DESC LIMIT 1)
+         FROM linkedin_followups f JOIN contacts c ON c.id = f.contact_id
+         WHERE f.status='ready' AND f.body IS NOT NULL ORDER BY f.written_at, f.id",
+    )?;
+    let follow = st.query_map([], |r| {
+        let url: String = r.get(8)?;
+        let conv: Option<String> = r.get(9)?;
+        Ok(Ready {
+            kind: Kind::Followup,
+            id: r.get(0)?,
+            account: r.get(1)?,
+            peer: r.get(2)?,
+            company: r.get(3)?,
+            body: r.get(4)?,
+            written_at: r.get(5)?,
+            reason: Some(Followup { reason: r.get(6)?, detail: r.get(7)? }),
+            link: match conv {
+                Some(c) => format!("https://www.linkedin.com/messaging/thread/{c}/"),
+                None => url,
+            },
+        })
+    })?;
+    for f in follow {
+        rows.push(f?);
+    }
     Ok(rows)
 }
 
-/// You sent it (`sent`) or dropped it: the text is erased. False: no such ready draft.
-pub fn close(brain: &Brain, id: i64, sent: bool) -> Result<bool> {
+/// You sent it (`sent`) or dropped it: the text is erased. False: no such ready text.
+pub fn close(brain: &Brain, kind: Kind, id: i64, sent: bool) -> Result<bool> {
     let status = if sent { "done" } else { "dismissed" };
     let tx = brain.conn.unchecked_transaction()?;
-    let n = tx.execute(
-        "UPDATE linkedin_drafts SET status=?2, body=NULL WHERE id=?1 AND status='ready'",
-        params![id, status],
-    )?;
+    let closed_at = if kind == Kind::Followup { ", closed_at=?3" } else { "" };
+    let sql = format!("UPDATE {} SET status=?2, body=NULL{closed_at} WHERE id=?1 AND status='ready'", kind.table());
+    let n = if kind == Kind::Followup {
+        tx.execute(&sql, params![id, status, ts(brain.now())])?
+    } else {
+        tx.execute(&sql, params![id, status])?
+    };
     if n > 0 {
         let what = if sent { "marked as sent" } else { "dropped" };
-        actions::log(&tx, "user", "linkedin_draft", &format!("LinkedIn reply draft #{id} {what}"), None)?;
+        let label = if kind == Kind::Followup { "follow-up" } else { "reply draft" };
+        actions::log(&tx, "user", "linkedin_draft", &format!("LinkedIn {label} #{id} {what}"), None)?;
     }
     tx.commit()?;
     Ok(n > 0)
 }
 
-/// The evening pass for every connected LinkedIn account: sync, then the items to
-/// answer (with the inbox read again if drafts wait from an earlier pass). Never
-/// fails: problems come back as short messages.
+/// The evening pass for every connected LinkedIn account: sync, choose tonight's
+/// follow-up, then the items to write (with the inbox read again when something
+/// waits from an earlier pass). Never fails: problems come back as short messages.
 pub fn evening(brain: &Brain, max_items: usize) -> (Vec<String>, Vec<DraftItem>) {
     let mut msgs = vec![];
     let mut items = vec![];
@@ -504,20 +607,28 @@ pub fn evening(brain: &Brain, max_items: usize) -> (Vec<String>, Vec<DraftItem>)
             continue;
         }
         let res = super::connect(brain, id).and_then(|api| {
-            let (rep, inbox) = sync(brain, id, &api)?;
-            let room = max_items.saturating_sub(items.len());
-            let found = match &inbox {
-                Some(ib) if room > 0 => draft_items(brain, id, ib, room)?,
-                _ => vec![],
-            };
-            Ok((rep, found))
+            let (rep, mut inbox) = sync(brain, id, &api)?;
+            let picked = super::followups::pick(brain, id)?;
+            if inbox.is_none() && super::followups::waiting(brain, id)? > 0 {
+                inbox = Some(parse_inbox(&snapshot(&api, "INBOX")?));
+            }
+            let mut found = vec![];
+            if let Some(ib) = &inbox {
+                found = draft_items(brain, id, ib, max_items.saturating_sub(items.len()))?;
+            }
+            let room = max_items.saturating_sub(items.len() + found.len());
+            found.extend(super::followups::items(brain, id, inbox.as_ref(), room)?);
+            Ok((rep, picked, found))
         });
         match res {
-            Ok((rep, found)) => {
+            Ok((rep, picked, found)) => {
                 if let Some(t) = &rep.threads
                     && t.asked > 0
                 {
                     msgs.push(format!("Evening pass: LinkedIn {id}: {} message(s) waiting for a reply", t.asked));
+                }
+                if let Some(p) = picked {
+                    msgs.push(format!("Evening pass: LinkedIn {id}: follow-up proposed ({p})"));
                 }
                 msgs.extend(rep.warnings.into_iter().map(|w| format!("Evening pass: LinkedIn {id}: {w}")));
                 items.extend(found);
