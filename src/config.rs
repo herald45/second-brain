@@ -180,6 +180,9 @@ pub struct ScheduleConfig {
     pub session_prefix: String,
     /// When `session_prefix` applies, `work_hours` syntax (empty: always).
     pub session_prefix_hours: Vec<String>,
+    /// Work sessions written in your calendars as all-day events (marked free), the
+    /// planned time at the start of the title ("10:00-11:00 · …"). Off: timed events.
+    pub sessions_all_day: bool,
 }
 
 impl Default for ScheduleConfig {
@@ -201,6 +204,7 @@ impl Default for ScheduleConfig {
             session_calendars: Default::default(),
             session_prefix: String::new(),
             session_prefix_hours: vec![],
+            sessions_all_day: false,
         }
     }
 }
@@ -380,6 +384,9 @@ pub struct MailConfig {
     pub signature: String,
     /// Categories for which no reply draft is written.
     pub drafts_skip_categories: Vec<String>,
+    /// Project of a task -> account that holds its mail drafts (e.g. a club's mailbox).
+    /// Without an entry, and with several draft accounts, a new mail waits for an account.
+    pub draft_accounts: BTreeMap<String, String>,
 }
 
 /// Built-in categories: low-importance bulk mail, and anything else.
@@ -548,6 +555,7 @@ impl Default for MailConfig {
             suggestion_days: 21,
             signature: String::new(),
             drafts_skip_categories: vec![],
+            draft_accounts: BTreeMap::new(),
         }
     }
 }
@@ -917,6 +925,8 @@ sessions_calendar = ""
 # Title prefix of work sessions within these hours (e.g. the place you work at).
 session_prefix = ""
 session_prefix_hours = []
+# Work sessions as all-day events (free), the planned time at the start of the title.
+sessions_all_day = false
 
 [calendar]
 # Connect with `sb calendar auth` (guided). Set to false to pause calendar use.
@@ -969,6 +979,8 @@ suggestion_days = 21
 # categories for which no draft is written. Drafts are created in Gmail, never sent.
 signature = ""
 drafts_skip_categories = []
+# Project of a task -> account of its mail drafts, e.g. { "club" = "club-mailbox" }.
+draft_accounts = {}
 
 # Sender domain or address -> project.
 [mail.projects]

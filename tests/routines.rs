@@ -387,3 +387,62 @@ fn sessions_within_the_prefix_hours_get_the_prefix() {
     assert_eq!(now.title, planner::session_title(&b, 1, &Iv { start: now.start, end: now.end }));
     assert_eq!(agendas::push::push(&b, &api_for).unwrap().renamed, 0);
 }
+
+#[test]
+fn sessions_can_be_all_day_events_with_their_time_in_the_title() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = own_cfg();
+    c.schedule.sessions_all_day = true;
+    let b = Brain::open_with(d.path(), c, Provider::None, monday()).unwrap();
+    let me = fake();
+    let api_for = |a: &str| (a == "me").then_some(&me as &dyn AgendaApi);
+    tasks::add(&b, "Revise chapter 2 by Friday ~2h").unwrap();
+    let diff = planner::compute(&b).unwrap();
+    planner::apply(&b, &diff, "user").unwrap();
+    let rep = agendas::push::push(&b, &api_for).unwrap();
+    assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+    let window = (monday(), monday() + Duration::days(8));
+    let study = me.events("c-study", window.0, window.1).unwrap();
+    assert!(!study.is_empty());
+    let sessions = planner::sessions_between(&b, window.0, window.1, &["planned"]).unwrap();
+    for e in &study {
+        assert!(e.all_day && !e.busy, "{e:?}");
+        let title = |iv: &Iv| {
+            let (h1, h2) = (iv.start.with_timezone(&b.tz), iv.end.with_timezone(&b.tz));
+            format!("{}-{} · Revise chapter 2", h1.format("%H:%M"), h2.format("%H:%M"))
+        };
+        assert!(
+            sessions.iter().any(|s| local_day(&b, &s.iv) == e.start.date_naive() && title(&s.iv) == e.title),
+            "{}",
+            e.title
+        );
+    }
+
+    // Read back: same day, nothing moved; the plan stays as it is.
+    let r = agendas::sync(&b, &api_for).unwrap();
+    assert!(r.changes.is_empty(), "{r:?}");
+    let moves: i64 =
+        b.conn.query_row("SELECT count(*) FROM actions WHERE kind='moved_in_calendar'", [], |r| r.get(0)).unwrap();
+    assert_eq!(moves, 0, "an all-day session on its own day has not moved");
+    let again = planner::compute(&b).unwrap();
+    assert!(again.cancel.is_empty() && again.create.is_empty(), "{again:?}");
+    assert_eq!(agendas::push::push(&b, &api_for).unwrap().renamed, 0);
+
+    // Moved to the next day in Google: the session keeps its time on that day.
+    let hhmm = &study[0].title[..5];
+    let before = sessions
+        .iter()
+        .find(|s| {
+            local_day(&b, &s.iv) == study[0].start.date_naive()
+                && s.iv.start.with_timezone(&b.tz).format("%H:%M").to_string() == hhmm
+        })
+        .unwrap()
+        .clone();
+    let mut moved = study[0].clone();
+    moved.start += Duration::days(1);
+    moved.end += Duration::days(1);
+    me.put("c-study", moved);
+    agendas::sync(&b, &api_for).unwrap();
+    let after: String = b.conn.query_row("SELECT start FROM sessions WHERE id=?1", [before.id], |r| r.get(0)).unwrap();
+    assert_eq!(after, second_brain::util::ts(before.iv.start + Duration::days(1)));
+}
