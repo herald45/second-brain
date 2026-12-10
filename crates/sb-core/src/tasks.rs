@@ -244,7 +244,7 @@ pub fn describe(brain: &Brain, id: i64) -> Result<String> {
 }
 
 /// Remember a remote object to delete at the next sync (Google Tasks / Calendar).
-fn tombstone(conn: &Connection, key: &str, entry: serde_json::Value) -> Result<()> {
+pub(crate) fn tombstone(conn: &Connection, key: &str, entry: serde_json::Value) -> Result<()> {
     let mut v: Vec<serde_json::Value> =
         crate::db::kv_get(conn, key)?.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
     v.push(entry);

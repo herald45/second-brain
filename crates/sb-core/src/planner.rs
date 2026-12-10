@@ -548,6 +548,26 @@ pub fn mark_session(brain: &Brain, id: i64, status: &str) -> Result<String> {
     Ok(msg)
 }
 
+/// Move a planned session by hand (drag in a calendar). Its Google event, if any, is
+/// removed at the next sync and pushed again at the new time.
+pub fn move_session(brain: &Brain, id: i64, start: DateTime<Utc>, end: DateTime<Utc>) -> Result<String> {
+    anyhow::ensure!(end > start, "the end time is before the start");
+    anyhow::ensure!(end - start <= Duration::hours(12), "a work session lasts 12 hours at most");
+    let tx = brain.conn.unchecked_transaction()?;
+    let gcal: Option<String> = tx
+        .query_row("SELECT gcal_id FROM sessions WHERE id=?1 AND status='planned'", [id], |r| r.get(0))
+        .map_err(|_| anyhow::anyhow!("no planned session #{id}"))?;
+    if let Some(g) = gcal {
+        tasks::tombstone(&tx, "gcal_tombstones", serde_json::json!(g))?;
+    }
+    tx.execute("UPDATE sessions SET start=?2, end=?3, gcal_id=NULL WHERE id=?1", params![id, ts(start), ts(end)])?;
+    let iv = Iv { start, end };
+    let msg = format!("session #{id} moved to {}", fmt_iv(brain, &iv));
+    actions::log(&tx, "user", "session_moved", &msg, None)?;
+    tx.commit()?;
+    Ok(msg)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
