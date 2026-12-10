@@ -1,12 +1,32 @@
-/* Palette: the graph page's centred search */
-.palette { position: fixed; inset: 0; background: rgba(0, 0, 0, .18); display: block; z-index: 20; }
-.palette-box { position: absolute; top: 20vh; left: 50%; transform: translateX(-50%); width: min(600px, calc(100vw - 32px)); background: var(--surface); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 20px 50px rgba(0, 0, 0, .2); overflow: hidden; }
-#palette-input { width: 100%; border: 0; outline: none; background: transparent; padding: 14px 16px; font-size: 17px; border-bottom: 1px solid var(--border); }
-.palette-results { max-height: 52vh; overflow: auto; }
-.palette-results .hit { padding: 9px 16px; cursor: pointer; display: flex; gap: 10px; align-items: baseline; }
-.palette-results .hit.sel, .palette-results .hit:hover { background: var(--chip); }
-.palette-results .hit .t { font-weight: 500; }
-.palette-results .hit .chip { order: 3; margin-left: auto; background: none; padding: 0; color: var(--muted); }
-.palette-results .hit .s { color: var(--muted); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.palette-results .answer { padding: 14px 16px; line-height: 1.6; }
-.palette-hint { color: var(--muted); font-size: 12px; padding: 8px 16px; border-top: 1px solid var(--border); }
+/* Command menu: one centred field over a soft blur. */
+.palette { position: fixed; inset: 0; background: rgba(0, 0, 0, .3); backdrop-filter: blur(3px); display: block; z-index: 20; animation: fade var(--t-ui) ease-out; }
+[data-theme="light"] .palette { background: rgba(20, 20, 30, .12); }
+@keyframes fade { from { opacity: 0; } }
+.palette-box {
+  position: absolute; top: 16vh; left: 50%; transform: translateX(-50%); width: min(640px, calc(100vw - 32px));
+  background: var(--surface); border-radius: 14px; box-shadow: var(--shadow); overflow: hidden;
+  animation: pop var(--t-in) var(--ease-out);
+}
+@keyframes pop { from { opacity: 0; transform: translateX(-50%) scale(.97); } to { opacity: 1; transform: translateX(-50%) scale(1); } }
+.palette-top { display: flex; align-items: center; gap: 10px; padding: 0 18px; border-bottom: 1px solid var(--border); }
+.palette-top .ico { width: 17px; height: 17px; }
+.palette-mode { display: none; font-size: 12px; font-weight: 500; color: var(--accent-2); background: var(--accent-soft); padding: 2px 8px; border-radius: 5px; white-space: nowrap; }
+.palette[data-mode="task"] .palette-mode { display: inline-block; }
+#palette-input { flex: 1; min-width: 0; border: 0; outline: none; background: transparent; padding: 16px 0; font-size: 15.5px; }
+#palette-input::placeholder { color: var(--faint); }
+.palette-results { max-height: min(56vh, 460px); overflow-y: auto; overflow-x: hidden; padding: 6px; scroll-padding: 34px 0 6px; }
+.palette-results:empty { display: none; }
+.palette-results .group { padding: 10px 12px 4px; font-size: 12px; font-weight: 500; color: var(--faint); }
+.palette-results .hit { padding: 8px 12px; cursor: pointer; display: flex; gap: 12px; align-items: center; border-radius: 8px; min-height: 38px; }
+.palette-results .hit.static { cursor: default; }
+.palette-results .hit.sel { background: var(--hover); }
+.palette-results .hit.sel .ico { background: var(--accent); }
+.palette-results .hit .k-dot { margin: 0 4px; }
+.palette-results .hit .t { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: none; max-width: 60%; }
+.palette-results .hit .s { color: var(--muted); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.palette-results .hit .keys { margin-left: auto; display: flex; gap: 3px; flex: none; }
+.palette-results .answer { padding: 12px; line-height: 1.65; }
+.palette-note { padding: 12px 14px; color: var(--muted); font-size: 13px; }
+.palette-hint { display: flex; gap: 16px; color: var(--faint); font-size: 12px; padding: 9px 18px; border-top: 1px solid var(--border); }
+.palette-hint span { display: inline-flex; align-items: center; gap: 6px; }
+.palette:not([data-mode="cmd"]) .palette-hint > span:first-child { display: none; }
