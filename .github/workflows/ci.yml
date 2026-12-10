@@ -28,6 +28,10 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Tests
         run: cargo test --workspace --locked
+      - name: Memory engine alone (no network stack)
+        run: |
+          cargo clippy -p sb-memory --all-targets --locked -- -D warnings
+          ! cargo tree -p sb-memory -e normal | grep -E 'reqwest|ratatui|tiny_http'
 
   msrv:
     name: MSRV (1.88)
