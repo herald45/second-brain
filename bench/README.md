@@ -54,6 +54,9 @@ actually put in a prompt.
 - `nDCG@k`: binary relevance at session level, each session counted once.
 - `turn@k`: share of the evidence turns covered. A session unit covers all of its turns.
 - `tok@k`: estimated tokens of those k units (characters / 4).
+- `any@1k`, `all@4k`, …: the same recalls at a fixed token budget (1k, 4k and 16k).
+  Units are taken in rank order while they fit. This is the fair comparison between
+  systems whose units differ in size. Each system returns at most 500 units.
 - `abstain AUROC`: probability that an answerable question gets a higher top
   score than an unanswerable one. At 0.5, the score carries no information for
   deciding to abstain.

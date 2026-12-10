@@ -8,7 +8,7 @@ use sb_core::util::est_tokens;
 use std::collections::HashMap;
 
 /// How many units a system may return per question.
-pub const DEPTH: usize = 100;
+pub const DEPTH: usize = 500;
 
 #[derive(Debug, Clone)]
 pub struct Unit {

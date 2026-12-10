@@ -7,6 +7,15 @@ use serde::Serialize;
 use std::collections::{BTreeMap, HashSet};
 
 pub const KS: &[usize] = &[1, 3, 5, 10];
+/// Token budgets: what a prompt can afford for memory.
+pub const BUDGETS: &[usize] = &[1000, 4000, 16000];
+
+/// Recall when units are taken in rank order until the next one would exceed the budget.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct AtBudget {
+    pub recall_any: f64,
+    pub recall_all: f64,
+}
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct AtK {
@@ -27,6 +36,7 @@ pub struct Scored {
     pub abstain: bool,
     pub top_score: f64,
     pub at: Vec<AtK>,
+    pub budget: Vec<AtBudget>,
 }
 
 pub fn score(q: &Query, units: &[Unit]) -> Scored {
@@ -74,6 +84,26 @@ pub fn score(q: &Query, units: &[Unit]) -> Scored {
         abstain: q.abstain,
         top_score: units.first().map(|u| u.score).unwrap_or(f64::NEG_INFINITY),
         at,
+        budget: BUDGETS
+            .iter()
+            .map(|&b| {
+                let mut used = 0;
+                let mut found = HashSet::new();
+                for u in units {
+                    used += u.tokens;
+                    if used > b {
+                        break;
+                    }
+                    if ev.contains(u.session.as_str()) {
+                        found.insert(u.session.as_str());
+                    }
+                }
+                AtBudget {
+                    recall_any: f64::from(u8::from(!found.is_empty())),
+                    recall_all: f64::from(u8::from(!ev.is_empty() && found.len() == ev.len())),
+                }
+            })
+            .collect(),
     }
 }
 
@@ -81,6 +111,7 @@ pub fn score(q: &Query, units: &[Unit]) -> Scored {
 pub struct Summary {
     pub questions: usize,
     pub at: BTreeMap<usize, AtK>,
+    pub budget: BTreeMap<usize, AtBudget>,
 }
 
 fn mean(rows: &[&Scored]) -> Summary {
@@ -100,7 +131,18 @@ fn mean(rows: &[&Scored]) -> Summary {
             (k, a)
         })
         .collect();
-    Summary { questions: rows.len(), at }
+    let budget = BUDGETS
+        .iter()
+        .enumerate()
+        .map(|(i, &b)| {
+            let a = AtBudget {
+                recall_any: rows.iter().map(|r| r.budget[i].recall_any).sum::<f64>() / n,
+                recall_all: rows.iter().map(|r| r.budget[i].recall_all).sum::<f64>() / n,
+            };
+            (b, a)
+        })
+        .collect();
+    Summary { questions: rows.len(), at, budget }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -176,6 +218,8 @@ mod tests {
         assert_eq!(s.at[1].recall_all, 1.0);
         assert!((s.at[1].ndcg - 1.0).abs() < 1e-9);
         assert_eq!(s.at[1].tokens, 30.0);
+        let s = score(&q(&["a", "b"]), &[u("a"), u("c"), u("b")]);
+        assert_eq!(s.budget[0].recall_all, 1.0, "30 tokens fit in 1000");
     }
 
     #[test]

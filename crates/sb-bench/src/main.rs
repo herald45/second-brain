@@ -11,7 +11,7 @@ mod metrics;
 mod systems;
 
 use anyhow::{Context, Result, bail};
-use metrics::{KS, SystemReport};
+use metrics::{BUDGETS, KS, SystemReport};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -158,9 +158,23 @@ fn markdown(ds: &dataset::Dataset, full_ctx: f64, reports: &[SystemReport]) -> S
             r.abstention_auroc.map(f).unwrap_or_else(|| "–".into()),
         ));
     }
+    s.push_str("\nAt a fixed token budget (units taken in rank order while they fit):\n\n| system | any@1k | all@1k | any@4k | all@4k | any@16k | all@16k |\n|---|---|---|---|---|---|---|\n");
+    for r in reports {
+        let b = |t: usize| &r.overall.budget[&t];
+        s.push_str(&format!(
+            "| {} | {} | {} | {} | {} | {} | {} |\n",
+            r.system,
+            f(b(1000).recall_any),
+            f(b(1000).recall_all),
+            f(b(4000).recall_any),
+            f(b(4000).recall_all),
+            f(b(16000).recall_any),
+            f(b(16000).recall_all),
+        ));
+    }
     let cats: Vec<&String> = reports.first().map(|r| r.by_category.keys().collect()).unwrap_or_default();
     if cats.len() > 1 {
-        s.push_str("\nRecall all@5 by question category:\n\n| category | n |");
+        s.push_str("\nRecall all within 4k tokens, by question category:\n\n| category | n |");
         for r in reports {
             s.push_str(&format!(" {} |", r.system));
         }
@@ -169,11 +183,11 @@ fn markdown(ds: &dataset::Dataset, full_ctx: f64, reports: &[SystemReport]) -> S
             let n = reports[0].by_category[c].questions;
             s.push_str(&format!("| {c} | {n} |"));
             for r in reports {
-                s.push_str(&format!(" {} |", f(r.by_category[c].at[&5].recall_all)));
+                s.push_str(&format!(" {} |", f(r.by_category[c].budget[&4000].recall_all)));
             }
             s.push('\n');
         }
     }
-    debug_assert!(KS.contains(&5) && KS.contains(&10));
+    debug_assert!(KS.contains(&5) && KS.contains(&10) && BUDGETS == [1000, 4000, 16000]);
     s
 }
