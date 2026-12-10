@@ -13,7 +13,6 @@ Object.assign(STRINGS.fr, {
 const TYPES_EXAMPLE = `[[types]]
 name = "book"
 describe = "A book read or to read."
-prefix = "Book:"          # Book: Dune | author: Frank Herbert | rating: 5
 fields = [
   { name = "author" },
   { name = "rating", type = "number", min = 1, max = 5 },
@@ -58,10 +57,10 @@ views.collections = async (params) => {
       : `<div class="empty">${esc(t("noItems"))}</div>`;
   };
   main().innerHTML = `
-  <div class="page-head"><div><h1>${esc(t("collections"))}</h1><div class="sub">${esc(current.describe || current.plural)}${current.prefix ? ` · <code>${esc(current.prefix)} …</code>` : ""}</div></div>
+  <div class="page-head"><div><h1>${esc(t("collections"))}</h1><div class="sub">${esc(current.describe || current.plural)}</div></div>
     <input class="input" id="coll-filter" placeholder="${esc(t("filter"))}" style="width:240px"></div>
-  <div class="seg coll-tabs">${types.map((x) => `<button class="${x.name === current.name ? "on" : ""}" data-type="${esc(x.name)}">${esc(x.plural)} <span class="count">${x.count}</span></button>`).join("")}</div>
-  <section class="sec" id="coll-table" style="margin-top:20px;overflow:auto"></section>`;
+  <div class="seg coll-tabs" style="align-self:flex-start;flex:none">${types.map((x) => `<button class="${x.name === current.name ? "on" : ""}" data-type="${esc(x.name)}">${esc(x.plural)} <span class="count">${x.count}</span></button>`).join("")}</div>
+  <section class="sec scroll" id="coll-table" style="margin-top:20px"></section>`;
   render();
   $$(".coll-tabs button").forEach((b) => (b.onclick = () => (location.hash = `#/collections?type=${encodeURIComponent(b.dataset.type)}`)));
   $("#coll-filter").oninput = (e) => { filter = e.target.value.toLowerCase(); render(); };

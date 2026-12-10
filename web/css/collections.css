@@ -1,11 +1,12 @@
 /* Collections */
 .ico-collections { --m: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='3' width='7' height='7' rx='1.5'/%3E%3Crect x='14' y='3' width='7' height='7' rx='1.5'/%3E%3Crect x='3' y='14' width='7' height='7' rx='1.5'/%3E%3Crect x='14' y='14' width='7' height='7' rx='1.5'/%3E%3C/svg%3E"); }
 .coll-tabs { flex-wrap: wrap; }
-.coll-tabs .count { color: var(--muted); font-size: 12px; margin-left: 4px; }
+.coll-tabs .count { color: var(--faint); font-size: 12px; margin-left: 4px; }
 table.coll th[data-sort] { cursor: pointer; user-select: none; }
 table.coll th.sorted { color: var(--text); }
 table.coll tbody tr { cursor: pointer; }
-table.coll tbody tr:hover { background: var(--surface-2); }
-table.coll td.t { font-weight: 550; }
-table.coll td.meta { color: var(--muted); font-size: 12px; }
-.types-example { background: var(--surface-2); padding: 14px; border-radius: var(--radius-sm); overflow: auto; }
+table.coll tbody tr:hover { background: var(--hover); }
+table.coll td.t { font-weight: 500; }
+table.coll td.meta { color: var(--muted); font-size: 12.5px; }
+.types-example { background: var(--surface-2); padding: 14px; border-radius: var(--radius-sm); white-space: pre-wrap; overflow-wrap: anywhere; }
+table.coll td { overflow-wrap: anywhere; }
