@@ -2368,6 +2368,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "sb-bench"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "rusqlite",
+ "sb-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "sb-core"
 version = "0.1.0"
 dependencies = [

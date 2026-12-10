@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/sb-core"]
+members = ["crates/sb-core", "crates/sb-bench"]
 resolver = "3"
 
 [workspace.dependencies]

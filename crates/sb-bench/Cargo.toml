@@ -1,0 +1,18 @@
+[package]
+name = "sb-bench"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Reproducible retrieval benchmark for the Second Brain memory engine"
+license = "MIT OR Apache-2.0"
+authors = ["Jonathan"]
+publish = false
+
+[dependencies]
+sb-core = { path = "../sb-core" }
+anyhow.workspace = true
+chrono.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true

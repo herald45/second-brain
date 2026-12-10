@@ -27,3 +27,6 @@ google_client.json
 google_token.json
 *.pem
 *.key
+
+# Benchmark datasets (downloaded by scripts/bench-data.sh, never committed)
+/bench/data/
