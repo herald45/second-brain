@@ -9,25 +9,41 @@ minor versions).
 
 ### Added
 
-- `sb web`: a local web UI (today, journal editor with save & analyze, tasks,
-  knowledge tree, interactive graph, activity, history, Ctrl-K search and ask).
+- `sb web`: a local web UI (today with deadlines, to-do and calendar,
+  journal editor with save & analyze, tasks as a list or a drag-and-drop board
+  by day / week / month, knowledge tree, interactive graph, collections, activity),
+  light and dark, keyboard-first (`Ctrl K` command menu, `c` new task, `e` new
+  event, `p` plan the week, `g` + letter to switch views, `?` for shortcuts, undo
+  from toasts and `Ctrl Z`). Deadlines are set in one click or by dropping a task
+  on a calendar day; events are added, edited and removed from the day's schedule (kept
+  locally when Google is not connected). A Calendar page shows a day,
+  a week or a month (06:00-23:00 by default, range kept per browser): drag events and
+  work sessions to another time or day, resize them, drag on a free slot to create an
+  event, drop a task on a day to set its deadline.
+  The journal saves itself as you type and offers three text layouts.
 - `sb-core` library crate: the engine without UI or integrations, with a
   runnable example and `Provider::custom` to plug any model.
 - `[taxonomy]` configuration: your own example domains, a description of the
   writer and extra extraction rules.
 - `scripts/demo.sh` and a neutral example week of journals.
 - Declared item types: `[[types]]` in config.toml adds books, recipes, clients…
-  with typed fields, filled by the model or an explicit prefix, validated by
-  Rust, stored with provenance and undo, shown as notes in `items/`, in the
+  with typed fields, filled by the model, validated by Rust, stored with provenance and undo, shown as notes in `items/`, in the
   graph, `sb items`, `/v1/types` and `/v1/items`, and the web Collections page.
 - Three-way Git synchronization for Markdown journals, with merge review.
 - Authenticated Android API for journal analysis, graph, activity, tasks,
   agenda, knowledge, and history. Analysis jobs survive service restarts.
-- Optional daemon mode that defers model calls while keeping journal sync and
-  deterministic extraction active.
+- Optional daemon mode that defers model calls while keeping journal sync active.
+- Quick add and date hints understand common French dates ("demain", "avant
+  vendredi", "dans 3 jours", "le 20 novembre").
 
 ### Changed
 
+- Notes have no syntax any more: write, dictate or paste plain text and the model
+  reads all of it. Checkboxes, `~2h`, `!!`, `+project`, `TIL:` / `Idea:` /
+  `Decision:` prefixes, type prefixes and the offline heuristic extractor are
+  gone; without a model, new text waits for the next analysis. Quick add keeps a
+  title and an optional date. `[ingest] min_block_words` and `[[types]] prefix`
+  are ignored if still present.
 - The repository is a Cargo workspace (`crates/sb-core` + the `sb` app).
 - Extraction prompt examples are neutral instead of student and security themed.
 - Text written to Google follows the content language; API messages are English.
