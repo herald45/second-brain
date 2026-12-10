@@ -23,6 +23,26 @@ Source : `audit3.md`. Référence de départ : `080f318` + WIP commité par l'au
 
 Chaque ajout est comparé à l'alternative la plus simple citée dans son lot. Il n'est gardé que si le gain mesuré dépasse le bruit (graine fixe, mêmes questions) et justifie son coût en appels, en tokens et en lignes de code.
 
+## Mesures de référence (L1, 2026-12-10)
+
+`bench/results/`, hors ligne, sans modèle. Comparaison à budget de tokens égal : à k égal, un système qui renvoie des sessions entières paraît meilleur parce qu'il consomme 10 à 40 fois plus de tokens.
+
+| LongMemEval-S, 470 questions | all@1k | all@4k | all@16k |
+| --- | --- | --- | --- |
+| existant (blocs-paragraphes, BM25) | **0.838** | **0.955** | **0.998** |
+| BM25 tours bruts | 0.666 | 0.870 | 0.970 |
+| BM25 sessions | 0.045 | 0.245 | 0.830 |
+| hybride RRF | 0.657 | 0.845 | 0.970 |
+| récence (contexte complet = 123k tokens) | 0 | 0.015 | 0.057 |
+
+- **Granularité.** L'unité « bloc » du moteur (paragraphe) est le meilleur grain de preuve. Avec 4 000 tokens, elle retrouve toutes les preuves dans 95,5 % des cas, contre 123 000 tokens pour le contexte complet. L'écart avec les tours bruts est surtout net sur *multi-session* (0.89 contre 0.74) et *temporal-reasoning* (0.95 contre 0.80). On garde le bloc comme unité de preuve.
+- **Hybride RRF** : ne bat pas son meilleur membre. Rejeté.
+- **H3 (tokenisation).** Sur l'anglais, ni « sans stemmer » ni « trigrammes » ne gagnent. Sur le français, rien n'est tranché : la suite locale est trop petite. Il faut un jeu FR plus grand avant de changer l'index.
+- **Petite mémoire.** Dans la suite locale (456 tokens au total), la recherche lexicale rate 23 % des questions : aucun mot commun, questions dans l'autre langue, mises à jour, corrections. Tout envoyer fait 100 % pour un coût dérisoire. Il faut donc, en L3, envoyer toute la mémoire quand elle tient dans le budget, avant de rechercher.
+- **H2 (abstention).** L'AUROC du meilleur score BM25 vaut 0,68 à 0,71 sur LongMemEval et moins de 0,5 sur LoCoMo, dont les questions adverses reprennent le vocabulaire du corpus. Un seuil lexical ne suffit pas pour s'abstenir. Il faudra une vérification de couverture de la question par les preuves (L3), mesurée contre ce seuil.
+- **LoCoMo** est saturé à 4 000 tokens (≥ 0,99 partout) : seul le budget de 1 000 tokens départage les systèmes.
+- **H1** reste ouverte : le système « faits » n'est pas encore mesuré, faute de cache d'extraction par bloc (L4).
+
 ## Lots
 
 ### L0 — Coûts désactivés par défaut (petit, réversible)
