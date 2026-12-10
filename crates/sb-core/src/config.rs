@@ -94,6 +94,10 @@ pub struct BudgetConfig {
     /// Token budget for `ask` context sections.
     pub profile_tokens: usize,
     pub ops_tokens: usize,
+    /// Evidence `ask` gives the model when the memory is too large to send whole:
+    /// search results in rank order until this many tokens. On LongMemEval, answers
+    /// are right 50% of the time with 800 tokens, 71% with 4k, 84% with 16k (the
+    /// same as with the annotated evidence alone); see bench/results/answers-*.
     pub memory_tokens: usize,
     /// When every journal block fits in this many tokens, `ask` sends them all
     /// instead of searching (0 = always search). The benchmark's small-memory suite
@@ -109,13 +113,13 @@ impl Default for BudgetConfig {
     fn default() -> Self {
         BudgetConfig {
             max_calls_per_day: 40,
-            max_input_tokens_per_day: 200_000,
+            max_input_tokens_per_day: 400_000,
             max_batch_tokens: 12000,
             max_batch_blocks: 300,
             profile_tokens: 200,
             ops_tokens: 400,
-            memory_tokens: 800,
-            whole_memory_tokens: 4000,
+            memory_tokens: 16000,
+            whole_memory_tokens: 16000,
             knowledge_map_tokens: 2500,
             connect_map_tokens: 8000,
         }
@@ -439,11 +443,13 @@ max_retries = 1
 
 [budget]
 max_calls_per_day = 40
-max_input_tokens_per_day = 200000
+max_input_tokens_per_day = 400000
 # A whole day's note is read in one call so the model sees full context.
 max_batch_tokens = 12000
-# `sb ask` sends every journal block while they fit in this many tokens, then searches.
-whole_memory_tokens = 4000
+# `sb ask` sends every journal block while they fit in this many tokens; beyond,
+# it sends the best search results within memory_tokens (measured: bench/README.md).
+whole_memory_tokens = 16000
+memory_tokens = 16000
 
 [ingest]
 llm_extraction = true

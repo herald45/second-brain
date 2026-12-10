@@ -143,7 +143,8 @@ pub fn ops_context(brain: &Brain, budget: usize) -> Result<String> {
 }
 
 pub fn memory_context(brain: &Brain, query: &str, budget: usize) -> Result<(String, Vec<String>)> {
-    let hits = search(brain, query, 12, Some(&["memory", "journal"]))?;
+    // Enough hits to fill the budget (a short memory line is ~25 tokens).
+    let hits = search(brain, query, (budget / 25).clamp(12, 500), Some(&["memory", "journal"]))?;
     let mut sources = vec![];
     let lines: Vec<String> = hits
         .iter()
@@ -151,7 +152,7 @@ pub fn memory_context(brain: &Brain, query: &str, budget: usize) -> Result<(Stri
             let src = h.source.clone().unwrap_or_default();
             sources.push(src.clone());
             let date = h.date.as_deref().map(|d| format!("{d} · ")).unwrap_or_default();
-            format!("- [{date}{}] {} ({src})", h.title, truncate_chars(&h.body, 300))
+            format!("- [{date}{}] {} ({src})", h.title, truncate_chars(&h.body, 4000))
         })
         .collect();
     let packed = pack(lines, budget);
