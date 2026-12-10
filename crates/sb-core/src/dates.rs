@@ -52,6 +52,13 @@ fn weekday(w: &str, original: &str, has_prefix: bool) -> Option<Weekday> {
         "friday" => Some(Weekday::Fri),
         "saturday" => Some(Weekday::Sat),
         "sunday" => Some(Weekday::Sun),
+        "lundi" => Some(Weekday::Mon),
+        "mardi" => Some(Weekday::Tue),
+        "mercredi" => Some(Weekday::Wed),
+        "jeudi" => Some(Weekday::Thu),
+        "vendredi" => Some(Weekday::Fri),
+        "samedi" => Some(Weekday::Sat),
+        "dimanche" => Some(Weekday::Sun),
         _ => None,
     };
     if full.is_some() {
@@ -76,6 +83,23 @@ fn weekday(w: &str, original: &str, has_prefix: bool) -> Option<Weekday> {
 }
 
 fn month(w: &str) -> Option<u32> {
+    const FR: [&str; 12] = [
+        "janvier",
+        "février",
+        "mars",
+        "avril",
+        "mai",
+        "juin",
+        "juillet",
+        "août",
+        "septembre",
+        "octobre",
+        "novembre",
+        "décembre",
+    ];
+    if let Some(i) = FR.iter().position(|m| *m == w) {
+        return Some(i as u32 + 1);
+    }
     const M: [&str; 12] = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
     if w.len() < 3 {
         return None;
@@ -100,7 +124,12 @@ fn month(w: &str) -> Option<u32> {
 }
 
 fn day_number(w: &str) -> Option<u32> {
-    let digits = w.trim_end_matches("st").trim_end_matches("nd").trim_end_matches("rd").trim_end_matches("th");
+    let digits = w
+        .trim_end_matches("st")
+        .trim_end_matches("nd")
+        .trim_end_matches("rd")
+        .trim_end_matches("th")
+        .trim_end_matches("er");
     let n: u32 = digits.parse().ok()?;
     (1..=31).contains(&n).then_some(n)
 }
@@ -113,6 +142,9 @@ fn small_number(w: &str) -> Option<i64> {
     WORDS.iter().position(|x| *x == w).map(|i| i as i64).or(match w {
         "a" | "an" => Some(1),
         "couple" => Some(2),
+        "un" | "une" => Some(1),
+        "deux" => Some(2),
+        "trois" => Some(3),
         _ => None,
     })
 }
@@ -136,8 +168,10 @@ fn month_day(today: NaiveDate, m: u32, d: u32, year: Option<i32>) -> Option<Naiv
     if this < today - Duration::days(60) { NaiveDate::from_ymd_opt(today.year() + 1, m, d) } else { Some(this) }
 }
 
-const PREFIXES: &[&str] =
-    &["by", "before", "on", "until", "till", "due", "next", "this", "coming", "last", "in", "for"];
+const PREFIXES: &[&str] = &[
+    "by", "before", "on", "until", "till", "due", "next", "this", "coming", "last", "in", "for", // English
+    "avant", "pour", "le", // French: "avant vendredi", "pour lundi", "le 20 novembre"
+];
 
 pub fn find_dates(text: &str, today: NaiveDate) -> Vec<DateMatch> {
     let toks = tokenize(text);
@@ -151,8 +185,16 @@ pub fn find_dates(text: &str, today: NaiveDate) -> Vec<DateMatch> {
 
         if let Ok(d) = NaiveDate::parse_from_str(w, "%Y-%m-%d") {
             hit = Some((d, i));
-        } else if w == "today" || w == "tonight" {
-            hit = Some((today, i));
+        } else if w == "today"
+            || w == "tonight"
+            || (w == "aujourd" && toks.get(i + 1).is_some_and(|t| t.lower == "hui"))
+        {
+            let last = if w == "aujourd" { i + 1 } else { i };
+            hit = Some((today, last));
+        } else if w == "demain" {
+            hit = Some((today + Duration::days(1), i));
+        } else if w == "après-demain" {
+            hit = Some((today + Duration::days(2), i));
         } else if w == "tomorrow" {
             hit = Some((today + Duration::days(1), i));
         } else if w == "yesterday" {
@@ -175,6 +217,15 @@ pub fn find_dates(text: &str, today: NaiveDate) -> Vec<DateMatch> {
             if toks.get(j).is_some_and(|t| t.lower == "week") {
                 let d = if today.weekday() == Weekday::Sun { today } else { next_weekday(today, Weekday::Sun) };
                 hit = Some((d, j));
+            }
+        } else if w == "dans" {
+            // "dans 3 jours", "dans deux semaines"
+            if let Some(n) = toks.get(i + 1).and_then(|t| small_number(&t.lower)) {
+                match toks.get(i + 2).map(|t| t.lower.as_str()) {
+                    Some("jour") | Some("jours") => hit = Some((today + Duration::days(n), i + 2)),
+                    Some("semaine") | Some("semaines") => hit = Some((today + Duration::days(7 * n), i + 2)),
+                    _ => {}
+                }
             }
         } else if w == "in" {
             let mut j = i + 1;
@@ -212,9 +263,9 @@ pub fn find_dates(text: &str, today: NaiveDate) -> Vec<DateMatch> {
 
         if let Some((mut date, last)) = hit {
             let mut first = i;
-            if w != "in" && w != "end" && has_prefix && prev != Some("for") {
+            if w != "in" && w != "dans" && w != "end" && has_prefix && prev != Some("for") {
                 first = i - 1;
-                if prev == Some("before") {
+                if prev == Some("before") || prev == Some("avant") {
                     date -= Duration::days(1);
                 }
                 // "by next Friday", "before this Sunday"
@@ -263,6 +314,21 @@ mod tests {
         assert_eq!(first("this Saturday"), today());
         assert_eq!(first("last Monday"), NaiveDate::from_ymd_opt(2026, 11, 2).unwrap());
         assert_eq!(first("before next Friday"), NaiveDate::from_ymd_opt(2026, 11, 12).unwrap());
+    }
+
+    #[test]
+    fn french() {
+        assert_eq!(first("appeler Sam demain"), NaiveDate::from_ymd_opt(2026, 11, 8).unwrap());
+        assert_eq!(first("rendre le rapport aujourd'hui"), today());
+        assert_eq!(first("après-demain"), NaiveDate::from_ymd_opt(2026, 11, 9).unwrap());
+        assert_eq!(first("pour vendredi"), NaiveDate::from_ymd_opt(2026, 11, 13).unwrap());
+        assert_eq!(first("avant dimanche"), today());
+        assert_eq!(first("dans 3 jours"), NaiveDate::from_ymd_opt(2026, 11, 10).unwrap());
+        assert_eq!(first("dans deux semaines"), NaiveDate::from_ymd_opt(2026, 11, 21).unwrap());
+        assert_eq!(first("le 20 novembre"), NaiveDate::from_ymd_opt(2026, 11, 20).unwrap());
+        assert_eq!(first("1er décembre"), NaiveDate::from_ymd_opt(2026, 12, 1).unwrap());
+        let m = &find_dates("payer le loyer avant vendredi", today())[0];
+        assert_eq!(m.phrase, "avant vendredi");
     }
 
     #[test]
