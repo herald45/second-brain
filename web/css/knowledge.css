@@ -1,15 +1,46 @@
-/* Knowledge */
-.split { display: grid; grid-template-columns: 320px 1fr; gap: 20px; align-items: start; }
-.tree-col { position: sticky; top: 0; max-height: calc(100vh - 140px); overflow: auto; padding: 12px 10px; }
-.note-col { padding: 28px 36px; min-height: 60vh; }
-@media (max-width: 1000px) { .note-col { padding: 20px; } }
-@media (max-width: 1000px) { .split { grid-template-columns: 1fr; } }
+/* Knowledge: the tree on the left, the note on a raised page. */
+.split { display: grid; grid-template-columns: 300px 1fr; gap: 40px; min-height: 0; }
+.tree-col { overflow-y: auto; overflow-x: hidden; min-height: 0; margin-left: -8px; padding-right: 4px; }
+.note-col { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 32px 40px; overflow-y: auto; overflow-x: hidden; min-height: 0; }
+@media (max-width: 1000px) { .split { grid-template-columns: 1fr; } .note-col { padding: 22px; } .tree-col { position: static; max-height: none; } }
 .tree { list-style: none; margin: 0; padding: 0; }
-.tree ul { list-style: none; margin: 0 0 4px 14px; padding: 0 0 0 10px; border-left: 1px solid var(--border); }
-.tree .node { display: flex; align-items: center; gap: 8px; padding: 5px 8px; border-radius: 8px; cursor: pointer; color: var(--text-2); }
-.tree .node:hover { background: var(--chip); color: var(--text); }
-.tree .node.sel { background: var(--chip); color: var(--text); font-weight: 600; }
-.tree .node .n { margin-left: auto; color: var(--muted); font-size: 12px; }
-.tree .area > .node { color: var(--text); font-weight: 600; }
-.k-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.tree ul { list-style: none; margin: 0 0 4px 15px; padding: 0 0 0 9px; border-left: 1px solid var(--border); }
+.tree .node { display: flex; align-items: center; gap: 9px; padding: 4px 8px; border-radius: var(--radius-sm); cursor: pointer; color: var(--text-2); font-size: 13.5px; }
+.tree .node > span:not(.k-dot):not(.n) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tree .node:hover { background: var(--hover); color: var(--text); }
+.tree .node.sel { background: var(--chip); color: var(--text); font-weight: 500; }
+.tree .node .n { margin-left: auto; color: var(--faint); font-size: 12px; font-variant-numeric: tabular-nums; }
+.tree .area > .node { color: var(--text); font-weight: 600; margin-top: 6px; }
+.k-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
 .sticky { position: sticky; top: 0; }
+
+/* A note: what it says in the middle, where it sits on the side.
+   The rail is quieter (smaller, muted, its own column) so it never reads as the note. */
+.note-head { margin: 0 0 22px; }
+.note-kind { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 12.5px; text-transform: capitalize; margin-bottom: 8px; }
+.note-head h1 { margin: 0; font-size: 22px; line-height: 1.25; font-weight: 600; letter-spacing: -.015em; }
+.note-crumb { margin-top: 6px; color: var(--muted); font-size: 13px; }
+.note-crumb .wl { color: var(--text-2); cursor: pointer; }
+.note-crumb .wl:hover { color: var(--accent-2); }
+.note-grid { display: grid; grid-template-columns: minmax(0, 1fr) 250px; gap: 40px; align-items: start; }
+.note-grid.solo { grid-template-columns: minmax(0, 1fr); }
+.note-body > :first-child { margin-top: 0; }
+.note-body h2 { font-size: 14px; color: var(--text-2); margin-top: 22px; }
+.note-rail { border-left: 1px solid var(--border); padding-left: 22px; font-size: 13px; color: var(--text-2); }
+.rail-sec + .rail-sec { margin-top: 24px; }
+.rail-sec h4 { margin: 0 0 8px; font-size: 12px; font-weight: 600; color: var(--muted); }
+.rail-sec ul { list-style: none; margin: 0; padding: 0; }
+.rail-sec li { padding: 4px 0; }
+.rail-sec .wl { color: var(--text); cursor: pointer; }
+.rail-sec .wl:hover { color: var(--accent-2); }
+.rail-sec .why { display: block; color: var(--muted); font-size: 12.5px; line-height: 1.45; margin-top: 1px; }
+.rail-sec .md { font-size: 13px; line-height: 1.55; }
+.rail-sec .md ul { padding-left: 0; list-style: none; }
+.md .wl.src { margin-left: 6px; padding: 0 6px; border: 1px solid var(--border); border-radius: 5px; color: var(--faint); font-size: 11.5px; text-decoration: none; white-space: nowrap; vertical-align: 1px; }
+.md .wl.src:hover { color: var(--text-2); border-color: var(--border-2, var(--border)); }
+@media (max-width: 1250px) {
+  .note-grid { grid-template-columns: minmax(0, 1fr); gap: 28px; }
+  .note-rail { border-left: 0; border-top: 1px solid var(--border); padding: 20px 0 0; }
+}
+.rail-sec .t { color: var(--text); }
+.rail-sec .md em { color: var(--muted); font-style: normal; font-size: 12.5px; }

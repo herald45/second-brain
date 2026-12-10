@@ -1,6 +1,75 @@
 // Knowledge: grand themes › themes › items, and the rendered note with wiki links.
 "use strict";
 
+Object.assign(STRINGS.en, {
+  railConnections: "Connections", railInTheme: "In this theme", railInArea: "In this area", railThemes: "Themes", railTasks: "Open tasks",
+});
+Object.assign(STRINGS.fr, {
+  railConnections: "Connexions", railInTheme: "Dans ce thème", railInArea: "Dans ce domaine", railThemes: "Thèmes", railTasks: "Tâches ouvertes",
+});
+
+// Generated sections that describe where a note sits, not what it says: shown apart.
+const RAIL = { "Connections": "railConnections", "In this theme": "railInTheme", "In this area": "railInArea", "Themes": "railThemes", "Open tasks & deadlines": "railTasks" };
+
+// Split a note into what it says (title, body) and its context (kind, theme, side sections).
+function splitNote(content) {
+  const fm = content.match(/^---\n([\s\S]*?)\n---\n?/);
+  const kind = fm?.[1].match(/^type:\s*(\S+)/m)?.[1] || "";
+  let title = "", crumb = "", section = null;
+  const body = [], rail = [];
+  for (const line of content.slice(fm ? fm[0].length : 0).split("\n")) {
+    let m;
+    if (!title && (m = line.match(/^# (.*)$/))) { title = m[1]; continue; }
+    if ((m = line.match(/^\*\*Theme:\*\*\s*(.*)$/))) { crumb = m[1]; continue; }
+    if ((m = line.match(/^## (.*)$/))) {
+      section = RAIL[m[1]] ? { key: RAIL[m[1]], lines: [] } : null;
+      if (section) { rail.push(section); continue; }
+    }
+    (section ? section.lines : body).push(line);
+  }
+  return { kind, title, crumb, body: body.join("\n"), rail };
+}
+
+// A side list: "- [[Name]] - why" becomes the link with its reason underneath; one row per name.
+function railHtml(sec) {
+  const seen = new Map();
+  const rest = [], tasks = [];
+  for (const line of sec.lines) {
+    const m = line.match(/^- \[\[([^\]|]+)\]\](?: - (.*))?$/);
+    const task = line.match(/^- \S+ (.*?)(?: - due (\d{4}-\d{2}-\d{2}))? `#t\d+`$/);
+    if (m) { if (!seen.get(m[1])) seen.set(m[1], m[2] || ""); }
+    else if (task) tasks.push(`<li><span class="t">${esc(task[1])}</span>${task[2] ? `<span class="why">${esc(fmtDate(task[2], { day: "numeric", month: "short" }))}</span>` : ""}</li>`);
+    else if (line.trim()) rest.push(line);
+  }
+  const links = [...seen].map(([name, why]) => `<li><span class="wl" data-wl="${esc(name)}">${esc(name)}</span>${why ? `<span class="why">${esc(why)}</span>` : ""}</li>`).join("") + tasks.join("");
+  return `<section class="rail-sec"><h4>${esc(t(sec.key))}</h4>${links ? `<ul>${links}</ul>` : ""}${rest.length ? `<div class="md">${md(rest.join("\n"))}</div>` : ""}</section>`;
+}
+
+function noteHtml(content) {
+  const n = splitNote(content);
+  const head = n.title ? `<header class="note-head">
+      ${n.kind ? `<div class="note-kind"><span class="k-dot" style="background:${kindColor(n.kind)}"></span>${esc(n.kind)}</div>` : ""}
+      <h1>${inline(esc(n.title))}</h1>
+      ${n.crumb ? `<div class="note-crumb">${inline(esc(n.crumb))}</div>` : ""}
+    </header>` : "";
+  return `${head}<div class="note-grid ${n.rail.length ? "" : "solo"}">
+    <div class="md note-body">${md(n.body)}</div>
+    ${n.rail.length ? `<aside class="note-rail">${n.rail.map(railHtml).join("")}</aside>` : ""}
+  </div>`;
+}
+
+// "… - [[2026-12-06]]" at the end of a line is where it was written: a small date tag.
+function tagSources(root) {
+  for (const wl of root.querySelectorAll(".note-body li > .wl, .note-body p > .wl")) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(wl.dataset.wl) || wl.nextSibling?.textContent?.trim()) continue;
+    const before = wl.previousSibling;
+    if (before?.nodeType === 3) before.textContent = before.textContent.replace(/\s+-\s*$/, "");
+    wl.classList.add("src");
+    wl.textContent = fmtDate(wl.dataset.wl, { day: "numeric", month: "short" });
+    wl.title = wl.dataset.wl;
+  }
+}
+
 views.knowledge = async (params) => {
   main().innerHTML = skeleton();
   const [{ themes }, { notes }] = await Promise.all([api.get("themes"), api.get("notes")]);
@@ -40,7 +109,8 @@ views.knowledge = async (params) => {
     $$("#k-tree .node").forEach((n) => n.classList.toggle("sel", n.dataset.path === path));
     try {
       const note = await api.get("note", { path });
-      $("#k-note").innerHTML = `<div class="md">${md(note.content)}</div>`;
+      $("#k-note").innerHTML = noteHtml(note.content);
+      tagSources($("#k-note"));
     } catch (err) { $("#k-note").innerHTML = `<div class="empty">${esc(err.message)}</div>`; }
   };
   $("#k-tree").addEventListener("click", (e) => {
