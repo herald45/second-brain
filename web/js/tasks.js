@@ -1,8 +1,8 @@
 // Task rows, the edit drawer and the add form (shared with Today), then the Tasks page.
 "use strict";
 
-Object.assign(STRINGS.en, { noProject: "No project", newTask: "New task" });
-Object.assign(STRINGS.fr, { noProject: "Sans projet", newTask: "Nouvelle tâche" });
+Object.assign(STRINGS.en, { addDue: "deadline", noProject: "No project", newTask: "New task", estimateShort: "Estimate", completed: "Completed" });
+Object.assign(STRINGS.fr, { addDue: "échéance", noProject: "Sans projet", newTask: "Nouvelle tâche", estimateShort: "Estimation", completed: "Terminée" });
 
 // ---------------------------------------------------------------- task helpers
 function dueChip(due) {
@@ -13,15 +13,22 @@ function dueChip(due) {
   if (n === 1) return `<span class="chip warn">${esc(t("tomorrow"))}</span>`;
   return `<span class="chip ${n <= 3 ? "warn" : ""}">${esc(t("inDays", { n }))}</span>`;
 }
-function taskRow(task, { compact = false } = {}) {
+// One line per task. `due: false` drops the date when the context already says it
+// (a day heading); `cols: true` lays the meta out in fixed columns for the full list.
+// The deadline is one click away: the date opens the picker, and a task without one
+// shows "+ date" on hover. Rows can be dragged onto a calendar day.
+function taskRow(task, { due = true, project = true, cols = false } = {}) {
   const done = task.status === "done";
-  return `<li class="task ${done ? "done" : ""}" data-id="${task.id}">
+  const when = done ? (task.completed_at ? `<span class="chip">${esc(fmtDate(task.completed_at.slice(0, 10), { day: "numeric", month: "short" }))}</span>` : "")
+    : task.due ? `<span class="set-due" data-act="due" title="${esc(t("due"))}">${dueChip(task.due)}</span>`
+    : `<button class="add-due" data-act="due">+ ${esc(t("addDue"))}</button>`;
+  const meta = cols
+    ? `<span class="c-proj">${task.project ? esc(task.project) : ""}</span><span class="c-est">${task.estimate_min ? `~${fmtMin(task.estimate_min)}` : ""}</span><span class="c-due">${when}</span>`
+    : `${project && task.project ? `<span class="chip proj">${esc(task.project)}</span>` : ""}${due || !task.due ? when : ""}`;
+  return `<li class="task ${done ? "done" : ""} ${cols ? "cols" : ""}" data-id="${task.id}" draggable="${!done}">
     <span class="prio p${task.priority}" title="p${task.priority}"></span>
     <button class="check" data-act="toggle" title="${esc(done ? t("reopen") : t("done"))}">✓</button>
-    <span class="title" data-act="open">${esc(task.title)}</span>
-    ${dueChip(done ? null : task.due)}
-    ${task.estimate_min ? `<span class="chip">~${fmtMin(task.estimate_min)}</span>` : ""}
-    ${!compact && task.project ? `<span class="chip proj">${esc(task.project)}</span>` : ""}
+    <span class="title" data-act="open">${esc(task.title)}</span>${meta}
   </li>`;
 }
 function bindTasks(root, tasks, refresh) {
@@ -34,13 +41,22 @@ function bindTasks(root, tasks, refresh) {
       li.classList.toggle("done");
       try {
         await api.job("task_status", { id: task.id, version: task.version, status: task.status === "done" ? "open" : "done" });
-        if (task.status !== "done") toast(t("taskDone"), "ok");
+        if (task.status !== "done") toast(t("taskDone"), "ok", { label: t("undo"), run: () => undoLast("task_status") });
       } catch (err) { toast(err.message, "err"); }
       refresh();
     } else if (act === "open") {
       openTask(task, refresh);
+    } else if (act === "due") {
+      datePop(e.target.closest("[data-act]"), task.due, (d) => setDue(task, d));
     }
   });
+  root.addEventListener("dragstart", (e) => {
+    const li = e.target.closest(".task[data-id]"); if (!li) return;
+    e.dataTransfer.setData("text/sb-task", li.dataset.id);
+    e.dataTransfer.effectAllowed = "move";
+    li.classList.add("dragging");
+  });
+  root.addEventListener("dragend", (e) => e.target.closest?.(".task")?.classList.remove("dragging"));
 }
 function openTask(task, refresh) {
   const body = $("#drawer-body");
@@ -67,7 +83,7 @@ function openTask(task, refresh) {
     const est = $("#f-est").value;
     try {
       await api.job("task_edit", {
-        id: task.id, version: task.version, title: $("#f-title").value, due: $("#f-due").value || null,
+        id: task.id, version: task.version, title: $("#f-title").value, due: $("#f-due").value || (task.due ? "none" : null),
         priority: Number($("#f-pri").value), est: est === "" ? null : Number(est), project: $("#f-proj").value || null,
         notes: $("#f-notes").value,
       });
@@ -85,44 +101,116 @@ function openTask(task, refresh) {
   };
 }
 
-function addTaskForm(after) {
-  const form = document.createElement("form");
-  form.className = "add-task";
-  form.innerHTML = `<input class="input" name="text" placeholder="${esc(t("addTask"))}" autocomplete="off"><button class="btn">${esc(t("add"))}</button>`;
-  form.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const text = form.text.value.trim(); if (!text) return;
-    form.text.disabled = true;
-    try { await api.job("task_add", { text }); toast(t("taskAdded"), "ok"); form.text.value = ""; after(); }
-    catch (err) { toast(err.message, "err"); }
-    form.text.disabled = false; form.text.focus();
+
+
+Object.assign(STRINGS.en, {
+  listView: "List", boardView: "Board", day: "Today", week: "This week", month: "This month",
+  colMaybe: "Maybe", colTodo: "To do", colDone: "Done", dropHere: "Drop a task here",
+});
+Object.assign(STRINGS.fr, {
+  listView: "Liste", boardView: "Tableau", day: "Aujourd'hui", week: "Cette semaine", month: "Ce mois-ci",
+  colMaybe: "Peut-être", colTodo: "À faire", colDone: "Fait", dropHere: "Déposer une tâche ici",
+});
+
+// The board is the same tasks laid out by status, for one period: today, this week or
+// this month (by due date; late open tasks always stay in "To do").
+function periodRange(period) {
+  const now = parseDay(todayIso());
+  if (period === "day") return [todayIso(), todayIso()];
+  if (period === "week") { const mon = addDays(now, -((now.getDay() + 6) % 7)); return [isoDay(mon), isoDay(addDays(mon, 6))]; }
+  return [isoDay(new Date(now.getFullYear(), now.getMonth(), 1)), isoDay(new Date(now.getFullYear(), now.getMonth() + 1, 0))];
+}
+function boardColumns(all, period) {
+  const [from, to] = periodRange(period);
+  const within = (d) => d && d >= from && d <= to;
+  return [
+    { status: "proposed", name: t("colMaybe"), tasks: all.filter((x) => x.status === "proposed" && x.due && x.due <= to) },
+    { status: "open", name: t("colTodo"), tasks: all.filter((x) => x.status === "open" && x.due && x.due <= to) },
+    { status: "done", name: t("colDone"), tasks: all.filter((x) => x.status === "done" && (within(x.due) || within((x.completed_at || "").slice(0, 10)))) },
+  ];
+}
+function cardHtml(x) {
+  const done = x.status === "done";
+  return `<article class="kcard ${done ? "done" : ""}" draggable="true" data-id="${x.id}">
+    <div class="kt"><span class="prio-dot p${x.priority}"></span>${esc(x.title)}</div>
+    <div class="km">${dueChip(done ? null : x.due)}${x.estimate_min ? `<span class="chip">~${fmtMin(x.estimate_min)}</span>` : ""}${x.project ? `<span class="chip proj">${esc(x.project)}</span>` : ""}</div>
+  </article>`;
+}
+function bindBoard(root, all, refresh) {
+  const byId = new Map(all.map((x) => [String(x.id), x]));
+  let dragged = null;
+  root.addEventListener("dragstart", (e) => {
+    const c = e.target.closest(".kcard"); if (!c) return;
+    dragged = byId.get(c.dataset.id); c.classList.add("dragging");
+    e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", c.dataset.id);
   });
-  return form;
+  root.addEventListener("dragend", (e) => { e.target.closest?.(".kcard")?.classList.remove("dragging"); $$(".kcol.over", root).forEach((c) => c.classList.remove("over")); });
+  root.addEventListener("dragover", (e) => {
+    const col = e.target.closest(".kcol"); if (!col || !dragged) return;
+    e.preventDefault();
+    $$(".kcol.over", root).forEach((c) => c !== col && c.classList.remove("over"));
+    col.classList.add("over");
+  });
+  root.addEventListener("drop", async (e) => {
+    const col = e.target.closest(".kcol"); if (!col || !dragged) return;
+    e.preventDefault(); col.classList.remove("over");
+    const task = dragged; dragged = null;
+    if (task.status === col.dataset.status) return;
+    // Move the card right away; the server confirms, then the board redraws.
+    const card = $(`.kcard[data-id="${task.id}"]`, root);
+    $(".kcards", col).prepend(card); $(".kempty", col)?.remove();
+    try {
+      await api.job("task_status", { id: task.id, version: task.version, status: col.dataset.status });
+      if (col.dataset.status === "done") toast(t("taskDone"), "ok", { label: t("undo"), run: () => undoLast("task_status") });
+    } catch (err) { toast(err.message, "err"); }
+    refresh();
+  });
+  root.addEventListener("click", (e) => {
+    const c = e.target.closest(".kcard"); if (!c) return;
+    const task = byId.get(c.dataset.id); if (task) openTask(task, refresh);
+  });
 }
 
-
 views.tasks = async (params) => {
+  const mode = params.get("v") || localStorage.getItem("sb.tasksView") || "list";
+  localStorage.setItem("sb.tasksView", mode);
   const filter = params.get("f") || "open";
+  const period = params.get("p") || "week";
   main().innerHTML = skeleton();
-  const { tasks: all } = await api.get("tasks", filter === "open" ? { limit: 500 } : { all: 1, limit: 500 });
-  const list = filter === "done" ? all.filter((x) => x.status === "done").sort((a, b) => (b.completed_at || "").localeCompare(a.completed_at || ""))
-    : filter === "all" ? all : all.filter((x) => x.status === "open");
-  const groups = new Map();
-  for (const task of list) {
-    const k = task.project || "—";
-    if (!groups.has(k)) groups.set(k, []);
-    groups.get(k).push(task);
-  }
-  main().innerHTML = `
-  <div class="page-head"><div><h1>${esc(t("tasks"))} <span class="count">${list.length}</span></h1></div>
-    <div class="seg">${["open", "all", "done"].map((f) => `<button class="${f === filter ? "on" : ""}" data-f="${f}">${esc(t(f))}</button>`).join("")}</div></div>
-  <section class="sec" style="margin-bottom:20px"><h2>${esc(t("newTask"))}</h2><div id="tasks-add"></div></section>
-  <div class="task-groups" id="task-groups">
-    ${list.length ? [...groups].map(([k, v]) => `<section class="sec"><h2>${esc(k === "—" ? t("noProject") : k)} <span class="count">${v.length}</span></h2><ul class="tasks">${v.map((x) => taskRow(x, { compact: true })).join("")}</ul></section>`).join("") : `<div class="empty">${esc(t("noTask"))}</div>`}
-  </div>`;
-  $$(".seg button").forEach((b) => (b.onclick = () => (location.hash = `#/tasks?f=${b.dataset.f}`)));
+  const board = mode === "board";
+  const { tasks: all } = await api.get("tasks", !board && filter === "open" ? { limit: 500 } : { all: 1, limit: 500 });
+  const link = (k, v) => { const q = new URLSearchParams(params); q.set(k, v); return `#/tasks?${q}`; };
+  const seg = (k, cur, opts) => `<div class="seg">${opts.map(([v, label]) => `<a class="${v === cur ? "on" : ""}" href="${link(k, v)}">${esc(label)}</a>`).join("")}</div>`;
+  const head = (count) => `
+  <div class="page-head"><div><h1>${esc(t("tasks"))} <span class="count">${count}</span></h1></div>
+    <div class="row">
+      ${board ? seg("p", period, [["day", t("day")], ["week", t("week")], ["month", t("month")]]) : seg("f", filter, [["open", t("open")], ["all", t("all")], ["done", t("done")]])}
+      ${seg("v", mode, [["list", t("listView")], ["board", t("boardView")]])}
+      <button class="btn" id="new-task"><i class="ico ico-plus"></i>${esc(t("newTask"))}<kbd>C</kbd></button>
+    </div></div>`;
   const refresh = () => views.tasks(params);
-  bindTasks($("#task-groups"), list, refresh);
-  $("#tasks-add").append(addTaskForm(refresh));
-};
 
+  if (board) {
+    const cols = boardColumns(all, period);
+    main().innerHTML = `${head(cols.reduce((n, c) => n + c.tasks.length, 0))}
+    <div class="board" id="board">${cols.map((c) => `
+      <section class="kcol" data-status="${c.status}">
+        <h2><span class="kdot ${c.status}"></span>${esc(c.name)} <span class="count">${c.tasks.length}</span></h2>
+        <div class="kcards scroll">${c.tasks.map(cardHtml).join("") || `<div class="kempty">${esc(t("dropHere"))}</div>`}</div>
+      </section>`).join("")}
+    </div>`;
+    bindBoard($("#board"), all, refresh);
+  } else {
+    // One list, soonest deadline first; tasks without a date follow in priority order.
+    const byDue = (a, b) => (a.due || "9999").localeCompare(b.due || "9999") || a.priority - b.priority;
+    const list = filter === "done" ? all.filter((x) => x.status === "done").sort((a, b) => (b.completed_at || "").localeCompare(a.completed_at || ""))
+      : (filter === "all" ? all.filter((x) => x.status !== "cancelled") : all.filter((x) => x.status === "open")).sort(byDue);
+    main().innerHTML = `${head(list.length)}
+    <div class="task-list">
+      <div class="task-cols"><span></span><span>${esc(t("title"))}</span><span>${esc(t("project"))}</span><span>${esc(t("estimateShort"))}</span><span>${esc(filter === "done" ? t("completed") : t("due"))}</span></div>
+      <ul class="tasks scroll" id="task-list">${list.map((x) => taskRow(x, { cols: true })).join("") || `<li class="empty">${esc(t("noTask"))}</li>`}</ul>
+    </div>`;
+    bindTasks($("#task-list"), list, refresh);
+  }
+  $("#new-task").onclick = () => palette.open("task");
+};
