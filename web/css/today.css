@@ -1,23 +1,81 @@
-/* Today: two quiet columns of sections, no boxes */
-.lede { margin: 8px 0 0; color: var(--text-2); font-size: 15px; max-width: 72ch; }
-.today-grid { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 20px; align-items: start; }
-/* Wide screens: schedule and deadlines get their own column next to activity and synthesis. */
-@media (min-width: 1500px) {
-  .today-grid { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr); }
-  .today-grid .col.side { display: contents; }
-  .today-grid .col.side > .stack { display: flex; flex-direction: column; gap: 20px; min-width: 0; }
-}
-@media (max-width: 1100px) { .today-grid { grid-template-columns: 1fr; } }
-.today-grid .col, .today-grid .stack { display: flex; flex-direction: column; gap: 20px; min-width: 0; }
-.sec .heat { margin-top: 10px; }
+/* Today: one centred block, three equal columns read left to right. */
+.today { display: flex; flex-direction: column; width: min(100%, 1320px); margin: 0 auto; min-height: 0; }
+.today-head { flex: none; margin: 4px 0 30px; }
+.today-head h1 { margin: 0; font-size: 26px; line-height: 1.2; font-weight: 600; letter-spacing: -.02em; }
+.lede { margin: 6px 0 0; color: var(--muted); font-size: 14px; }
+.today-grid { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(280px, 330px); gap: 48px; min-height: 0; }
+.today-grid .col { display: flex; flex-direction: column; gap: 30px; min-height: 0; }
+.today-grid .sec.col { gap: 0; }
+.today-grid .sec.fill { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+.today-grid .tasks.scroll { flex: 1; }
+@media (max-width: 1100px) { .today-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } .today-grid > .col:last-child { display: none; } }
 
-/* Timeline */
+/* Deadlines: one sorted list; each row carries its own urgency.
+   late: red tag with an alert, the title in red · now (today): red tag with an alert ·
+   soon (within a week): amber tag · later: a plain date. */
+/* One width for every tag, so the dates line up in a column. */
+.when-tag { display: inline-flex; align-items: center; gap: 5px; flex: none; box-sizing: border-box; width: 108px; overflow: hidden; white-space: nowrap; font-size: 12.5px; font-weight: 500; font-variant-numeric: tabular-nums; padding: 2px 8px; border-radius: 6px; color: var(--muted); }
+.when-tag .ico { width: 13px; height: 13px; background: currentColor; }
+.when-tag.late { color: var(--due); background: color-mix(in srgb, var(--due) 14%, transparent); }
+.when-tag.now { color: var(--due); background: color-mix(in srgb, var(--due) 10%, transparent); }
+.when-tag.soon { color: var(--warn); background: color-mix(in srgb, var(--warn) 12%, transparent); }
+.task.dl.late .title { color: var(--due); }
+
+/* Month calendar */
+.cal-nav { display: flex; gap: 2px; }
+.cal-nav .ghost { font-size: 16px; line-height: 1; padding: 2px 8px; }
+.cal { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; text-align: center; }
+.cal .h { font-size: 11.5px; color: var(--faint); padding: 2px 0 6px; text-transform: capitalize; }
+.cal .d {
+  position: relative; border: 0; background: transparent; color: var(--text-2); font-size: 12.5px; font-variant-numeric: tabular-nums;
+  height: 32px; border-radius: 7px; transition: background-color var(--t-ui), color var(--t-ui);
+}
+.cal .d:hover { background: var(--hover); color: var(--text); }
+.cal .d.out { color: var(--faint); }
+.cal .d.now { color: var(--accent-2); font-weight: 600; }
+.cal .d.sel { background: var(--accent); color: #fff; font-weight: 600; }
+.cal .d i { position: absolute; left: 50%; bottom: 4px; width: 4px; height: 4px; margin-left: -2px; border-radius: 50%; }
+/* Dots: grey = something scheduled, green = a work session, blue = a deadline later on,
+   amber = a deadline this week, red = due today or late. A deadline wins over the rest. */
+.cal .d i.ev { background: var(--muted); }
+.cal .d i.work { background: var(--ok); }
+.cal .d i.later { background: var(--accent); }
+.cal .d i.soon { background: var(--warn); }
+.cal .d i.late, .cal .d i.now { background: var(--due); }
+.cal .d.sel i { background: #fff; }
+
+/* The selected day */
 .timeline { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
-.timeline li { display: grid; grid-template-columns: 96px 1fr; gap: 12px; align-items: baseline; padding: 5px 0; }
+.timeline li { display: grid; grid-template-columns: 56px 1fr; gap: 12px; align-items: baseline; padding: 6px 0; }
+.timeline li.empty { display: block; }
 .timeline .when { color: var(--muted); font-variant-numeric: tabular-nums; font-size: 13px; }
 .timeline .what { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.timeline .what.session { color: var(--ok); }
-.timeline .what.deadline { color: var(--due); }
-/* The heatmap fills its block: cells stretch to the width and stay square. */
-.sec .heat { grid-template-rows: repeat(7, auto); grid-auto-columns: 1fr; gap: 3px; overflow: visible; }
-.sec .heat i { width: auto; height: auto; aspect-ratio: 1; }
+.timeline .what.session { color: var(--ok); white-space: normal; }
+.timeline .what .for { display: block; margin-top: 1px; color: var(--muted); font-size: 12px; }
+
+/* Schedule tools and editable rows */
+.day-tools { display: flex; gap: 2px; align-items: center; }
+.day-tools .ghost { font-size: 12.5px; padding: 3px 8px; }
+.day-tools .ico { width: 14px; height: 14px; }
+.timeline li { grid-template-columns: 56px 1fr auto; }
+.timeline .rm { opacity: 0; padding: 0 6px; font-size: 11px; color: var(--muted); transition: opacity var(--t-ui); }
+.timeline li:hover .rm, .timeline .rm:focus-visible { opacity: 1; }
+.timeline .rm:hover { color: var(--due); }
+.timeline .what.session.done { text-decoration: line-through; color: var(--muted); }
+.cal .d.over { background: var(--accent-soft, var(--hover)); outline: 1px dashed var(--accent); outline-offset: -1px; color: var(--text); }
+
+/* The selected day's deadlines: the same rounded frame in the schedule and in
+   Deadlines. A thin accent outline and a faint tint, no edge line, no icon. */
+:root { --sel-frame: color-mix(in srgb, var(--accent) 60%, transparent); --sel-tint: color-mix(in srgb, var(--accent) 6%, transparent); }
+.timeline li.due-row { display: block; margin: 0 1px 4px; padding: 7px 10px; border-radius: 8px; background: var(--sel-tint); box-shadow: inset 0 0 0 1px var(--sel-frame); cursor: pointer; transition: box-shadow var(--t-ui); }
+.timeline li.due-row .when { display: none; }
+.timeline li.due-row .what { color: var(--text); white-space: normal; }
+.timeline li.due-row:hover { box-shadow: inset 0 0 0 1px var(--accent); }
+.task.hl, .task.hl:hover { border-radius: 8px; background: var(--sel-tint); box-shadow: inset 0 0 0 1px var(--sel-frame); transition: box-shadow var(--t-ui); }
+.task.hl + .task.hl { margin-top: 4px; }
+#day-list { padding-top: 1px; }
+.task.hl + .task:not(.hl) { box-shadow: none; }
+.timeline .what[data-ev] { cursor: pointer; border-radius: 4px; }
+.timeline .what[data-ev]:hover { color: var(--accent-2); }
+#day-title { cursor: pointer; }
+#day-title:hover { color: var(--accent-2); }
