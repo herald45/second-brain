@@ -72,7 +72,7 @@ fn parse_args() -> Result<Args> {
                 println!(
                     "sb-bench [--suite local|longmemeval|locomo] [--data FILE] [--limit N] [--per-category N] [--systems a,b] [--out DIR]\n\
                      \x20        [--answers [--conditions a,b] [--model haiku] [--judge sonnet] [--jobs 4]]\n\
-                     systems: {}\nconditions: no-memory, current, engine-4k, engine-4k-chrono, oracle",
+                     systems: {}\nconditions: no-memory, current, engine-<N>k[-chrono] (e.g. engine-4k), oracle",
                     systems::ALL.join(", ")
                 );
                 std::process::exit(0);

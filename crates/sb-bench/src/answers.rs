@@ -43,12 +43,22 @@ pub const DEFAULT_CONDITIONS: &[&str] = &["no-memory", "current", "oracle"];
 pub fn condition(name: &str) -> Result<Condition> {
     Ok(match name {
         "no-memory" => Condition::NoMemory,
-        // Defaults of [budget]: whole_memory_tokens 4000, memory_tokens 800.
+        // `sb ask` before this benchmark: whole memory up to 4k tokens, else 800
+        // tokens of search results. Its defaults are now 16k for both (= engine-16k).
         "current" => Condition::Engine { whole: 4000, budget: 800, chrono: false },
-        "engine-4k" => Condition::Engine { whole: 4000, budget: 4000, chrono: false },
-        "engine-4k-chrono" => Condition::Engine { whole: 4000, budget: 4000, chrono: true },
         "oracle" => Condition::Oracle,
-        other => anyhow::bail!("unknown condition {other} (no-memory, current, engine-4k, engine-4k-chrono, oracle)"),
+        // engine-<N>k[-chrono]: search results within N thousand tokens.
+        other => {
+            let rest = other.strip_prefix("engine-").unwrap_or("");
+            let (size, chrono) = match rest.strip_suffix("-chrono") {
+                Some(s) => (s, true),
+                None => (rest, false),
+            };
+            let Some(k) = size.strip_suffix('k').and_then(|n| n.parse::<usize>().ok()) else {
+                anyhow::bail!("unknown condition {other} (no-memory, current, engine-<N>k[-chrono], oracle)")
+            };
+            Condition::Engine { whole: 4000, budget: k * 1000, chrono }
+        }
     })
 }
 
@@ -404,7 +414,16 @@ pub fn run(ds: &Dataset, prompts: &[Prompt], model: &Model, o: &Options) -> Vec<
         .zip(&answers)
         .map(|(p, a)| (format!("{}|{}", p.condition, ds.queries[p.query].id), &ds.queries[p.query], a.text.clone()))
         .collect();
-    let batches: Vec<&[(String, &Query, String)]> = items.chunks(o.judge_batch.max(1)).collect();
+    // Batches never mix conditions, so adding a condition leaves the others'
+    // judge prompts (and their cached grades) unchanged.
+    let mut batches: Vec<&[(String, &Query, String)]> = vec![];
+    let mut start = 0;
+    for end in 1..=items.len() {
+        if end == items.len() || prompts[end].condition != prompts[start].condition {
+            batches.extend(items[start..end].chunks(o.judge_batch.max(1)));
+            start = end;
+        }
+    }
     eprintln!("  judging in {} batches with {}", batches.len(), o.judge);
     let grades: Vec<Option<bool>> =
         parallel(&batches, o.jobs, |b| judge_batch(model, &o.judge, b)).into_iter().flatten().collect();
