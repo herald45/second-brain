@@ -1,19 +1,21 @@
 //! Incremental journal ingestion.
 //!
+//! Notes are plain text: nothing in them is a command, the model reads all of it.
+//!
 //! Phase 1 (`sync_file`, no model): hash the file; if unchanged, stop. Else
-//! split into blocks, diff block hashes against the DB, apply deterministic
-//! extraction to new blocks, and queue the rest as `pending`.
+//! split into blocks, diff block hashes against the DB and queue new blocks as
+//! `pending`.
 //!
 //! Phase 2 (`process_pending`): batch pending blocks per file under a token
-//! budget and make ONE model call per batch. Budget exhaustion or provider
-//! outage leaves blocks pending (retried later); malformed output increments
-//! `attempts` and never touches memory.
+//! budget and make ONE model call per batch. No model, budget exhaustion or a
+//! provider outage leaves blocks pending (retried later); malformed output
+//! increments `attempts` and never touches memory.
 
 use crate::brain::Brain;
 use crate::db::{DocKind, fts_delete, fts_upsert};
 use crate::inference::{LlmError, Request, extract_json};
-use crate::journal::{self, CheckState, Explicit};
-use crate::memory::{self, ApplyCtx, ApplyStats, Item};
+use crate::journal;
+use crate::memory::{self, ApplyCtx, ApplyStats};
 use crate::util::{est_tokens, sha256_hex, ts};
 use anyhow::{Context, Result};
 use chrono::{Datelike, NaiveDate, Utc};
@@ -26,8 +28,6 @@ pub struct IngestReport {
     pub files_changed: usize,
     pub new_blocks: usize,
     pub removed_blocks: usize,
-    pub deterministic_blocks: usize,
-    pub skipped_blocks: usize,
     pub llm_calls: usize,
     pub pending_left: usize,
     pub stats: ApplyStats,
@@ -134,7 +134,7 @@ pub fn sync_file(brain: &Brain, path: &Path, rep: &mut IngestReport) -> Result<(
     };
 
     let mut current = std::collections::HashSet::new();
-    let mut new_blocks = vec![];
+    let mut new_blocks = 0;
     for b in &parsed.blocks {
         current.insert(b.hash.clone());
         let row: Option<(i64, i64)> = tx
@@ -162,7 +162,7 @@ pub fn sync_file(brain: &Brain, path: &Path, rep: &mut IngestReport) -> Result<(
                 )?;
                 let id = tx.last_insert_rowid();
                 fts_upsert(&tx, DocKind::Block, id, &rel, &b.text)?;
-                new_blocks.push((id, b.clone()));
+                new_blocks += 1;
             }
         }
     }
@@ -178,109 +178,13 @@ pub fn sync_file(brain: &Brain, path: &Path, rep: &mut IngestReport) -> Result<(
             rep.removed_blocks += 1;
         }
     }
-    rep.new_blocks += new_blocks.len();
-
-    // Deterministic pass.
-    for (id, b) in &new_blocks {
-        let declared = crate::types::explicit(&b.text, &brain.cfg.types).map(|(kind, title, fields)| Item::Custom {
-            b: 1,
-            kind,
-            title,
-            fields,
-            proj: None,
-            area: None,
-            theme: None,
-        });
-        let det = match declared {
-            Some(item) => Some(item),
-            None => journal::explicit(&b.text, entry_date).map(|e| explicit_to_item(&tx, e)).transpose()?,
-        };
-        let status = if let Some(item) = det {
-            let ids = [0, *id];
-            let checked = memory::validate(item, 1, brain.today())
-                .and_then(|i| memory::check_type(i, &brain.cfg.types, brain.today()));
-            match checked {
-                Ok(item) => {
-                    let s = memory::apply(
-                        &tx,
-                        &[item],
-                        &ApplyCtx { block_ids: &ids, entry_date, origin: "deterministic" },
-                    )?;
-                    rep.stats.add(&s);
-                }
-                Err(e) => rep.rejected.push(format!("{rel}:{}: {e}", b.line)),
-            }
-            rep.deterministic_blocks += 1;
-            "deterministic"
-        } else if !journal::worth_llm(&b.text, brain.cfg.ingest.min_block_words, entry_date) {
-            rep.skipped_blocks += 1;
-            "skipped"
-        } else {
-            "pending"
-        };
-        tx.execute(
-            "UPDATE blocks SET status=?2, processed_at=?3 WHERE id=?1 AND status='pending'",
-            params![id, status, if status == "pending" { None } else { Some(&now) }],
-        )?;
-    }
+    rep.new_blocks += new_blocks;
     tx.execute(
         "UPDATE sources SET content_hash=?2, entry_date=?3, updated_at=?4 WHERE id=?1",
         params![source_id, hash, entry_date.to_string(), now],
     )?;
     tx.commit()?;
     Ok(())
-}
-
-fn explicit_to_item(conn: &rusqlite::Connection, e: Explicit) -> Result<Item> {
-    Ok(match e {
-        Explicit::Task(t) => {
-            // `+name` creates/links a project explicitly; `[[Name]]` only links existing ones.
-            let mut proj = None;
-            for p in &t.new_projects {
-                memory::ensure_entity(conn, "project", p, &mut ApplyStats::default())?;
-            }
-            for r in &t.refs {
-                if memory::find_entity(conn, r)?.is_some_and(|(_, k)| k == "project") {
-                    proj = Some(r.clone());
-                    break;
-                }
-            }
-            Item::Task {
-                b: 1,
-                title: t.title,
-                due: t.due.map(|d| d.to_string()),
-                est: t.estimate_min,
-                proj,
-                pri: t.priority,
-                firm: true,
-                done: t.state == CheckState::Done,
-                cancelled: t.state == CheckState::Cancelled,
-                task_ref: t.task_id,
-            }
-        }
-        Explicit::Decision(text) => Item::Decision { b: 1, text, proj: None },
-        Explicit::Idea(text) => {
-            let title = crate::util::truncate_chars(&text, 50);
-            Item::Idea { b: 1, title, text, proj: None, area: None, theme: None }
-        }
-        Explicit::Knowledge(text) => {
-            // Concept = first wikilink, else the leading words.
-            let concept = journal::wikilinks(&text)
-                .into_iter()
-                .next()
-                .unwrap_or_else(|| text.split_whitespace().take(4).collect::<Vec<_>>().join(" "));
-            Item::Knowledge {
-                b: 1,
-                concept,
-                point: text.replace("[[", "").replace("]]", ""),
-                related: vec![],
-                proj: vec![],
-                ep: None,
-                area: None,
-                theme: None,
-            }
-        }
-    })
 }
 
 struct Pending {
@@ -339,12 +243,10 @@ pub fn process_pending(brain: &Brain, rep: &mut IngestReport) -> Result<()> {
     if pending.is_empty() {
         return Ok(());
     }
-    if brain.llm_deferred && brain.cfg.ingest.llm_extraction {
-        return Ok(()); // left pending for `sb ingest`
-    }
-    let use_llm = brain.cfg.ingest.llm_extraction && brain.provider.available();
-    if !use_llm {
-        return heuristic_pass(brain, pending, rep);
+    // No model here (offline, the daemon, no provider): the blocks wait for the next analysis.
+    if brain.llm_deferred || !brain.cfg.ingest.llm_extraction || !brain.provider.available() {
+        rep.pending_left = pending.len();
+        return Ok(());
     }
     let all = batches(pending, brain.cfg.budget.max_batch_tokens, brain.cfg.budget.max_batch_blocks);
     let total = all.len();
@@ -398,40 +300,6 @@ pub fn process_pending(brain: &Brain, rep: &mut IngestReport) -> Result<()> {
     }
     rep.pending_left =
         brain.conn.query_row("SELECT count(*) FROM blocks WHERE status='pending' AND present=1", [], |r| r.get(0))?;
-    Ok(())
-}
-
-/// No model: conservative commitment detection only (no knowledge synthesis).
-fn heuristic_pass(brain: &Brain, pending: Vec<Pending>, rep: &mut IngestReport) -> Result<()> {
-    let tx = brain.conn.unchecked_transaction()?;
-    for p in pending {
-        // "maybe", "might", "should" … → a proposal, not a commitment.
-        let lower = format!(" {} ", p.text.to_lowercase());
-        let tentative =
-            [" maybe ", " might ", " perhaps ", " should ", " could ", " someday "].iter().any(|w| lower.contains(w));
-        let items: Vec<Item> = journal::heuristic_tasks(&p.text, p.entry_date)
-            .into_iter()
-            .map(|(title, due)| Item::Task {
-                b: 1,
-                title,
-                due: due.map(|d| d.to_string()),
-                est: None,
-                proj: None,
-                pri: None,
-                firm: !tentative,
-                done: false,
-                cancelled: false,
-                task_ref: None,
-            })
-            .filter_map(|i| memory::validate(i, 1, brain.today()).ok())
-            .collect();
-        let ids = [0, p.id];
-        let s =
-            memory::apply(&tx, &items, &ApplyCtx { block_ids: &ids, entry_date: p.entry_date, origin: "heuristic" })?;
-        rep.stats.add(&s);
-        tx.execute("UPDATE blocks SET status='extracted', processed_at=?2 WHERE id=?1", params![p.id, ts(Utc::now())])?;
-    }
-    tx.commit()?;
     Ok(())
 }
 

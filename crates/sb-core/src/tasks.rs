@@ -373,23 +373,32 @@ pub fn set_notes(brain: &Brain, id: i64, notes: &str) -> Result<String> {
     Ok(msg)
 }
 
-/// Add a task from a one-line description using the deterministic parser.
+/// A one-line task: its title and, when it names one, its deadline
+/// ("Send the invoice by Friday" is due Friday). Nothing else is parsed.
+pub fn quick(text: &str, today: NaiveDate) -> (String, Option<NaiveDate>) {
+    let mut title = text.trim().to_string();
+    let due = crate::dates::find_dates(&title, today).into_iter().last().map(|m| {
+        title = format!("{} {}", &title[..m.start], &title[m.end..]);
+        m.date
+    });
+    let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    let title = title.trim_matches(|c: char| c.is_whitespace() || ",;:-–(".contains(c)).replace(" ,", ",");
+    let mut c = title.chars();
+    let title = c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default();
+    (title, due)
+}
+
+/// Add a task from one line: a title and an optional date.
 pub fn add(brain: &Brain, text: &str) -> Result<memory::ApplyStats> {
-    let spec = crate::journal::parse_task(text, crate::journal::CheckState::Open, brain.today());
+    let (title, due) = quick(text, brain.today());
     let tx = brain.conn.unchecked_transaction()?;
-    let mut proj = None;
-    for r in &spec.refs {
-        let mut st = memory::ApplyStats::default();
-        memory::ensure_entity(&tx, "project", r, &mut st)?;
-        proj = Some(r.clone());
-    }
     let item = Item::Task {
         b: 1,
-        title: spec.title,
-        due: spec.due.map(|d| d.to_string()),
-        est: spec.estimate_min,
-        proj,
-        pri: spec.priority,
+        title,
+        due: due.map(|d| d.to_string()),
+        est: None,
+        proj: None,
+        pri: None,
         firm: true,
         done: false,
         cancelled: false,
@@ -449,4 +458,17 @@ pub fn now_str(brain: &Brain) -> String {
 
 pub fn completed_since(brain: &Brain, since: chrono::DateTime<Utc>) -> Result<Vec<TaskRow>> {
     query(&brain.conn, &format!("t.status='done' AND t.completed_at >= '{}'", ts(since)), &ts(brain.now()))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn quick_reads_a_title_and_a_date() {
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 11, 7).unwrap(); // a Saturday
+        let (title, due) = super::quick("send the invoice by Friday", today);
+        assert_eq!((title.as_str(), due), ("Send the invoice", chrono::NaiveDate::from_ymd_opt(2026, 11, 13)));
+        assert_eq!(super::quick("call mum ~2h !!", today), ("Call mum ~2h !!".to_string(), None));
+        let (title, due) = super::quick("payer le loyer avant vendredi", today);
+        assert_eq!((title.as_str(), due), ("Payer le loyer", chrono::NaiveDate::from_ymd_opt(2026, 11, 12)));
+    }
 }

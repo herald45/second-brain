@@ -145,11 +145,9 @@ impl Default for TaxonomyConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct IngestConfig {
-    /// Use the LLM for ambiguous natural language. When false (or provider
-    /// `none`) a conservative heuristic extractor is used instead.
+    /// Read notes with the model. When false (or provider `none`), new text waits
+    /// as pending until a model is available.
     pub llm_extraction: bool,
-    /// Blocks with fewer words (and no date) are not sent to the model.
-    pub min_block_words: usize,
     /// Extraction attempts per block before it is marked failed.
     pub max_attempts: u32,
     /// After an ingestion that created new items, run the connection agent (1 call).
@@ -158,7 +156,7 @@ pub struct IngestConfig {
 
 impl Default for IngestConfig {
     fn default() -> Self {
-        IngestConfig { llm_extraction: true, min_block_words: 1, max_attempts: 3, auto_connect: true }
+        IngestConfig { llm_extraction: true, max_attempts: 3, auto_connect: true }
     }
 }
 
@@ -423,7 +421,6 @@ max_batch_tokens = 12000
 llm_extraction = true
 # After new items appear, a reflection pass links them to everything else (1 call).
 auto_connect = true
-min_block_words = 1
 
 [taxonomy]
 # How the model organises your knowledge: grand themes › themes › items.

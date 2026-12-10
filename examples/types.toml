@@ -4,7 +4,6 @@
 [[types]]
 name = "book"
 describe = "A book read, being read or to read."
-prefix = "Book:"            # Book: Dune | author: Frank Herbert | status: read | rating: 5
 fields = [
   { name = "author" },
   { name = "status", type = "choice", choices = ["to read", "reading", "read"] },
@@ -14,7 +13,6 @@ fields = [
 [[types]]
 name = "recipe"
 describe = "A dish cooked or to try, with what it needs."
-prefix = "Recipe:"
 fields = [
   { name = "ingredients", type = "list", describe = "main ingredients only" },
   { name = "time", type = "number", describe = "minutes" },

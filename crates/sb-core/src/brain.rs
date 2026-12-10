@@ -16,8 +16,8 @@ pub struct Brain {
     pub tz: Tz,
     /// Fixed clock for tests/demos (also settable with env `SB_NOW`).
     pub fixed_now: Option<DateTime<Utc>>,
-    /// Model calls switched off for now (daemon without model): blocks that need the
-    /// model stay pending for a later `sb ingest` instead of the heuristic fallback.
+    /// Model calls switched off for now (daemon without model): new text stays
+    /// pending for a later `sb ingest`.
     pub llm_deferred: bool,
 }
 
