@@ -9,6 +9,15 @@ minor versions).
 
 ### Added
 
+- Portable memory: what the model extracts from each journal block is stored
+  (`block_extractions`). `sb export` writes it as JSON Lines, and `sb import`
+  rebuilds the memory of a fresh brain from that file and the journals with no
+  model call. `sb reprocess` forgets the stored extraction and asks the model
+  again. Memories extracted before this version are not in the export until
+  their journal is reprocessed.
+- `sb-bench`: an offline, reproducible retrieval benchmark (LongMemEval,
+  LoCoMo, a French/English suite) comparing the engine with simpler baselines.
+
 - `sb web`: a local web UI (today with deadlines, to-do and calendar,
   journal editor with save & analyze, tasks as a list or a drag-and-drop board
   by day / week / month, knowledge tree, interactive graph, collections, activity),

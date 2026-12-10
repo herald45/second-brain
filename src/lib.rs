@@ -8,7 +8,7 @@
 
 pub use sb_core::{
     Brain, actions, brain, briefing, config, connect, consolidate, dates, db, graph, inference, ingest, journal,
-    memory, notes, planner, retrieval, synth, synth_page, tasks, types, ui, util,
+    memory, notes, planner, portable, retrieval, synth, synth_page, tasks, types, ui, util,
 };
 
 pub mod api_reads;

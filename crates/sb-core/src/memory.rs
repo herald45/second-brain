@@ -296,6 +296,9 @@ fn item_summary(kind: &str, title: &str, props: &serde_json::Map<String, serde_j
 
 /// Parse a model's `{"items":[...]}` leniently: each item is decoded and
 /// validated independently so one bad item doesn't discard the batch.
+/// Items read from one model reply; the rest is ignored.
+pub const MAX_ITEMS: usize = 60;
+
 pub fn parse_items(
     v: &serde_json::Value,
     nblocks: usize,
@@ -307,7 +310,7 @@ pub fn parse_items(
     let Some(arr) = v["items"].as_array() else {
         return (ok, vec!["missing items array".into()]);
     };
-    for raw in arr.iter().take(60) {
+    for raw in arr.iter().take(MAX_ITEMS) {
         match serde_json::from_value::<Item>(raw.clone()) {
             Ok(item) => match validate(item, nblocks, today).and_then(|i| check_type(i, types, today)) {
                 Ok(i) => ok.push(i),

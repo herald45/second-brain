@@ -112,6 +112,13 @@ enum Cmd {
     },
     /// Forget what was learned from a journal and extract it again
     Reprocess { path: PathBuf },
+    /// Write what the model extracted from each journal block as JSON Lines (stdout by default)
+    Export {
+        #[arg(long, short)]
+        out: Option<PathBuf>,
+    },
+    /// Rebuild memory from an `sb export` file and the journals, with no model call
+    Import { file: PathBuf },
     /// Run the background watcher/scheduler
     Daemon,
     /// Full-text search over memories, notes, tasks and journals (no model)
@@ -382,6 +389,7 @@ fn run(cli: Cli) -> Result<()> {
             | Cmd::Unlink { .. }
             | Cmd::Connect { .. }
             | Cmd::Reprocess { .. }
+            | Cmd::Import { .. }
             | Cmd::Ask { .. }
             | Cmd::Task(_)
             | Cmd::Plan { apply: true }
@@ -644,6 +652,34 @@ fn run(cli: Cli) -> Result<()> {
             if r.ingest.stats.tasks_created + r.ingest.stats.tasks_updated > 0 {
                 google(&brain, true);
             }
+        }
+        Cmd::Export { out } => {
+            let n = match &out {
+                Some(p) => {
+                    let tmp = PathBuf::from(format!("{}.partial", p.display()));
+                    let mut f = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
+                    let n = second_brain::portable::export(&brain, &mut f)?;
+                    std::io::Write::flush(&mut f)?;
+                    drop(f);
+                    std::fs::rename(&tmp, p)?;
+                    n
+                }
+                None => second_brain::portable::export(&brain, &mut std::io::stdout().lock())?,
+            };
+            eprintln!("{n} block extraction(s) exported");
+        }
+        Cmd::Import { file } => {
+            let input = std::io::BufReader::new(std::fs::File::open(&file)?);
+            // Scan the journals without the model, attach the extractions, replay them.
+            brain.cfg.ingest.llm_extraction = false;
+            ingest::ingest_all(&brain)?;
+            let rep = second_brain::portable::import(&brain, input)?;
+            let r = ingest::ingest_all(&brain)?;
+            println!(
+                "{} imported · {} already there · {} no longer in the journals · {} block(s) replayed, 0 model calls",
+                rep.imported, rep.skipped, rep.unmatched, r.replayed
+            );
+            print_ingest(&r);
         }
         Cmd::Search { query, limit } => {
             let q = query.join(" ");

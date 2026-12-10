@@ -279,6 +279,16 @@ CREATE TABLE items(
 );
 CREATE INDEX items_type ON items(type);
 "#,
+    r#"
+-- What the model extracted from each block, as validated JSON items ("b" = 1).
+-- Lets the memory be rebuilt, exported or re-derived without calling the model again.
+CREATE TABLE block_extractions(
+  block_id INTEGER PRIMARY KEY REFERENCES blocks(id) ON DELETE CASCADE,
+  items TEXT NOT NULL,                  -- JSON array
+  model TEXT NOT NULL,                  -- provider/model that produced it
+  created_at TEXT NOT NULL
+);
+"#,
 ];
 
 pub fn open(path: &Path) -> Result<Connection> {
@@ -389,7 +399,7 @@ mod tests {
         let c = Connection::open_in_memory().unwrap();
         c.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
         // Everything before the items migration, then some data, then the rest.
-        let before = MIGRATIONS.len() - 1;
+        let before = MIGRATIONS.iter().position(|m| m.contains("CREATE TABLE items(")).unwrap();
         for sql in &MIGRATIONS[..before] {
             c.execute_batch(sql).unwrap();
         }

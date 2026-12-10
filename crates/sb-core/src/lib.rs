@@ -30,6 +30,7 @@ pub mod journal;
 pub mod memory;
 pub mod notes;
 pub mod planner;
+pub mod portable;
 pub mod retrieval;
 pub mod synth;
 pub mod synth_page;

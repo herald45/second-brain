@@ -29,6 +29,8 @@ pub struct IngestReport {
     pub new_blocks: usize,
     pub removed_blocks: usize,
     pub llm_calls: usize,
+    /// Blocks filled from a stored extraction instead of the model.
+    pub replayed: usize,
     pub pending_left: usize,
     pub stats: ApplyStats,
     pub rejected: Vec<String>,
@@ -218,6 +220,25 @@ fn load_pending(brain: &Brain) -> Result<Vec<Pending>> {
     Ok(rows)
 }
 
+/// The model's items split per block (index 0 = block 1), each renumbered `"b": 1`
+/// so it can be replayed on its own. Only what one call applies is kept (the first
+/// [`memory::MAX_ITEMS`]); task `ref`s are dropped, since task ids differ in another
+/// brain and the title already identifies the task. Items pointing at no block are dropped.
+fn items_by_block(v: &serde_json::Value, n: usize) -> Vec<Vec<serde_json::Value>> {
+    let mut out = vec![vec![]; n];
+    for it in v["items"].as_array().into_iter().flatten().take(memory::MAX_ITEMS) {
+        if let Some(b) = it["b"].as_u64().filter(|b| (1..=n as u64).contains(b)) {
+            let mut it = it.clone();
+            it["b"] = 1.into();
+            if let Some(o) = it.as_object_mut() {
+                o.remove("ref");
+            }
+            out[b as usize - 1].push(it);
+        }
+    }
+    out
+}
+
 /// Group pending blocks into per-file batches within the token budget.
 fn batches(pending: Vec<Pending>, max_tokens: usize, max_blocks: usize) -> Vec<Vec<Pending>> {
     let mut out: Vec<Vec<Pending>> = vec![];
@@ -238,7 +259,84 @@ fn batches(pending: Vec<Pending>, max_tokens: usize, max_blocks: usize) -> Vec<V
     out
 }
 
+/// Stored items of one block, or `None` when the row is unusable.
+fn stored_items(raw: &str) -> Option<Vec<serde_json::Value>> {
+    let items: Vec<serde_json::Value> = serde_json::from_str(raw).ok()?;
+    items.iter().all(|i| i["t"].is_string()).then_some(items)
+}
+
+/// Apply stored extractions to pending blocks that already have one (after an
+/// import): no model call. Blocks of one source are replayed in order, in chunks
+/// of at most [`memory::MAX_ITEMS`] items, each chunk in one transaction. Dates are
+/// checked against the day of the extraction, not today. An unusable stored row is
+/// deleted with a warning, and its block waits for the model.
+fn replay_stored(brain: &Brain, rep: &mut IngestReport) -> Result<()> {
+    type Row = (i64, i64, Option<String>, String, String);
+    let rows: Vec<Row> = brain
+        .conn
+        .prepare(
+            "SELECT b.id, b.source_id, s.entry_date, x.items, x.created_at FROM blocks b
+             JOIN sources s ON s.id=b.source_id JOIN block_extractions x ON x.block_id=b.id
+             WHERE b.status='pending' AND b.present=1 ORDER BY s.entry_date, b.source_id, b.line",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let today = brain.today();
+    let mut chunks: Vec<Vec<(&Row, Vec<serde_json::Value>)>> = vec![];
+    for group in rows.chunk_by(|a, b| a.1 == b.1) {
+        let mut cur: Vec<(&Row, Vec<serde_json::Value>)> = vec![];
+        let mut n = 0;
+        for row in group {
+            let Some(items) = stored_items(&row.3) else {
+                brain.conn.execute("DELETE FROM block_extractions WHERE block_id=?1", [row.0])?;
+                rep.warnings.push(format!("unusable stored extraction for block {} dropped", row.0));
+                continue;
+            };
+            if !cur.is_empty() && n + items.len() > memory::MAX_ITEMS {
+                chunks.push(std::mem::take(&mut cur));
+                n = 0;
+            }
+            n += items.len();
+            cur.push((row, items));
+        }
+        if !cur.is_empty() {
+            chunks.push(cur);
+        }
+    }
+    for chunk in chunks {
+        let first = chunk[0].0;
+        let entry_date = first.2.as_deref().and_then(crate::util::parse_date).unwrap_or(today);
+        let extracted_on = first.4.get(..10).and_then(crate::util::parse_date).unwrap_or(today);
+        let mut all = vec![];
+        let mut ids = vec![0];
+        for (i, (row, items)) in chunk.iter().enumerate() {
+            ids.push(row.0);
+            for it in items {
+                let mut it = it.clone();
+                it["b"] = (i + 1).into();
+                all.push(it);
+            }
+        }
+        let v = serde_json::json!({ "items": all });
+        let (items, rejected) = memory::parse_items(&v, chunk.len(), extracted_on, &brain.cfg.types);
+        rep.rejected.extend(rejected);
+        let tx = brain.conn.unchecked_transaction()?;
+        let s = memory::apply(&tx, &items, &ApplyCtx { block_ids: &ids, entry_date, origin: "llm" })?;
+        for (row, _) in &chunk {
+            tx.execute(
+                "UPDATE blocks SET status='extracted', processed_at=?2 WHERE id=?1",
+                params![row.0, ts(Utc::now())],
+            )?;
+        }
+        tx.commit()?;
+        rep.stats.add(&s);
+        rep.replayed += chunk.len();
+    }
+    Ok(())
+}
+
 pub fn process_pending(brain: &Brain, rep: &mut IngestReport) -> Result<()> {
+    replay_stored(brain, rep)?;
     let pending = load_pending(brain)?;
     if pending.is_empty() {
         return Ok(());
@@ -267,6 +365,13 @@ pub fn process_pending(brain: &Brain, rep: &mut IngestReport) -> Result<()> {
                 let mut ids = vec![0];
                 ids.extend(batch.iter().map(|p| p.id));
                 let tx = brain.conn.unchecked_transaction()?;
+                let model = format!("{}/{}", brain.provider.name(), brain.cfg.provider.model);
+                for (bi, items) in items_by_block(&v, batch.len()).into_iter().enumerate() {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO block_extractions(block_id, items, model, created_at) VALUES (?1, ?2, ?3, ?4)",
+                        params![batch[bi].id, serde_json::to_string(&items)?, model, ts(Utc::now())],
+                    )?;
+                }
                 let s = memory::apply(&tx, &items, &ApplyCtx { block_ids: &ids, entry_date, origin: "llm" })?;
                 for p in &batch {
                     tx.execute(
@@ -468,6 +573,19 @@ mod tests {
     }
 
     #[test]
+    fn stored_items_drop_task_refs_and_keep_what_one_call_applies() {
+        let mut items: Vec<serde_json::Value> =
+            (0..70).map(|i| serde_json::json!({"t":"idea","b":2,"title":format!("i{i}")})).collect();
+        items[0] = serde_json::json!({"t":"task","b":1,"title":"Write report","ref":42,"done":true});
+        let per = items_by_block(&serde_json::json!({ "items": items }), 2);
+        assert_eq!(per[0], vec![serde_json::json!({"t":"task","b":1,"title":"Write report","done":true})]);
+        assert_eq!(per[1].len(), memory::MAX_ITEMS - 1);
+        assert!(per[1].iter().all(|i| i["b"] == 1));
+        assert!(stored_items(r#"[{"t":"idea"}]"#).is_some());
+        assert!(stored_items("[1]").is_none() && stored_items("nope").is_none());
+    }
+
+    #[test]
     fn theme_tree_is_off_by_default() {
         let types = "[[types]]\nname = \"book\"\nfields = [{ name = \"author\" }]\n";
         let mut cfg = toml::from_str::<crate::config::Config>(types).unwrap();
@@ -643,6 +761,8 @@ pub fn reprocess(brain: &Brain, path: &Path) -> Result<ReprocessReport> {
         moves.push(crate::notes::note_path(brain, &kind, &name));
         rep.archived.push(name);
     }
+    // Forget the stored extraction too, or it would be replayed instead of asking the model.
+    tx.execute("DELETE FROM block_extractions WHERE block_id IN (SELECT id FROM blocks WHERE source_id=?1)", [sid])?;
     tx.execute(
         "UPDATE blocks SET status='pending', attempts=0, processed_at=NULL WHERE source_id=?1 AND present=1 AND status!='deterministic'",
         [sid],

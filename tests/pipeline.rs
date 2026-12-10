@@ -1183,3 +1183,84 @@ fn declared_types_are_extracted_end_to_end() {
         hits.iter().map(|h| &h.title).collect::<Vec<_>>()
     );
 }
+
+fn memory_rows(b: &Brain) -> Vec<(String, String, String)> {
+    let mut st = b.conn.prepare("SELECT kind, content, status FROM memories ORDER BY kind, content").unwrap();
+    st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().collect::<Result<_, _>>().unwrap()
+}
+
+#[test]
+fn export_rebuilds_memory_without_the_model() {
+    use second_brain::portable;
+    let d1 = tempfile::tempdir().unwrap();
+    let (p, m) = mock_provider();
+    let b1 = setup(d1.path(), p);
+    write_journal(&b1, "2026-11-07.md", EXAMPLE);
+    ingest::ingest_all(&b1).unwrap();
+    let mut out = vec![];
+    let n = portable::export(&b1, &mut out).unwrap();
+    assert!(n > 0, "one extraction per analysed block");
+    assert!(m.calls.load(Ordering::SeqCst) > 0);
+
+    // A fresh brain with the same journals and no model at all.
+    let d2 = tempfile::tempdir().unwrap();
+    let b2 = setup(d2.path(), Provider::None);
+    write_journal(&b2, "2026-11-07.md", EXAMPLE);
+    let scan = ingest::ingest_all(&b2).unwrap();
+    assert!(scan.pending_left > 0, "no model: blocks wait");
+    let rep = portable::import(&b2, out.as_slice()).unwrap();
+    assert_eq!((rep.imported, rep.unmatched), (n, 0));
+    let r = ingest::ingest_all(&b2).unwrap();
+    assert_eq!(r.llm_calls, 0);
+    assert_eq!(r.replayed, n);
+    assert_eq!(r.pending_left, 0);
+    assert_eq!(memory_rows(&b1), memory_rows(&b2), "same memory");
+    let titles = |b: &Brain| tasks::ranked(b).unwrap().into_iter().map(|t| t.title).collect::<Vec<_>>();
+    assert_eq!(titles(&b1), titles(&b2), "same tasks");
+
+    // Importing twice changes nothing.
+    let again = portable::import(&b2, out.as_slice()).unwrap();
+    assert_eq!(again.imported, 0);
+}
+
+#[test]
+fn reprocess_asks_the_model_again() {
+    let d = tempfile::tempdir().unwrap();
+    let (p, m) = mock_provider();
+    let b = setup(d.path(), p);
+    let path = write_journal(&b, "2026-11-07.md", EXAMPLE);
+    ingest::ingest_all(&b).unwrap();
+    let before = m.calls.load(Ordering::SeqCst);
+    ingest::reprocess(&b, &path).unwrap();
+    let r = ingest::ingest_all(&b).unwrap();
+    assert_eq!(r.replayed, 0, "stored extraction forgotten");
+    assert!(m.calls.load(Ordering::SeqCst) > before);
+}
+
+#[test]
+fn replay_keeps_old_dates_and_rejects_bad_rows() {
+    use second_brain::portable;
+    let d = tempfile::tempdir().unwrap();
+    // Rebuilt a year and a half after the extraction.
+    let later = Utc.with_ymd_and_hms(2028, 6, 1, 8, 0, 0).unwrap();
+    let b = Brain::open_with(d.path(), cfg(), Provider::None, later).unwrap();
+    write_journal(&b, "2026-11-07.md", EXAMPLE);
+    ingest::ingest_all(&b).unwrap();
+    let hash: String =
+        b.conn.query_row("SELECT hash FROM blocks WHERE text LIKE '%mathematics exam%'", [], |r| r.get(0)).unwrap();
+    let header = r#"{"format":"second-brain-memory","version":1}"#;
+    let bad = format!(
+        "\n{header}\n{{\"t\":\"extraction\",\"path\":\"journal/2026-11-07.md\",\"hash\":\"{hash}\",\"items\":[1]}}\n"
+    );
+    assert!(portable::import(&b, bad.as_bytes()).is_err(), "items must be objects");
+    let good = format!(
+        "\n{header}\n{{\"t\":\"extraction\",\"path\":\"journal/2026-11-07.md\",\"hash\":\"{hash}\",\"model\":\"m\",\"created_at\":\"2026-11-07T08:00:00Z\",\"items\":[{{\"t\":\"deadline\",\"b\":1,\"title\":\"Mathematics exam\",\"date\":\"2026-11-12\"}}]}}\n"
+    );
+    assert_eq!(portable::import(&b, good.as_bytes()).unwrap().imported, 1, "header after a blank line");
+    let r = ingest::ingest_all(&b).unwrap();
+    assert_eq!(r.replayed, 1);
+    assert!(r.rejected.is_empty(), "{:?}", r.rejected);
+    let due: String =
+        b.conn.query_row("SELECT due FROM tasks WHERE title='Mathematics exam'", [], |r| r.get(0)).unwrap();
+    assert_eq!(due, "2026-11-12");
+}
