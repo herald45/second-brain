@@ -48,17 +48,39 @@ Chaque ajout est comparé à l'alternative la plus simple citée dans son lot. I
 | Lot | État | Commit |
 | --- | --- | --- |
 | L0 passes coûteuses désactivées | fait | `0d7824c` |
-| L1 benchmark | fait, sans le système « faits » (attend des extractions) | `ec512b6`, `75c34f1`, `4d99aaa` |
-| L4a extraction stockée par bloc, `sb export` / `sb import` sans modèle | fait, relu par un second agent (5 défauts corrigés) | `d67dedb` |
-| L3a mémoire entière si ≤ 4 000 tokens, abstention sans appel si aucune preuve | fait (suite locale : 59 % → 100 %, gros corpus inchangés) | `8ebaa84`, `a10cac6` |
-| L2a preuves datées + règle « le plus récent l'emporte » dans `ask` | fait, alternative simple au schéma temporel ; pas encore mesuré | `6f73ef7` |
-| L2b schéma temporel (validité, relations) | **en attente** de l'évaluation des réponses : il ne sera ajouté que s'il bat L2a | — |
-| L4b effacement (`sb forget`), état utilisateur dans l'export | à faire | — |
-| L5 crate `sb-memory` | à faire | — |
+| L1 benchmark | fait, sans le système « faits » | `ec512b6`, `75c34f1`, `4d99aaa` |
+| L1b exactitude des réponses (`--answers`) | fait : 4 conditions (sans mémoire, moteur, moteur amélioré, preuves annotées), juge par lots | `8b161e8`, `07e43e4` |
+| L3a mémoire entière si elle tient, abstention sans appel si aucune preuve | fait (suite locale : 59 % → 100 % des preuves) | `8ebaa84`, `a10cac6` |
+| L3b budget de preuves de `ask` : 800 → 16 000 tokens | fait, mesuré (voir ci-dessous) | `1086510` |
+| L2a preuves datées + règle « le plus récent l'emporte » | fait, mesuré : suffisant | `6f73ef7` |
+| L2b schéma temporel (validité, relations) | **écarté** : aucune erreur observée ne le demande | — |
+| L4a extraction stockée par bloc, export / import sans modèle | fait | `d67dedb` |
+| L4b export v2 (corrections, rétractations, tâches), `correct`, `forget` vérifiable | fait, deux relectures indépendantes | voir `git log` |
+| L5a crate `sb-memory` : API stable, exemple, sans pile réseau | fait (façade sur `sb-core`) | voir `git log` |
+| L5b déplacer les modules mémoire dans `sb-memory` | à faire, API inchangée | — |
+
+### Exactitude des réponses (2026-12-10)
+
+Réponses de Claude Haiku, jugées par Claude Sonnet contre les réponses de référence. LongMemEval-S, 20 questions par catégorie (140), part des questions avec réponse justes :
+
+| contexte donné au modèle | justes | tokens de contexte |
+| --- | --- | --- |
+| aucun | 0 % | 0 |
+| `ask` d'origine : 800 tokens de résultats | 50 % | 584 |
+| 4 000 tokens | 71 % | 3 751 |
+| 8 000 tokens | 75 % | 7 768 |
+| 16 000 tokens | 84 % | 15 805 |
+| preuves annotées seules (plafond de la récupération) | 83 % | 169 |
+
+- Le goulot n'était pas la recherche mais le budget : 800 tokens coupaient des preuves que BM25 avait trouvées. Le défaut passe à 16 000 tokens pour la recherche comme pour la « mémoire entière ». Coût : environ 0,005 $ par question en équivalent API Haiku, +0,8 s.
+- Trier les preuves par date : pas de gain (différence sous le bruit du juge, environ 0,06). Rejeté.
+- Suite locale : 100 % avec la mémoire entière, y compris mises à jour, corrections et questions sans réponse ; 0 % sans mémoire.
+- **L2b.** À 16 000 tokens, *knowledge-update* fait 100 % et *temporal-reasoning* 95 %. Les erreurs restantes sont des comptes et des totaux sur plusieurs sessions (8), des questions de conseil où la consigne « uniquement les notes » fait refuser (7), deux questions sans réponse auxquelles le modèle répond quand même, et un calcul de dates. Aucune ne vient d'un conflit entre versions d'un fait : le schéma de validité n'est pas ajouté.
+- Pistes mesurables ensuite : agrégation multi-sessions (le système « faits », H1), et une consigne qui autorise des conseils généraux en les distinguant des notes.
 
 Décisions :
-- Mesurer L2 demande d'évaluer des **réponses**, pas seulement le rappel. Prochaine brique : une évaluation des réponses sur la suite locale, avec réponses de référence et environ 60 appels Haiku. LongMemEval complet est écarté pour l'instant (des centaines d'appels).
-- Les mémoires extraites avant la migration 8 n'ont pas d'extraction stockée. Le cache LLM ne garde pas les prompts, donc on ne peut pas les reconstituer. Un `sb reprocess` par fichier les rend exportables (environ 1 appel par fichier).
+- Les mémoires extraites avant la migration 8 n'ont pas d'extraction stockée. Un `sb reprocess` par fichier les rend exportables (environ 1 appel par fichier).
+- `sb-memory` est d'abord une façade : l'API (ingest, search, context, history, correct, retract, forget, export, import) est fixée et testée avant de déplacer le code. `cargo tree -p sb-memory` ne contient ni reqwest, ni ratatui, ni tiny_http (vérifié en CI) ; le fournisseur API Anthropic est derrière la feature `anthropic-api` de `sb-core`.
 
 ## Lots
 

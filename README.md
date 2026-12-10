@@ -93,15 +93,17 @@ Declared types get notes, graph nodes, search, `sb items recipe` and a table in 
 
 ## Build on it
 
-`crates/sb-core` is the engine (parsing, memory, providers, graph, planner, retrieval) with no UI and no third-party service. `sb` is one app on top of it.
+[`crates/sb-memory`](crates/sb-memory/README.md) is the memory engine alone: Markdown notes in, dated and sourced evidence out, with history, corrections, verifiable erasure and a portable export. Bring any model, or none.
 
 ```rust
-let model = Provider::custom(|req| my_llm(&req.system, &req.prompt));
-let brain = Brain::open_with(home, Config::default(), model, chrono::Utc::now())?;
-ingest::ingest_all(&brain)?;
+let mem = sb_memory::Memory::open(home, Some(Box::new(my_extractor)))?;
+mem.ingest()?;
+let ctx = mem.context("Where do I live?")?;   // give ctx.text to your model
 ```
 
-Runnable: `cargo run -p sb-core --example quickstart`. How it works, guarantees and token costs: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Runnable: `cargo run -p sb-memory --example minimal`. Measured on LongMemEval and LoCoMo: [bench/README.md](bench/README.md).
+
+`crates/sb-core` is the engine the `sb` app is built on (memory plus tasks, planner, graph, syntheses): `cargo run -p sb-core --example quickstart`. How it works, guarantees and token costs: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Docs
 

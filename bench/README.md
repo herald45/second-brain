@@ -15,6 +15,14 @@ cargo run --release -p sb-bench -- --suite longmemeval [--limit 100] [--systems 
 It runs offline, calls no model and gives the same numbers on every run. Results
 are written to `bench/results/<suite>.{md,json}`.
 
+`--answers` grades final answers instead (see [Final answers](#final-answers)):
+
+```sh
+cargo run --release -p sb-bench -- --suite local --answers
+cargo run --release -p sb-bench -- --suite longmemeval --answers --per-category 20 \
+  --conditions no-memory,current,engine-4k,engine-16k,oracle
+```
+
 ## Suites
 
 | suite | source | licence | questions |
@@ -40,8 +48,7 @@ adversarial. Adversarial questions count as questions without an answer.
 | `recency` | no retrieval: newest sessions first. At full depth it is the full-context baseline |
 
 Retrieval from extracted facts (`facts` in the plan) needs one model pass over
-the corpus. It will be added once per-block extraction is cached and can be
-replayed for free (plan L4).
+the corpus and is not measured yet.
 
 ## Metrics
 
@@ -60,3 +67,34 @@ actually put in a prompt.
 - `abstain AUROC`: probability that an answerable question gets a higher top
   score than an unanswerable one. At 0.5, the score carries no information for
   deciding to abstain.
+
+## Final answers
+
+Recall says whether the evidence is in the prompt; it does not say whether the
+answer is right. `--answers` builds, for each question and condition, the prompt
+`sb ask` would send (`Today: <question date>`, then numbered, dated notes, then
+the question, with the same instructions plus numbered citations), has a model
+answer (`--model`, default `haiku`, through the Claude CLI), and has a second
+model grade every answer against the reference (`--judge`, default `sonnet`, 12
+answers per call, never mixing conditions).
+
+| condition | context |
+|---|---|
+| `no-memory` | the question alone |
+| `current` | `sb ask` before this benchmark: the whole memory up to 4k tokens, else 800 tokens of search results |
+| `engine-<N>k` | the whole memory up to 4k tokens, else the engine's search results within N thousand tokens (`-chrono`: sorted by date) |
+| `oracle` | only the annotated evidence turns, in date order: the ceiling for retrieval |
+
+Reported per condition: accuracy (all questions, answerable ones, questions
+without an answer), the share of answers that cite a note, citation precision
+(cited notes that come from an evidence session), context tokens, median
+latency and API-equivalent cost of the answer call. Calls are cached in
+`bench/data/answer-cache.jsonl` (git-ignored): a rerun is free and gives the
+same answers. The judge is a model: rejudging the same answers in other batches
+moved one score by 0.06, so treat differences below that as noise. Per-question
+answers go to `bench/data/answers-<suite>-detail.jsonl`.
+
+Results (`bench/results/answers-*.md`): on 140 LongMemEval questions, answerable
+questions are right 50% of the time with 800 tokens of evidence, 71% with 4k and
+84% with 16k, against 83% with the annotated evidence alone. Sorting evidence by
+date changed nothing. `sb ask` now uses 16k (`[budget] memory_tokens`).

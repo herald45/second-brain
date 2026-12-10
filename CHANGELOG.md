@@ -17,6 +17,21 @@ minor versions).
   their journal is reprocessed.
 - `sb-bench`: an offline, reproducible retrieval benchmark (LongMemEval,
   LoCoMo, a French/English suite) comparing the engine with simpler baselines.
+  `--answers` also grades final answers with a model against reference answers
+  (no memory, the engine, the annotated evidence), with cached calls.
+- `sb memory --correct <id> "text"`: correct a memory; the old version stays in
+  its history and the correction can be undone.
+- Export format v2: corrections, retractions and task states travel with the
+  extractions, keyed by journal path and text hash. Version 1 files still import.
+- `sb forget (--text | --block path:line | --memory id) [--yes] [--backups]`:
+  erase journal paragraphs and everything derived from them (memories, tasks,
+  links, index, cached answers, log entries, syntheses, generated note regions),
+  compact the database, then check its bytes and the vault for the text. Without
+  `--yes` it only shows the plan. Backups that still hold the text are listed, and
+  deleted with `--backups`; git history is reported, not rewritten.
+- `sb-memory` crate: the memory engine's stable API (`ingest`, `search`,
+  `context`, `history`, `correct`, `retract`, `forget`, `export`, `import`) with a
+  pluggable extractor, a runnable example and no network stack.
 
 - `sb web`: a local web UI (today with deadlines, to-do and calendar,
   journal editor with save & analyze, tasks as a list or a drag-and-drop board
@@ -47,6 +62,14 @@ minor versions).
 
 ### Changed
 
+- `sb ask` gives the model up to 16,000 tokens of evidence (`[budget]
+  memory_tokens`, was 800, and `whole_memory_tokens`, was 4000), no longer cut to
+  12 results of 300 characters. On 140 LongMemEval questions, answers went from
+  50% to 84% right, the same as with the annotated evidence alone, for about
+  $0.005 more per question (API-equivalent, Haiku). The default daily input
+  budget rises to 400,000 tokens. Existing config files keep their values.
+- The Anthropic API provider is a default `sb-core` feature (`anthropic-api`),
+  so the engine can be built without an HTTP client.
 - `sb ask` sends the whole journal while it fits in `[budget]
   whole_memory_tokens` (4000 by default) instead of searching, and answers
   "nothing in your notes" with no model call when no evidence is found. On the
