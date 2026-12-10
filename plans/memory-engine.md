@@ -43,6 +43,23 @@ Chaque ajout est comparé à l'alternative la plus simple citée dans son lot. I
 - **LoCoMo** est saturé à 4 000 tokens (≥ 0,99 partout) : seul le budget de 1 000 tokens départage les systèmes.
 - **H1** reste ouverte : le système « faits » n'est pas encore mesuré, faute de cache d'extraction par bloc (L4).
 
+## Avancement (branche `memory-core`)
+
+| Lot | État | Commit |
+| --- | --- | --- |
+| L0 passes coûteuses désactivées | fait | `0d7824c` |
+| L1 benchmark | fait, sans le système « faits » (attend des extractions) | `ec512b6`, `75c34f1`, `4d99aaa` |
+| L4a extraction stockée par bloc, `sb export` / `sb import` sans modèle | fait, relu par un second agent (5 défauts corrigés) | `d67dedb` |
+| L3a mémoire entière si ≤ 4 000 tokens, abstention sans appel si aucune preuve | fait (suite locale : 59 % → 100 %, gros corpus inchangés) | `8ebaa84`, `a10cac6` |
+| L2a preuves datées + règle « le plus récent l'emporte » dans `ask` | fait, alternative simple au schéma temporel ; pas encore mesuré | `6f73ef7` |
+| L2b schéma temporel (validité, relations) | **en attente** de l'évaluation des réponses : il ne sera ajouté que s'il bat L2a | — |
+| L4b effacement (`sb forget`), état utilisateur dans l'export | à faire | — |
+| L5 crate `sb-memory` | à faire | — |
+
+Décisions :
+- Mesurer L2 demande d'évaluer des **réponses**, pas seulement le rappel. Prochaine brique : une évaluation des réponses sur la suite locale, avec réponses de référence et environ 60 appels Haiku. LongMemEval complet est écarté pour l'instant (des centaines d'appels).
+- Les mémoires extraites avant la migration 8 n'ont pas d'extraction stockée. Le cache LLM ne garde pas les prompts, donc on ne peut pas les reconstituer. Un `sb reprocess` par fichier les rend exportables (environ 1 appel par fichier).
+
 ## Lots
 
 ### L0 — Coûts désactivés par défaut (petit, réversible)
