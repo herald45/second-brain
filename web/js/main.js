@@ -14,6 +14,9 @@ async function route() {
   $$("#nav a").forEach((a) => a.classList.toggle("active", a.dataset.view === name));
   if (!name) { main().innerHTML = `<div class="card empty">Second Brain</div>`; return; }
   document.title = `${t(name)} · Second Brain`;
+  const view = main();
+  view.classList.remove("enter"); void view.offsetWidth; view.classList.add("enter");
+  clearTimeout(route.enterTimer); route.enterTimer = setTimeout(() => view.classList.remove("enter"), 900);
   try { await views[name](new URLSearchParams(query || "")); }
   catch (err) { if (err.message !== "unauthorized") main().innerHTML = `<div class="card"><h3>Error</h3><p>${esc(err.message)}</p></div>`; }
   main().focus({ preventScroll: true });
@@ -33,7 +36,8 @@ function applyTheme(theme) {
 async function health() {
   try {
     const d = await api.get("doctor");
-    $("#status").innerHTML = `<span class="dot ok"></span>${esc(t("connected"))}, ${esc(d.provider)}`;
+    $("#status").innerHTML = `<span class="dot ok"></span>${esc(d.provider)}`;
+    $("#status").title = `${t("connected")}, ${d.provider}`;
     $("#brand-sub").textContent = new Date().toLocaleDateString(locale(), { weekday: "long", day: "numeric", month: "long" });
     return d;
   }
@@ -60,13 +64,15 @@ function init() {
     if (mod && e.key.toLowerCase() === "s" && keyHandlers.save) { e.preventDefault(); keyHandlers.save(); }
     else if (e.key === "Escape") closeDrawer();
     else if (!mod && !e.altKey && /^[1-9]$/.test(e.key) && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName)) {
-      // 1..9 follow the order of the sidebar.
+      // 1..9 follow the order of the sidebar (shown on hover).
       const link = $$("#nav a")[Number(e.key) - 1];
       if (link) location.hash = link.getAttribute("href");
     }
   });
   addEventListener("beforeunload", (e) => { if (keyHandlers.dirty?.()) e.preventDefault(); });
   addEventListener("hashchange", route);
+  // Something changed outside the current view (command menu, undo): redraw it, unless a draft is open.
+  addEventListener("sb:changed", () => { if (!keyHandlers.dirty?.()) route(); });
   health().then((d) => {
     if (d && !localStorage.getItem("sb.lang") && d.ui_language) { lang = d.ui_language; }
     applyLang();
