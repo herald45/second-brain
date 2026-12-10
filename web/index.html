@@ -8,21 +8,22 @@
 <link rel="stylesheet" href="/css/base.css">
 <link rel="stylesheet" href="/css/tasks.css">
 <link rel="stylesheet" href="/css/today.css">
+<link rel="stylesheet" href="/css/calendar.css">
 <link rel="stylesheet" href="/css/journal.css">
 <link rel="stylesheet" href="/css/knowledge.css">
 <link rel="stylesheet" href="/css/graph.css">
 <link rel="stylesheet" href="/css/activity.css">
-<link rel="stylesheet" href="/css/history.css">
 <link rel="stylesheet" href="/css/palette.css">
 <link rel="stylesheet" href="/css/collections.css">
 <script src="/js/core.js" defer></script>
 <script src="/js/tasks.js" defer></script>
+<script src="/js/schedule.js" defer></script>
 <script src="/js/today.js" defer></script>
+<script src="/js/calendar.js" defer></script>
 <script src="/js/journal.js" defer></script>
 <script src="/js/knowledge.js" defer></script>
 <script src="/js/graph.js" defer></script>
 <script src="/js/activity.js" defer></script>
-<script src="/js/history.js" defer></script>
 <script src="/js/palette.js" defer></script>
 <script src="/js/collections.js" defer></script>
 <script src="/js/main.js" defer></script>
@@ -30,23 +31,22 @@
 <body>
 <div class="shell">
   <aside class="sidebar">
-    <div class="brand">🧠 Second Brain<small id="brand-sub"></small></div>
-    <button class="search-trigger" id="open-palette"><span data-i18n="search">Search or ask</span><kbd>Ctrl K</kbd></button>
+    <div class="brand"><i class="mark"></i><span>Second Brain</span><small id="brand-sub"></small></div>
     <nav id="nav">
-      <a href="#/today" data-view="today"><i class="ico ico-today"></i><span data-i18n="today">Today</span></a>
-      <a href="#/journal" data-view="journal"><i class="ico ico-journal"></i><span data-i18n="journal">Journal</span></a>
-      <a href="#/tasks" data-view="tasks"><i class="ico ico-tasks"></i><span data-i18n="tasks">Tasks</span></a>
-      <a href="#/knowledge" data-view="knowledge"><i class="ico ico-knowledge"></i><span data-i18n="knowledge">Knowledge</span></a>
-      <a href="#/collections" data-view="collections"><i class="ico ico-collections"></i><span data-i18n="collections">Collections</span></a>
-      <a href="#/graph" data-view="graph"><i class="ico ico-graph"></i><span data-i18n="graph">Graph</span></a>
-      <a href="#/activity" data-view="activity"><i class="ico ico-activity"></i><span data-i18n="activity">Activity</span></a>
-      <a href="#/history" data-view="history"><i class="ico ico-history"></i><span data-i18n="history">History</span></a>
+      <a href="#/today" data-view="today" data-key="1"><i class="ico ico-today"></i><span data-i18n="today">Today</span></a>
+      <a href="#/calendar" data-view="calendar"><i class="ico ico-calendar"></i><span data-i18n="calendar">Calendar</span></a>
+      <a href="#/journal" data-view="journal" data-key="2"><i class="ico ico-journal"></i><span data-i18n="journal">Journal</span></a>
+      <a href="#/tasks" data-view="tasks" data-key="3"><i class="ico ico-tasks"></i><span data-i18n="tasks">Tasks</span></a>
+      <a href="#/knowledge" data-view="knowledge" data-key="4"><i class="ico ico-knowledge"></i><span data-i18n="knowledge">Knowledge</span></a>
+      <a href="#/collections" data-view="collections" data-key="5"><i class="ico ico-collections"></i><span data-i18n="collections">Collections</span></a>
+      <a href="#/graph" data-view="graph" data-key="6"><i class="ico ico-graph"></i><span data-i18n="graph">Graph</span></a>
+      <a href="#/activity" data-view="activity" data-key="7"><i class="ico ico-activity"></i><span data-i18n="activity">Activity</span></a>
     </nav>
     <div class="sidebar-foot">
       <div id="status" class="status"></div>
       <div class="foot-actions">
         <button class="ghost small" id="lang-toggle" title="Language">EN</button>
-        <button class="ghost small" id="theme-toggle" title="Theme">☾ / ☀</button>
+        <button class="ghost small" id="theme-toggle" title="Theme" aria-label="Toggle light and dark"><i class="ico ico-moon"></i></button>
       </div>
     </div>
   </aside>
@@ -54,10 +54,10 @@
 </div>
 
 <div id="palette" class="palette" hidden>
-  <div class="palette-box">
-    <input id="palette-input" autocomplete="off" spellcheck="false">
+  <div class="palette-box" role="dialog" aria-label="Command menu">
+    <div class="palette-top"><i class="ico ico-search"></i><input id="palette-input" autocomplete="off" spellcheck="false"><span class="palette-mode" data-i18n="newTask">New task</span></div>
     <div id="palette-results" class="palette-results"></div>
-    <div class="palette-hint" data-i18n="paletteHint">Enter asks your notes · Esc closes</div>
+    <div class="palette-hint"><span><kbd>↑</kbd><kbd>↓</kbd> <span data-i18n="hintNav">navigate</span></span><span><kbd>↵</kbd> <span data-i18n="hintRun">select</span></span><span><kbd>Esc</kbd> <span data-i18n="hintClose">close</span></span></div>
   </div>
 </div>
 <div id="drawer" class="drawer" hidden><div class="drawer-box"><button class="ghost drawer-close" id="drawer-close">✕</button><div id="drawer-body"></div></div></div>

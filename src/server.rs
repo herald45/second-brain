@@ -26,6 +26,7 @@ const KINDS: &[&str] = &[
     "task_delete",
     "plan",
     "session",
+    "session_move",
     "ask",
     "synth",
     "undo",
@@ -37,6 +38,8 @@ const KINDS: &[&str] = &[
     "unlink",
     "calendar_sync",
     "event",
+    "event_delete",
+    "event_update",
     "calendar_block",
     "calendar_delete",
     "calendar_restore",
@@ -251,21 +254,22 @@ const ASSETS: &[(&str, &str, &str)] = &[
     ("/css/base.css", include_str!("../web/css/base.css"), CSS),
     ("/css/tasks.css", include_str!("../web/css/tasks.css"), CSS),
     ("/css/today.css", include_str!("../web/css/today.css"), CSS),
+    ("/css/calendar.css", include_str!("../web/css/calendar.css"), CSS),
     ("/css/journal.css", include_str!("../web/css/journal.css"), CSS),
     ("/css/knowledge.css", include_str!("../web/css/knowledge.css"), CSS),
     ("/css/graph.css", include_str!("../web/css/graph.css"), CSS),
     ("/css/activity.css", include_str!("../web/css/activity.css"), CSS),
-    ("/css/history.css", include_str!("../web/css/history.css"), CSS),
     ("/css/palette.css", include_str!("../web/css/palette.css"), CSS),
     ("/css/collections.css", include_str!("../web/css/collections.css"), CSS),
     ("/js/core.js", include_str!("../web/js/core.js"), JS),
     ("/js/tasks.js", include_str!("../web/js/tasks.js"), JS),
+    ("/js/schedule.js", include_str!("../web/js/schedule.js"), JS),
+    ("/js/calendar.js", include_str!("../web/js/calendar.js"), JS),
     ("/js/today.js", include_str!("../web/js/today.js"), JS),
     ("/js/journal.js", include_str!("../web/js/journal.js"), JS),
     ("/js/knowledge.js", include_str!("../web/js/knowledge.js"), JS),
     ("/js/graph.js", include_str!("../web/js/graph.js"), JS),
     ("/js/activity.js", include_str!("../web/js/activity.js"), JS),
-    ("/js/history.js", include_str!("../web/js/history.js"), JS),
     ("/js/palette.js", include_str!("../web/js/palette.js"), JS),
     ("/js/collections.js", include_str!("../web/js/collections.js"), JS),
     ("/js/main.js", include_str!("../web/js/main.js"), JS),
@@ -550,6 +554,11 @@ fn execute(mut brain: Brain, kind: &str, p: &Value) -> Result<Value> {
             ensure!(["done", "missed"].contains(&text(p, "status")?), "session status must be done or missed");
             json!({"message":planner::mark_session(&brain,id(p)?,text(p,"status")?)?})
         }
+        "session_move" => {
+            let start = crate::util::parse_ts(text(p, "start")?)?;
+            let end = crate::util::parse_ts(text(p, "end")?)?;
+            json!({"message":planner::move_session(&brain, id(p)?, start, end)?})
+        }
         "ask" => match retrieval::ask(&brain, text(p, "question")?)? {
             retrieval::Answer::Deterministic(text) => json!({"text":text,"sources":[],"model":false}),
             retrieval::Answer::Model { text, sources, context_tokens } => {
@@ -634,7 +643,7 @@ fn execute(mut brain: Brain, kind: &str, p: &Value) -> Result<Value> {
             json!({"pushed":r.pushed,"removed":r.removed})
         }
         "event" => {
-            let be = calendar::Backend::google(&brain)?.context("Connect Google Calendar on the server first")?;
+            let be = calendar::Backend::google(&brain)?;
             let event = if p.get("date").is_some() {
                 crate::gcal_admin::from_form(
                     text(p, "date")?,
@@ -647,8 +656,53 @@ fn execute(mut brain: Brain, kind: &str, p: &Value) -> Result<Value> {
                 crate::gcal_admin::understand(&brain, text(p, "text")?)?
             };
             let description = event.describe();
-            let event_id = if flag(p, "apply") { Some(crate::gcal_admin::create(&brain, &be, &event)?) } else { None };
-            json!({"text":description,"id":event_id,"applied":flag(p,"apply")})
+            // Without Google the event is kept here only (agenda + planner), never lost.
+            let event_id = match (&be, flag(p, "apply")) {
+                (Some(be), true) => Some(crate::gcal_admin::create(&brain, be, &event)?),
+                (None, true) => Some(crate::gcal_admin::create_local(&brain, &event)?),
+                _ => None,
+            };
+            json!({"text":description,"id":event_id,"applied":flag(p,"apply"),"local":be.is_none()})
+        }
+        "event_update" => {
+            let be = calendar::Backend::google(&brain)?;
+            let event = crate::gcal_admin::from_form(
+                text(p, "date")?,
+                p.get("time").and_then(Value::as_str).unwrap_or(""),
+                text(p, "title")?,
+                p.get("description").and_then(Value::as_str).unwrap_or(""),
+                brain.today(),
+            )?;
+            let id =
+                p.get("id").map(|v| v.as_str().map(String::from).unwrap_or_else(|| v.to_string())).unwrap_or_default();
+            crate::gcal_admin::update(&brain, be.as_ref(), text(p, "source")?, &id, &event)?;
+            json!({"text":event.describe()})
+        }
+        "event_delete" => {
+            if text(p, "kind")? == "session" {
+                // Like deleting it in Google: cancelled, and that slot stays free from re-planning.
+                let sid = id(p)?;
+                let (start, end): (String, String) =
+                    brain.conn.query_row("SELECT start, end FROM sessions WHERE id=?1", [sid], |r| {
+                        Ok((r.get(0)?, r.get(1)?))
+                    })?;
+                brain.conn.execute("UPDATE sessions SET status='cancelled' WHERE id=?1", [sid])?;
+                brain.conn.execute(
+                    "INSERT INTO busy(source, start, end, title) VALUES ('declined', ?1, ?2, 'declined work block')",
+                    rusqlite::params![start, end],
+                )?;
+                actions::log(&brain.conn, "user", "session_removed", &format!("session #{sid} removed"), None)?;
+                json!({"backup":null})
+            } else {
+                let be = calendar::Backend::google(&brain)?;
+                let start = crate::util::parse_ts(text(p, "start")?)?;
+                let day = brain.local(start).date_naive();
+                let id = p
+                    .get("id")
+                    .map(|v| v.as_str().map(String::from).unwrap_or_else(|| v.to_string()))
+                    .unwrap_or_default();
+                json!({"backup":crate::gcal_admin::remove(&brain, be.as_ref(), text(p, "source")?, &id, day)?})
+            }
         }
         "calendar_block" => {
             let be = calendar::Backend::google(&brain)?.context("Connect Google Calendar on the server first")?;
@@ -711,7 +765,17 @@ fn execute(mut brain: Brain, kind: &str, p: &Value) -> Result<Value> {
         }
         _ => bail!("unsupported operation"),
     };
-    if matches!(kind, "ingest" | "task_add" | "task_edit" | "task_status" | "task_delete" | "session") {
+    if matches!(
+        kind,
+        "ingest"
+            | "task_add"
+            | "task_edit"
+            | "task_status"
+            | "task_delete"
+            | "session"
+            | "session_move"
+            | "event_delete"
+    ) {
         match calendar::Backend::google(&brain) {
             Ok(Some(be)) => match crate::daemon::sync_google(&brain, &be, true) {
                 Ok(mut m) => messages.append(&mut m),
@@ -808,16 +872,94 @@ mod tests {
     }
 
     #[test]
+    fn events_without_google_are_kept_here_and_removable() {
+        let (home, brain) = fixture();
+        let made =
+            execute(brain, "event", &json!({"date":"2026-12-10","time":"14:00-15:30","title":"Dentist","apply":true}))
+                .unwrap();
+        assert_eq!(made["local"], true);
+        let source = made["id"].as_str().unwrap().to_string();
+        let brain = Brain::open(home.path()).unwrap();
+        let title: String =
+            brain.conn.query_row("SELECT title FROM busy WHERE source=?1", [&source], |r| r.get(0)).unwrap();
+        assert_eq!(title, "Dentist");
+        execute(
+            brain,
+            "event_update",
+            &json!({"source":source,"date":"2026-12-11 - 2026-12-12","title":"Dentist (moved)"}),
+        )
+        .unwrap();
+        let brain = Brain::open(home.path()).unwrap();
+        let days: Vec<(String, String)> = brain
+            .conn
+            .prepare("SELECT title, start FROM busy WHERE source=?1 ORDER BY start")
+            .unwrap()
+            .query_map([&source], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert_eq!(days.len(), 2, "an all-day event over two days: {days:?}");
+        assert_eq!(days[0].0, "Dentist (moved)");
+        let start = days[0].1.clone();
+        execute(brain, "event_delete", &json!({"kind":"event","source":source,"start":start})).unwrap();
+        let brain = Brain::open(home.path()).unwrap();
+        let left: i64 = brain.conn.query_row("SELECT count(*) FROM busy", [], |r| r.get(0)).unwrap();
+        assert_eq!(left, 0);
+    }
+
+    #[test]
+    fn a_planned_session_can_be_dragged_to_another_time() {
+        let (home, brain) = fixture();
+        execute(brain, "task_add", &json!({"text":"Write the report 2026-12-20"})).unwrap();
+        let brain = Brain::open(home.path()).unwrap();
+        let task: i64 = brain.conn.query_row("SELECT id FROM tasks", [], |r| r.get(0)).unwrap();
+        brain
+            .conn
+            .execute(
+                "INSERT INTO sessions(task_id, start, end, status, gcal_id, created_at)
+                 VALUES (?1, '2026-12-14T09:00:00Z', '2026-12-14T10:00:00Z', 'planned', 'g1', '2026-12-09T00:00:00Z')",
+                [task],
+            )
+            .unwrap();
+        let sid = brain.conn.last_insert_rowid();
+        execute(brain, "session_move", &json!({"id":sid,"start":"2026-12-15T13:00:00Z","end":"2026-12-15T14:30:00Z"}))
+            .unwrap();
+        let brain = Brain::open(home.path()).unwrap();
+        let (start, end, gcal): (String, String, Option<String>) = brain
+            .conn
+            .query_row("SELECT start, end, gcal_id FROM sessions WHERE id=?1", [sid], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .unwrap();
+        assert_eq!((start.as_str(), end.as_str()), ("2026-12-15T13:00:00Z", "2026-12-15T14:30:00Z"));
+        assert_eq!(gcal, None, "the old Google event is dropped and pushed again");
+        let stale = crate::db::kv_get(&brain.conn, "gcal_tombstones").unwrap().unwrap_or_default();
+        assert!(stale.contains("g1"));
+    }
+
+    #[test]
     fn completed_task_survives_reingesting_the_same_daily() {
         let (home, brain) = fixture();
-        std::fs::write(brain.vault().join("journal/2026-12-03.md"), "- [ ] Finish report\n").unwrap();
-        let payload = json!({"path":"journal/2026-12-03.md","offline":true});
-        let report = execute(brain, "ingest", &payload).unwrap();
+        std::fs::write(brain.vault().join("journal/2026-12-03.md"), "Finish the report.\n").unwrap();
+        // The model reads the note: one task, every time it sees it.
+        let with_model = |mut brain: Brain| {
+            brain.provider = crate::inference::Provider::custom(|_| {
+                Ok(r#"{"items":[{"t":"task","b":1,"title":"Finish report"}]}"#.into())
+            });
+            brain.cfg.calendar.tasks_sync = false;
+            brain.cfg.ingest.llm_extraction = true;
+            brain
+        };
+        let payload = json!({"path":"journal/2026-12-03.md"});
+        let report = execute(with_model(brain), "ingest", &payload).unwrap();
         assert_eq!(report["tasks_created"], 1);
         let brain = Brain::open(home.path()).unwrap();
         let task = tasks::ranked(&brain).unwrap().remove(0);
         tasks::set_status(&brain, task.id, "done").unwrap();
-        let report = execute(brain, "ingest", &payload).unwrap();
+        // Same note re-analysed from scratch: the finished task stays finished.
+        brain.conn.execute("UPDATE sources SET content_hash=NULL", []).unwrap();
+        brain.conn.execute("UPDATE blocks SET status='pending'", []).unwrap();
+        let report = execute(with_model(brain), "ingest", &payload).unwrap();
         assert_eq!(report["tasks_created"], 0);
         let brain = Brain::open(home.path()).unwrap();
         assert_eq!(actions::TaskSnapshot::load(&brain.conn, task.id).unwrap().status, "done");

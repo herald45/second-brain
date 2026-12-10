@@ -105,7 +105,7 @@ fn agenda(brain: &Brain, query: &Query) -> Result<Value> {
     let end = brain.day_start(to);
     let mut items = rows(
         brain,
-        "SELECT id, 'event' AS kind, source, coalesce(title,'Busy') AS title, start, end FROM busy WHERE end > ?1 AND start < ?2 ORDER BY start",
+        "SELECT id, 'event' AS kind, source, coalesce(title,'Busy') AS title, start, end FROM busy WHERE end > ?1 AND start < ?2 AND source != 'declined' ORDER BY start",
         rusqlite::params![crate::util::ts(start), crate::util::ts(end)],
     )?;
     let cached =
