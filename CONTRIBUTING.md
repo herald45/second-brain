@@ -17,6 +17,11 @@ supported Rust version (see `rust-version` in `Cargo.toml`).
 
 - `crates/sb-core`: the engine. It must stay free of UI code and third-party
   services (no Google, no HTTP server, no terminal UI), so anyone can build on it.
+- `crates/sb-memory`: the public memory API on top of `sb-core`. It must build
+  without a network stack (`cargo tree -p sb-memory` has no reqwest, ratatui or
+  tiny_http; CI checks it).
+- `crates/sb-bench`: offline retrieval and answer benchmarks. Downloaded
+  datasets stay out of git (LoCoMo is CC BY-NC).
 - `src/`: the `sb` application (CLI, dashboard, HTTP API, integrations).
 - `web/`: the browser UI. Plain HTML, CSS and JavaScript, no dependency and no
   build step; everything rendered goes through `esc()` or `md()`. Shared code is
