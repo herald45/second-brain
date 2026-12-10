@@ -1289,4 +1289,8 @@ fn small_memory_is_sent_whole_and_empty_evidence_skips_the_model() {
         retrieval::Answer::Deterministic(_)
     ));
     assert_eq!(mock.calls.load(Ordering::SeqCst), 0, "no evidence, no call");
+    // Searched evidence carries its date, so the model can tell old from new.
+    retrieval::ask(&b, "What did I learn about embeddings?").unwrap();
+    let prompt = mock.prompts.lock().unwrap().last().cloned().unwrap();
+    assert!(prompt.contains("[2026-11-07 · "), "{prompt}");
 }
