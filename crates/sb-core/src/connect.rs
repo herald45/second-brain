@@ -207,6 +207,9 @@ pub fn extraction_context(brain: &Brain, note: &str) -> Result<(String, String, 
     if est_tokens(&full) <= budget {
         return Ok((tax, full, 0));
     }
+    if !brain.cfg.ingest.route_themes {
+        return Ok((tax, knowledge_map(conn, budget, false, None, None)?, 0));
+    }
     crate::ui::status("Finding the related themes");
     let req = Request {
         purpose: "route",

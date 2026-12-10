@@ -338,6 +338,9 @@ pub fn extract_system(cfg: &crate::config::Config) -> String {
         v.iter().map(|x| if quote { format!("\"{x}\"") } else { x.clone() }).collect::<Vec<_>>().join(", ")
     };
     let mut s = EXTRACT_SYSTEM.replace("{areas}", &list(&t.areas, false)).replace("{themes}", &list(&t.themes, true));
+    if !t.enabled {
+        s = without_taxonomy(&s);
+    }
     if !t.about.trim().is_empty() {
         s.push_str(&format!("\n- About the writer (context only, never extract it as an item): {}", t.about.trim()));
     }
@@ -351,11 +354,28 @@ pub fn extract_system(cfg: &crate::config::Config) -> String {
              instead of a generic idea, resource or knowledge item. Fill only the fields the note states, with the listed \
              value types (list = JSON array, date = YYYY-MM-DD); reuse the exact title of a <known> item to update it:",
         );
+        if !t.enabled {
+            s = without_taxonomy(&s);
+        }
         for def in &cfg.types {
             s.push_str(&format!("\n  {}", def.prompt_line()));
         }
     }
     s
+}
+
+/// The extraction instructions without the theme tree: no area/theme fields and no
+/// placement rule, so the model spends no tokens on it.
+fn without_taxonomy(s: &str) -> String {
+    s.replace(r#","area":"Grand theme","theme":"Theme""#, "")
+        .replace(
+            " <taxonomy> lists the grand themes and their themes (with item counts); <known> shows existing items grouped [Grand theme › Theme].",
+            " <known> shows existing items.",
+        )
+        .lines()
+        .filter(|l| !l.starts_with("- Organise every knowledge/idea/resource in a two-level tree"))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn extraction_prompt(brain: &Brain, batch: &[Pending], entry_date: NaiveDate) -> Result<(String, String, usize)> {
@@ -381,7 +401,7 @@ fn extraction_prompt(brain: &Brain, batch: &[Pending], entry_date: NaiveDate) ->
     // Taxonomy always; item detail for everything (small brain) or only the
     // routed themes (large brain): find the grand theme, then go deep.
     let (tax, known, route_calls) = crate::connect::extraction_context(brain, &all_text)?;
-    if !tax.is_empty() {
+    if !tax.is_empty() && brain.cfg.taxonomy.enabled {
         p.push_str(&format!("<taxonomy>\n{tax}\n</taxonomy>\n"));
     }
     if !known.is_empty() {
@@ -434,6 +454,7 @@ mod tests {
     #[test]
     fn system_prompt_uses_the_configured_taxonomy() {
         let mut cfg = crate::config::Config::default();
+        cfg.taxonomy.enabled = true;
         cfg.taxonomy.areas = vec!["Gardening".into(), "Music".into()];
         cfg.taxonomy.themes = vec!["Tomatoes".into()];
         cfg.taxonomy.about = "Retired teacher.".into();
@@ -444,6 +465,19 @@ mod tests {
         assert!(s.contains("About the writer (context only, never extract it as an item): Retired teacher."));
         assert!(s.ends_with("\n- Recipes are resources."));
         assert!(!s.contains("{areas}") && !s.contains("{themes}"));
+    }
+
+    #[test]
+    fn theme_tree_is_off_by_default() {
+        let types = "[[types]]\nname = \"book\"\nfields = [{ name = \"author\" }]\n";
+        let mut cfg = toml::from_str::<crate::config::Config>(types).unwrap();
+        let s = extract_system(&cfg);
+        assert!(!s.contains("\"area\"") && !s.contains("\"theme\""));
+        assert!(!s.contains("two-level tree") && !s.contains("<taxonomy>"));
+        assert!(s.contains("<known> shows existing items."));
+        cfg.taxonomy.enabled = true;
+        let s = extract_system(&cfg);
+        assert!(s.contains("two-level tree") && s.contains("\"area\":\"Grand theme\""));
     }
 
     #[test]

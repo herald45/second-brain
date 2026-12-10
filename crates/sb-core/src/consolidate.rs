@@ -79,7 +79,7 @@ pub fn run(brain: &Brain, use_llm: bool) -> Result<Report> {
 
     crate::ui::status("Summarizing changed topics");
     // 3. Compact summaries for concepts/projects with many points (changed only).
-    if use_llm && brain.provider.available() {
+    if use_llm && brain.cfg.reflection.summaries && brain.provider.available() {
         let cands: Vec<(i64, String)> = conn
             .prepare(
                 "SELECT e.id, e.name FROM entities e JOIN memory_entities me ON me.entity_id=e.id JOIN memories m ON m.id=me.memory_id
@@ -128,7 +128,7 @@ pub fn run(brain: &Brain, use_llm: bool) -> Result<Report> {
     }
 
     // 4. Reflection: link what belongs together (incremental: 0 calls if nothing new).
-    if use_llm {
+    if use_llm && brain.cfg.reflection.connect {
         match crate::connect::run(brain, false) {
             Ok(c) => rep.connections = c.links,
             Err(e) => tracing::warn!("connection pass failed: {e:#}"),

@@ -27,6 +27,7 @@ pub struct Config {
     pub autonomy: AutonomyConfig,
     pub sync: SyncConfig,
     pub taxonomy: TaxonomyConfig,
+    pub reflection: ReflectionConfig,
     /// Item types this brain tracks beyond the built-in ones (`[[types]]`).
     pub types: Vec<crate::types::TypeDef>,
 }
@@ -46,6 +47,7 @@ impl Default for Config {
             autonomy: AutonomyConfig::default(),
             sync: SyncConfig::default(),
             taxonomy: TaxonomyConfig::default(),
+            reflection: ReflectionConfig::default(),
             types: Vec::new(),
         }
     }
@@ -120,6 +122,9 @@ impl Default for BudgetConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TaxonomyConfig {
+    /// Ask the model to place every item in a grand theme › theme tree. Off by
+    /// default: it costs output tokens and has not been shown to help retrieval.
+    pub enabled: bool,
     /// Example grand themes (broad domains). Guidance, not a closed list.
     pub areas: Vec<String>,
     /// Example themes (sub-domains of a grand theme).
@@ -134,12 +139,25 @@ impl Default for TaxonomyConfig {
     fn default() -> Self {
         let v = |xs: &[&str]| xs.iter().map(|x| x.to_string()).collect();
         TaxonomyConfig {
+            enabled: false,
             areas: v(&["Work", "Learning", "Technology", "Health", "Finance", "Relationships", "Creativity"]),
             themes: v(&["Team meetings", "Reading notes", "Home lab", "Running", "Budgeting"]),
             about: String::new(),
             rules: Vec::new(),
         }
     }
+}
+
+/// Model passes that run on top of extraction during maintenance (`sb consolidate`,
+/// the daemon). Off by default until the benchmark shows they pay for themselves;
+/// `sb connect` still runs the connection pass on demand.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReflectionConfig {
+    /// Two-sentence model summary of concepts with many points (up to 3 calls per run).
+    pub summaries: bool,
+    /// Connection pass at the end of maintenance (up to 6 calls).
+    pub connect: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -150,13 +168,16 @@ pub struct IngestConfig {
     pub llm_extraction: bool,
     /// Extraction attempts per block before it is marked failed.
     pub max_attempts: u32,
-    /// After an ingestion that created new items, run the connection agent (1 call).
+    /// After an ingestion that created new items, run the connection agent (up to 6 calls).
     pub auto_connect: bool,
+    /// Past `budget.knowledge_map_tokens`, spend one extra call per batch to pick the
+    /// themes shown to the model. When false, the most recent items are shown instead.
+    pub route_themes: bool,
 }
 
 impl Default for IngestConfig {
     fn default() -> Self {
-        IngestConfig { llm_extraction: true, max_attempts: 3, auto_connect: true }
+        IngestConfig { llm_extraction: true, max_attempts: 3, auto_connect: false, route_themes: false }
     }
 }
 
@@ -419,10 +440,19 @@ max_batch_tokens = 12000
 
 [ingest]
 llm_extraction = true
-# After new items appear, a reflection pass links them to everything else (1 call).
-auto_connect = true
+# After new items appear, a reflection pass links them to everything else (up to 6 calls).
+auto_connect = false
+# On a large brain, one extra call per note picks the themes the model sees.
+route_themes = false
+
+[reflection]
+# Model passes during maintenance (sb consolidate, daemon). Off until measured.
+summaries = false
+connect = false
 
 [taxonomy]
+# Place every item in a grand theme › theme tree (costs output tokens).
+enabled = false
 # How the model organises your knowledge: grand themes › themes › items.
 # These are examples it reuses and extends, not a closed list: describe your own world.
 areas = ["Work", "Learning", "Technology", "Health", "Finance", "Relationships", "Creativity"]

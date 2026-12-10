@@ -38,6 +38,15 @@ minor versions).
 
 ### Changed
 
+- Costly model passes are off by default until the memory benchmark shows they
+  help: the theme tree in extraction (`[taxonomy] enabled`), the connection pass
+  after ingestion (`[ingest] auto_connect`), theme routing on large brains
+  (`[ingest] route_themes`) and the maintenance summaries and connection pass
+  (`[reflection] summaries`, `connect`). Ingestion is one call per batch. Set
+  the keys to `true` to get the previous behaviour; `sb connect` still runs on
+  demand. An existing `config.toml` without `[taxonomy] enabled = true` stops
+  placing new items in themes.
+
 - Notes have no syntax any more: write, dictate or paste plain text and the model
   reads all of it. Checkboxes, `~2h`, `!!`, `+project`, `TIL:` / `Idea:` /
   `Decision:` prefixes, type prefixes and the offline heuristic extractor are

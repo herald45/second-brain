@@ -718,6 +718,7 @@ fn large_brain_routes_to_relevant_themes_first() {
     let calls = Arc::new(Mutex::new(vec![]));
     let mut c = cfg();
     c.budget.knowledge_map_tokens = 20; // force the "too big for one prompt" path
+    c.ingest.route_themes = true;
     let b = Brain::open_with(d.path(), c, mock_with_extras(calls.clone()), now()).unwrap();
     write_journal(&b, "2026-11-06.md", EXAMPLE);
     ingest::ingest_all(&b).unwrap();
@@ -731,6 +732,24 @@ fn large_brain_routes_to_relevant_themes_first() {
     assert_eq!(r.llm_calls, 2);
     assert!(log[0].1.contains("<taxonomy>") && log[0].1.contains("cosine"), "router sees taxonomy + note");
     assert!(log[1].1.contains("<known>") && log[1].1.contains("Vector Embeddings"), "deep context loaded");
+}
+
+#[test]
+fn large_brain_does_not_route_by_default() {
+    let d = tempfile::tempdir().unwrap();
+    let calls = Arc::new(Mutex::new(vec![]));
+    let mut c = cfg();
+    c.budget.knowledge_map_tokens = 20;
+    let b = Brain::open_with(d.path(), c, mock_with_extras(calls.clone()), now()).unwrap();
+    write_journal(&b, "2026-11-06.md", EXAMPLE);
+    ingest::ingest_all(&b).unwrap();
+    calls.lock().unwrap().clear();
+
+    write_journal(&b, "2026-11-07.md", "Today I learned more about vector embeddings and cosine similarity.\n");
+    let r = ingest::ingest_all(&b).unwrap();
+    let purposes: Vec<String> = calls.lock().unwrap().iter().map(|(p, _)| p.clone()).collect();
+    assert_eq!(purposes, vec!["extract"], "one call per batch, no routing");
+    assert_eq!(r.llm_calls, 1);
 }
 
 #[test]
