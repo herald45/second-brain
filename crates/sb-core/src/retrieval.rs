@@ -137,6 +137,37 @@ pub fn memory_context(brain: &Brain, query: &str, budget: usize) -> Result<(Stri
     Ok((packed, sources))
 }
 
+/// Every journal block, oldest first, when they all fit in `budget` tokens:
+/// for a small memory this beats any search (nothing to miss). `None` otherwise.
+pub fn whole_memory(brain: &Brain, budget: usize) -> Result<Option<(String, Vec<String>)>> {
+    if budget == 0 {
+        return Ok(None);
+    }
+    let total: i64 = brain.conn.query_row(
+        "SELECT coalesce(sum((length(text) + 3) / 4 + 12), 0) FROM blocks WHERE present=1",
+        [],
+        |r| r.get(0),
+    )?;
+    if total as usize > budget {
+        return Ok(None);
+    }
+    let mut st = brain.conn.prepare(
+        "SELECT coalesce(s.entry_date, ''), s.path || ':' || b.line, b.text FROM blocks b JOIN sources s ON s.id=b.source_id
+         WHERE b.present=1 ORDER BY s.entry_date, s.path, b.line",
+    )?;
+    let rows: Vec<(String, String, String)> =
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
+    let mut sources = vec![];
+    let mut out = String::new();
+    for (date, src, text) in rows {
+        out.push_str(&format!("- [{date}] {} ({src})\n", text.trim()));
+        if !sources.contains(&src) {
+            sources.push(src);
+        }
+    }
+    Ok(Some((out, sources)))
+}
+
 pub enum Answer {
     Deterministic(String),
     Model { text: String, sources: Vec<String>, context_tokens: usize },
@@ -150,7 +181,14 @@ pub fn ask(brain: &Brain, question: &str) -> Result<Answer> {
     let b = &brain.cfg.budget;
     let profile = profile_context(brain, b.profile_tokens)?;
     let ops = ops_context(brain, b.ops_tokens)?;
-    let (mems, sources) = memory_context(brain, question, b.memory_tokens)?;
+    let (mems, sources) = match whole_memory(brain, b.whole_memory_tokens)? {
+        Some(all) => all,
+        None => memory_context(brain, question, b.memory_tokens)?,
+    };
+    // No evidence at all: say so without spending a model call.
+    if mems.trim().is_empty() {
+        return Ok(Answer::Deterministic("Nothing in your notes matches this question.".into()));
+    }
     let today = brain.today();
     let prompt = format!(
         "Today: {today}.\n<profile>\n{profile}</profile>\n<tasks>\n{ops}</tasks>\n<memories>\n{mems}</memories>\nQuestion: {question}"

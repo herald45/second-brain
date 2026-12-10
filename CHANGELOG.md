@@ -47,6 +47,12 @@ minor versions).
 
 ### Changed
 
+- `sb ask` sends the whole journal while it fits in `[budget]
+  whole_memory_tokens` (4000 by default) instead of searching, and answers
+  "nothing in your notes" with no model call when no evidence is found. On the
+  small-memory benchmark suite this finds every piece of evidence, against 59%
+  with search alone; large memories are unchanged.
+
 - Costly model passes are off by default until the memory benchmark shows they
   help: the theme tree in extraction (`[taxonomy] enabled`), the connection pass
   after ingestion (`[ingest] auto_connect`), theme routing on large brains

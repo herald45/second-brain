@@ -1264,3 +1264,29 @@ fn replay_keeps_old_dates_and_rejects_bad_rows() {
         b.conn.query_row("SELECT due FROM tasks WHERE title='Mathematics exam'", [], |r| r.get(0)).unwrap();
     assert_eq!(due, "2026-11-12");
 }
+
+#[test]
+fn small_memory_is_sent_whole_and_empty_evidence_skips_the_model() {
+    let d = tempfile::tempdir().unwrap();
+    let (prov, mock) = mock_provider();
+    let b = setup(d.path(), prov);
+    write_journal(&b, "2026-11-07.md", EXAMPLE);
+    ingest::ingest_all(&b).unwrap();
+    let base = mock.calls.load(Ordering::SeqCst);
+    // No word in common with the notes: search alone would find nothing.
+    match retrieval::ask(&b, "Quelle idée d'entreprise j'ai eue ?").unwrap() {
+        retrieval::Answer::Model { sources, .. } => assert!(sources.len() >= 6, "every block: {sources:?}"),
+        _ => panic!("expected a model answer over the whole memory"),
+    }
+    assert_eq!(mock.calls.load(Ordering::SeqCst), base + 1);
+
+    let mut c = cfg();
+    c.budget.whole_memory_tokens = 0;
+    let (prov, mock) = mock_provider();
+    let b = Brain::open_with(d.path(), c, prov, now()).unwrap();
+    assert!(matches!(
+        retrieval::ask(&b, "Quel est mon groupe sanguin ?").unwrap(),
+        retrieval::Answer::Deterministic(_)
+    ));
+    assert_eq!(mock.calls.load(Ordering::SeqCst), 0, "no evidence, no call");
+}

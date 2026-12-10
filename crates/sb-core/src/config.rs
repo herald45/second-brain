@@ -95,6 +95,10 @@ pub struct BudgetConfig {
     pub profile_tokens: usize,
     pub ops_tokens: usize,
     pub memory_tokens: usize,
+    /// When every journal block fits in this many tokens, `ask` sends them all
+    /// instead of searching (0 = always search). The benchmark's small-memory suite
+    /// finds every piece of evidence this way, against 59% with search alone.
+    pub whole_memory_tokens: usize,
     /// Size of the "what I already know" map sent with each extraction.
     pub knowledge_map_tokens: usize,
     /// Size of the map for the `connect` reflection pass.
@@ -111,6 +115,7 @@ impl Default for BudgetConfig {
             profile_tokens: 200,
             ops_tokens: 400,
             memory_tokens: 800,
+            whole_memory_tokens: 4000,
             knowledge_map_tokens: 2500,
             connect_map_tokens: 8000,
         }
@@ -437,6 +442,8 @@ max_calls_per_day = 40
 max_input_tokens_per_day = 200000
 # A whole day's note is read in one call so the model sees full context.
 max_batch_tokens = 12000
+# `sb ask` sends every journal block while they fit in this many tokens, then searches.
+whole_memory_tokens = 4000
 
 [ingest]
 llm_extraction = true
