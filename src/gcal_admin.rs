@@ -480,13 +480,72 @@ fn fr(brain: &Brain) -> bool {
 /// keeps it free, and deleting it here or in Google removes it. Returns its id.
 pub fn create(brain: &Brain, be: &Backend, ev: &NewEvent) -> Result<String> {
     let cal = crate::calendar::agent_calendar(brain, be)?;
-    let tz = &brain.cfg.timezone;
     let signature = if fr(brain) { "Ajouté par Second Brain." } else { "Added by Second Brain." };
     let desc = match &ev.description {
         Some(d) => format!("{d}\n\n- {signature}"),
         None => signature.to_string(),
     };
-    let mut body = json!({ "summary": ev.title, "description": desc });
+    let mut body = event_body(brain, ev);
+    body["description"] = json!(desc);
+    let id = match be {
+        Backend::Google(g) => {
+            let v = g.req("POST", url(&["calendars", &cal, "events"])?.as_str(), Some(body))?;
+            v["id"].as_str().context("no event id")?.to_string()
+        }
+        Backend::Fake(f) => {
+            let mut f = f.borrow_mut();
+            f.seq += 1;
+            format!("event{}", f.seq)
+        }
+    };
+    record(brain, &format!("block:{id}"), ev, &brain.cfg.calendar.agent_calendar_name, "calendar_event_added")?;
+    Ok(id)
+}
+
+/// Change an existing agenda event (title, day(s), times; the note only when given).
+/// Same sources as [`remove`]: Second Brain calendar, local, or your own calendar.
+pub fn update(brain: &Brain, be: Option<&Backend>, source: &str, id: &str, ev: &NewEvent) -> Result<()> {
+    let mut body = event_body(brain, ev);
+    if let Some(d) = &ev.description {
+        body["description"] = json!(d);
+    }
+    if let Some(gid) = source.strip_prefix("block:").or_else(|| source.strip_prefix("sbcal:")) {
+        let be = be.context("Connect Google Calendar on the server first")?;
+        let cal = crate::calendar::agent_calendar(brain, be)?;
+        if let Backend::Google(g) = be {
+            g.req("PATCH", url(&["calendars", &cal, "events", gid])?.as_str(), Some(body))?;
+        }
+        brain
+            .conn
+            .execute("DELETE FROM busy WHERE source IN (?1, ?2)", [format!("block:{gid}"), format!("sbcal:{gid}")])?;
+        return record(
+            brain,
+            &format!("block:{gid}"),
+            ev,
+            &brain.cfg.calendar.agent_calendar_name,
+            "calendar_event_changed",
+        );
+    }
+    if source.starts_with("local:") {
+        anyhow::ensure!(brain.conn.execute("DELETE FROM busy WHERE source=?1", [source])? > 0, "event not found");
+        return record(brain, source, ev, "local", "calendar_event_changed");
+    }
+    anyhow::ensure!(source == "primary", "this event can't be changed from here");
+    anyhow::ensure!(
+        brain.cfg.calendar.events_access,
+        "changing events of your calendar needs `sb calendar auth --events`"
+    );
+    let g = google(be.context("Connect Google Calendar on the server first")?)?;
+    g.req("PATCH", url(&["calendars", "primary", "events", id])?.as_str(), Some(body))?;
+    brain.conn.execute("DELETE FROM kv WHERE key GLOB 'api_primary_events_*'", [])?;
+    actions::log(&brain.conn, "user", "calendar_event_changed", &ev.describe(), None)?;
+    Ok(())
+}
+
+/// Title and time of an event as Google expects them.
+fn event_body(brain: &Brain, ev: &NewEvent) -> Value {
+    let tz = &brain.cfg.timezone;
+    let mut body = json!({ "summary": ev.title });
     match &ev.when {
         When::Days(a, b) => {
             body["start"] = json!({"date": a.to_string()});
@@ -501,17 +560,61 @@ pub fn create(brain: &Brain, be: &Backend, ev: &NewEvent) -> Result<String> {
     if let Some(l) = &ev.location {
         body["location"] = json!(l);
     }
-    let id = match be {
-        Backend::Google(g) => {
-            let v = g.req("POST", url(&["calendars", &cal, "events"])?.as_str(), Some(body))?;
-            v["id"].as_str().context("no event id")?.to_string()
-        }
-        Backend::Fake(f) => {
-            let mut f = f.borrow_mut();
-            f.seq += 1;
-            format!("event{}", f.seq)
-        }
-    };
+    body
+}
+
+/// Without Google: the event lives only here, as busy time the agenda shows and the
+/// planner keeps free. Returns its source (`local:<n>`).
+pub fn create_local(brain: &Brain, ev: &NewEvent) -> Result<String> {
+    let n: i64 = brain.conn.query_row("SELECT coalesce(max(id), 0) + 1 FROM busy", [], |r| r.get(0))?;
+    let source = format!("local:{n}");
+    record(brain, &source, ev, "local", "calendar_event_added")?;
+    Ok(source)
+}
+
+/// Remove one agenda event by its `source`: a Second Brain calendar event
+/// (`block:`/`sbcal:`), a local one (`local:`), or one of your own calendar
+/// (`primary`, needs the events scope; saved first, returns the backup to restore).
+pub fn remove(brain: &Brain, be: Option<&Backend>, source: &str, id: &str, day: NaiveDate) -> Result<Option<String>> {
+    let tx_log = |what: &str| actions::log(&brain.conn, "user", "calendar_unblock", what, None);
+    if let Some(ev) = source.strip_prefix("block:").or_else(|| source.strip_prefix("sbcal:")) {
+        let be = be.context("Connect Google Calendar on the server first")?;
+        be.delete_event(&crate::calendar::agent_calendar(brain, be)?, ev)?;
+        let title: Option<String> = brain
+            .conn
+            .query_row(
+                "SELECT title FROM busy WHERE source IN (?1, ?2)",
+                [format!("block:{ev}"), format!("sbcal:{ev}")],
+                |r| r.get(0),
+            )
+            .ok();
+        brain
+            .conn
+            .execute("DELETE FROM busy WHERE source IN (?1, ?2)", [format!("block:{ev}"), format!("sbcal:{ev}")])?;
+        tx_log(&format!("event « {} » removed", title.unwrap_or_default()))?;
+        return Ok(None);
+    }
+    if source.starts_with("local:") {
+        let n = brain.conn.execute("DELETE FROM busy WHERE source=?1", [source])?;
+        anyhow::ensure!(n > 0, "event not found");
+        tx_log(&format!("local event {source} removed"))?;
+        return Ok(None);
+    }
+    anyhow::ensure!(source == "primary", "this event can't be removed from here");
+    anyhow::ensure!(
+        brain.cfg.calendar.events_access,
+        "removing events of your calendar needs `sb calendar auth --events`"
+    );
+    let be = be.context("Connect Google Calendar on the server first")?;
+    let events: Vec<Event> = list(brain, be, "primary", day, day)?.into_iter().filter(|e| e.id == id).collect();
+    anyhow::ensure!(!events.is_empty(), "event not found in your calendar");
+    let file = delete(brain, be, &events)?;
+    brain.conn.execute("DELETE FROM kv WHERE key GLOB 'api_primary_events_*'", [])?;
+    Ok(file.file_name().map(|f| f.to_string_lossy().into_owned()))
+}
+
+/// Store an event as busy time and log it.
+fn record(brain: &Brain, source: &str, ev: &NewEvent, calendar: &str, kind: &str) -> Result<()> {
     let local = |t: chrono::NaiveDateTime| {
         use chrono::TimeZone;
         brain.tz.from_local_datetime(&t).earliest().map(|t| t.with_timezone(&chrono::Utc))
@@ -527,13 +630,12 @@ pub fn create(brain: &Brain, be: &Backend, ev: &NewEvent) -> Result<String> {
     for (a, b) in spans {
         tx.execute(
             "INSERT INTO busy(source, start, end, title) VALUES (?1, ?2, ?3, ?4)",
-            params![format!("block:{id}"), ts(a), ts(b), ev.title],
+            params![source, ts(a), ts(b), ev.title],
         )?;
     }
-    let name = &brain.cfg.calendar.agent_calendar_name;
-    actions::log(&tx, "user", "calendar_event_added", &format!("{} ({name})", ev.describe()), None)?;
+    actions::log(&tx, "user", kind, &format!("{} ({calendar})", ev.describe()), None)?;
     tx.commit()?;
-    Ok(id)
+    Ok(())
 }
 
 #[cfg(test)]
