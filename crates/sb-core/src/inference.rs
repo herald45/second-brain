@@ -7,7 +7,7 @@
 
 use crate::config::{BudgetConfig, ProviderConfig};
 use crate::util::{est_tokens, sha256_hex, truncate_chars, ts};
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
@@ -168,8 +168,13 @@ impl Provider {
                 let out = run_command(cmd, &args, &input, timeout, workdir)?;
                 parse_codex_jsonl(&out)
             }
+            #[cfg(not(feature = "anthropic-api"))]
+            Provider::AnthropicApi { .. } => {
+                anyhow::bail!("this build has no Anthropic API provider (feature `anthropic-api`)")
+            }
+            #[cfg(feature = "anthropic-api")]
             Provider::AnthropicApi { model, key_env } => {
-                let key = std::env::var(key_env).map_err(|_| anyhow!("env {key_env} not set"))?;
+                let key = std::env::var(key_env).map_err(|_| anyhow::anyhow!("env {key_env} not set"))?;
                 let client = reqwest::blocking::Client::builder().timeout(timeout).build()?;
                 let body = serde_json::json!({
                     "model": model,
