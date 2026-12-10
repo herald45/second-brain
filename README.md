@@ -2,306 +2,111 @@
 
 # 🧠 Second Brain
 
-**An open-source, local-first second brain engine.**
-Write plain Markdown. Get typed memory, tasks, a knowledge graph, a planned week and periodic syntheses.
-Use it from the browser, the terminal or your editor, or build your own app on the engine.
+**Dictate or paste your day in plain text. Get tasks, typed memory, a knowledge graph and a planned week.**
+Local-first, one model call per changed note, usable from the browser, the terminal or your editor.
 
 [![CI](https://img.shields.io/github/actions/workflow/status/jonathan-is-working/second-brain/ci.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=CI)](https://github.com/jonathan-is-working/second-brain/actions/workflows/ci.yml)
 [![Rust](https://img.shields.io/badge/Rust-1.88%2B-dea584?style=for-the-badge&logo=rust&logoColor=white)](https://www.rust-lang.org/)
-[![License](https://img.shields.io/badge/License-MIT%20%2F%20Apache--2.0-blue?style=for-the-badge)](#-license)
-[![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen?style=for-the-badge)](CONTRIBUTING.md)
+[![License](https://img.shields.io/badge/License-MIT%20%2F%20Apache--2.0-blue?style=for-the-badge)](#license)
 
-<p align="center">
-  <a href="#-preview">Preview</a> •
-  <a href="#-how-it-works">How it works</a> •
-  <a href="#-quick-start">Quick start</a> •
-  <a href="#-make-it-yours">Make it yours</a> •
-  <a href="#%EF%B8%8F-your-own-item-types">Item types</a> •
-  <a href="#-build-on-it">Build on it</a> •
-  <a href="#-documentation">Docs</a>
-</p>
+![Web UI](docs/web-today.png)
 
 </div>
 
----
+## Why
 
-## 🖼️ Preview
+- **You only write.** A daily note in plain words, typed, dictated or pasted. No syntax, no forms, no folders.
+- **The model reads it all.** One validated JSON call per *changed* note, about 1.5k tokens for a typical day, turns it into tasks, deadlines, knowledge, ideas and links. Claude CLI, Codex CLI, the Anthropic API or your own function.
+- **Rust does the rest.** Validation, dates, planning, search, undo and the UIs need no model.
+- **Plain files you own.** One SQLite file plus Obsidian-ready Markdown notes. Your journal is never modified; every change keeps its source line and can be undone.
 
-<div align="center">
+## Quick start
 
-**Web UI** (`sb web`)
+```sh
+git clone https://github.com/jonathan-is-working/second-brain && cd second-brain
+cargo install --path . --locked   # installs `sb`
+sb init                  # creates ~/second-brain (or $SB_HOME)
+$EDITOR "$(sb journal)"  # write today
+sb ingest                # or keep `sb daemon` running
+sb web                   # browser UI   ·   sb dash: terminal UI
+```
 
-![Web UI: today](docs/web-today.png)
+Try it on a fictional week first: `scripts/demo.sh /tmp/sb-demo && SB_HOME=/tmp/sb-demo sb web` (add `SB_DEMO_PROVIDER=none` to stay offline).
+
+## Writing
+
+Write the way you talk: "Need to send the quarterly report by Monday, it's urgent. Learned that SQLite WAL lets readers keep going while one writer commits." The model turns that into a task due Monday with priority 1 and a knowledge note on SQLite, keeping your words. Without a model (offline, or the daemon), new text waits and is read at the next `sb ingest`.
+
+How a note is understood: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#how-notes-are-understood).
+
+## Interfaces
+
+| | |
+| :-- | :-- |
+| `sb web` | today (deadlines, to-do, calendar: add, edit or remove events, drop a task on a day to set its deadline, plan the week), a calendar by day, week or month where events and work sessions are dragged to another time or resized, a free slot is dragged to create an event and a task is dropped on a day to get that deadline, journal editor, tasks as a list sorted by deadline or a board (today / week / month), knowledge tree, graph, collections, activity. Keyboard-first: `Ctrl K` command menu, `c` new task, `e` new event, `p` plan, `g l` calendar, `g` + letter to switch views, `?` for all shortcuts. Local only, fresh token per run. |
+| `sb dash` | the same in the terminal, keyboard-driven, 9 themes shared with nvim. |
+| editor | [nvim plugin](contrib/nvim/README.md), or open `~/second-brain/vault` in Obsidian. |
+| `sb help` | every operation as a command: tasks, plan, search, ask, synth, undo, calendar, sync… |
 
 <table>
 <tr>
-<td><img src="docs/web-graph.png" alt="Knowledge graph"></td>
-<td><img src="docs/web-knowledge.png" alt="Knowledge tree and notes"></td>
+<td><img src="docs/web-command-menu.png" alt="Command menu"></td>
+<td><img src="docs/web-board.png" alt="Task board"></td>
 </tr>
 <tr>
-<td align="center"><sub>Interactive knowledge graph</sub></td>
-<td align="center"><sub>Grand themes › themes › notes, with wiki links</sub></td>
+<td align="center"><sub><code>Ctrl K</code> command menu</sub></td>
+<td align="center"><sub>tasks as a board</sub></td>
 </tr>
 </table>
-
-**Terminal dashboard** (`sb dash`)
-
-![Terminal dashboard](docs/tui-dashboard.png)
 
 <details>
 <summary>More screenshots</summary>
 
+![Calendar](docs/web-calendar.png)
+![Terminal dashboard](docs/tui-dashboard.png)
+![Knowledge graph](docs/web-graph.png)
 ![Journal editor](docs/web-journal.png)
-![Themes in the terminal](docs/tui-themes.png)
+![Knowledge tree](docs/web-knowledge.png)
+![Collections](docs/web-collections.png)
+![Terminal themes](docs/tui-themes.png)
 
 </details>
 
-<sub>All screenshots come from the example vault: <code>scripts/demo.sh</code> rebuilds it on your machine.</sub>
+## Make it yours
 
-</div>
-
----
-
-## 💡 Why
-
-Most "second brain" tools either make you file everything by hand, or send your whole life to a chatbot on every keystroke. This one sits in between:
-
-- **You only write.** A daily Markdown journal, in any editor. No forms, no folders to choose.
-- **Deterministic first.** Checkboxes, dates, estimates, priorities, `+projects`, `[[links]]`, `TIL:` / `Idea:` / `Decision:` are parsed by Rust, without any model call.
-- **One model call per changed note**, for everything else. Unchanged notes cost nothing; output is validated JSON, never free-form actions. About 1.5k tokens for a typical day.
-- **Local-first and plain text.** One SQLite file plus a vault of Markdown notes you can open in Obsidian. The original journal is never modified.
-- **Explainable and reversible.** Every item keeps its source (`journal/2026-12-03.md:10`), every change is logged and can be undone.
-- **Bring your own model.** Claude CLI, Codex CLI, the Anthropic API, any function you plug in, or no model at all.
-
----
-
-## ⚙️ How it works
-
-```mermaid
-flowchart LR
-    J["journal/*.md"] --> H{"changed block?"}
-    H -- no --> S["skip (0 tokens)"]
-    H -- yes --> D["Rust parser<br/>checkboxes, dates, +project,<br/>[[links]], TIL:, Idea:"]
-    D --> L["1 batched model call<br/>per changed note"]
-    L --> V["validate JSON<br/>dedupe, supersede,<br/>match existing tasks"]
-    D --> V
-    V --> DB[("SQLite<br/>typed memory")]
-    DB --> N["Markdown notes<br/>(Obsidian-ready)"]
-    DB --> G["knowledge graph<br/>grand theme › theme › item"]
-    DB --> P["deterministic planner<br/>+ briefing & alerts"]
-    DB --> Y["daily / weekly / monthly<br/>syntheses"]
-```
-
-1. **Change detection.** Files are hashed, then split into blocks; only new or edited blocks move on.
-2. **Explicit syntax** is extracted by Rust. A block that is only syntax never reaches the model.
-3. **Extraction.** The rest of the note goes to the model in one call, together with a compact map of what the brain already knows, so it can reuse names and link new items to old ones. It returns typed items: task, deadline, knowledge, idea, resource, decision, event, profile, goal, project, link, plus any [item type you declare](#%EF%B8%8F-your-own-item-types).
-4. **Validation.** Rust checks names, dates and ranges, removes duplicates, updates existing tasks instead of creating new ones, and applies everything in one transaction.
-5. **Organisation.** Knowledge is placed in a small, stable tree (*grand theme › theme › item*). A reflection pass (`sb connect`) adds missing connections across the whole graph.
-6. **Planning.** A pure Rust scheduler places work sessions in your free time, by deadline and priority, and replans incrementally.
-
-Details, guarantees and measured token costs: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
-
----
-
-## 🚀 Quick start
-
-```sh
-git clone https://github.com/jonathan-is-working/second-brain && cd second-brain
-cargo install --path . --locked      # installs `sb`
-
-sb init                              # creates ~/second-brain (or $SB_HOME)
-$EDITOR "$(sb journal)"              # write today's journal
-sb ingest                            # or keep `sb daemon` running
-sb web                               # open the web UI
-sb dash                              # or the terminal dashboard
-```
-
-Try it on the example vault first (a week of a fictional person's journal, re-dated to end today):
-
-```sh
-scripts/demo.sh /tmp/sb-demo
-SB_HOME=/tmp/sb-demo sb ingest && SB_HOME=/tmp/sb-demo sb web
-# No model available? SB_DEMO_PROVIDER=none scripts/demo.sh /tmp/sb-demo
-```
-
-> **Model:** by default `sb` uses your logged-in `claude` CLI. Set `provider.kind` in `config.toml` to `codex`, `anthropic-api` (with `ANTHROPIC_API_KEY`) or `none`. With `none`, everything deterministic still works.
-
-### Writing the journal
-
-Write freely. This syntax is understood **without any model call**:
-
-| You write | Result |
-| :-- | :-- |
-| `- [ ] Write report by Friday ~2h !! +Work` | task due Friday, 2h, priority 2, project *Work* |
-| `- [x] Write report` | marked done |
-| `Decision: …` · `Idea: …` · `TIL: …` | decision · idea · knowledge |
-| `[[Name]]` | link to a concept, person or project |
-| `tomorrow`, `next Thursday`, `in 3 days`, `2026-11-20` | resolved dates |
-
-Full cheatsheet (French): [docs/CHEATSHEET.md](docs/CHEATSHEET.md).
-
----
-
-## 🖥️ Interfaces
-
-| | |
-| :-- | :-- |
-| **Web** | `sb web`: today, journal editor with *save & analyze*, tasks, knowledge tree, graph, activity, history, `Ctrl K` search and ask. Local only, fresh token per run, light and dark, English and French. |
-| **Terminal** | `sb dash`: keyboard-driven dashboard of your notes, tasks and agenda, with activity, themes tree and braille graph tabs, 9 themes. |
-| **Editor** | [nvim plugin](contrib/nvim/README.md) (dashboard in a float, live theme), or open `~/second-brain/vault` in Obsidian. |
-| **CLI** | every operation as a command: `sb help`. |
-| **HTTP API** | `sb serve`: authenticated job API used by the mobile app ([docs/SYNC.md](docs/SYNC.md)). |
-
-<details>
-<summary><b>All commands</b></summary>
-
-| Command | Description |
-| :-- | :-- |
-| `sb web` · `sb dash` | Web UI · terminal dashboard |
-| `sb ingest` | Process changed journals |
-| `sb tasks` · `sb task add "…"` | List / manage tasks |
-| `sb today` · `sb plan --apply` | Agenda · schedule work sessions |
-| `sb search` · `sb ask` | Full-text search · questions about your notes |
-| `sb items [type]` | Items of your declared types |
-| `sb synth` · `sb connect` | Syntheses · link related ideas |
-| `sb graph` | Standalone HTML knowledge graph |
-| `sb undo` · `sb log` | Undo any change · activity log |
-| `sb daemon` | Watch, sync and plan in the background |
-| `sb calendar auth` · `sb calendar sync` | Optional Google Calendar & Tasks |
-| `sb sync init <url>` · `sb sync` | Optional journal sync through git |
-| `sb serve` | Authenticated API for remote clients |
-
-AI commands only run when you ask, within a daily budget.
-</details>
-
----
-
-## 🎛️ Make it yours
-
-Everything lives in `~/second-brain/config.toml`; every key is optional. The parts that shape *how your brain thinks*:
+Everything is in `~/second-brain/config.toml`, every key optional:
 
 ```toml
-language = "en"            # language of generated names, summaries, syntheses
-default_project = "inbox"  # tasks written without +project
-
-[taxonomy]
-# Example domains the model reuses when organising knowledge: describe your world.
-areas  = ["Work", "Learning", "Health", "Finance", "Family"]
-themes = ["Client projects", "Spanish", "Running", "Budgeting"]
-about  = "Freelance designer with two kids, learning Spanish."
-rules  = ["Recipes are resources, not knowledge."]
+[taxonomy]                 # how the model organises your knowledge
+areas = ["Work", "Learning", "Health"]
+about = "Freelance designer learning Spanish."
 
 [provider]
 kind = "claude"            # claude | codex | anthropic-api | none
-model = "haiku"
 
-[budget]
-max_calls_per_day = 40
-
-[schedule]
-work_hours = ["mon-fri 09:00-12:30", "mon-fri 14:00-18:00"]
-protected  = ["sun 00:00-24:00"]
-```
-
-Optional integrations stay off until you set them up: Google Calendar & Tasks ([guide](docs/GOOGLE_CALENDAR.md)) and git journal sync for a phone ([guide](docs/SYNC.md)).
-
-### 🗂️ Your own item types
-
-Tasks, knowledge and ideas are built in. Anything else you want to track (books, recipes, clients, workouts, films…) is declared, not coded:
-
-```toml
-[[types]]
+[[types]]                  # track anything: books, recipes, clients…
 name = "recipe"
-describe = "A dish cooked or to try, with what it needs."
-prefix = "Recipe:"   # optional explicit syntax, no model call
-fields = [
-  { name = "ingredients", type = "list" },
-  { name = "time", type = "number", describe = "minutes" },
-  { name = "verdict", type = "choice", choices = ["to try", "ok", "keeper"] },
-]
+fields = [{ name = "time", type = "number" }, { name = "verdict", type = "choice", choices = ["to try", "keeper"] }]
 ```
 
-- **From prose:** *"Made a mushroom risotto: arborio, mushrooms, parmesan, white wine. About 40 minutes, a keeper."* becomes a recipe with every field filled by the model and checked by Rust (a wrong type or an unknown choice is rejected).
-- **Explicitly:** `Recipe: Carbonara | time: 25 | ingredients: eggs, pecorino` is parsed without any model call.
-- **Everywhere:** each item gets a note in `items/Recipes/`, a place in the theme tree and the graph, full-text search, `sb items recipe`, a sortable table in the web UI's *Collections*, and `GET /v1/items?type=recipe`. Later mentions complete the fields; every change can be undone.
+Declared types get notes, graph nodes, search, `sb items recipe` and a table in the web UI. More in [examples/types.toml](examples/types.toml). Google Calendar ([guide](docs/GOOGLE_CALENDAR.md)) and git sync for a phone ([guide](docs/SYNC.md)) stay off until you set them up.
 
-Field types: `text`, `number` (with `min` / `max`), `date`, `url`, `list`, `choice`, `bool`. Ready-made examples: [examples/types.toml](examples/types.toml).
+## Build on it
 
-![Collections in the web UI](docs/web-collections.png)
-
----
-
-## 🧱 Build on it
-
-The repository is a Cargo workspace:
-
-```
-crates/sb-core   the engine: parsing, typed memory, providers, ingestion, graph,
-                 planner, retrieval, syntheses. No UI, no third-party service.
-src/             `sb`, one application built on it: CLI, terminal dashboard,
-                 web UI + HTTP API, Google and git integrations.
-web/             the browser UI (plain HTML/CSS/JS, compiled into `sb`)
-```
-
-Use `sb-core` to build your own interface, bot or integration:
+`crates/sb-core` is the engine (parsing, memory, providers, graph, planner, retrieval) with no UI and no third-party service. `sb` is one app on top of it.
 
 ```rust
-use sb_core::{Brain, config::Config, inference::Provider, ingest, retrieval, tasks};
-
-Brain::init(home)?;
-// Any function can be the model: a local LLM, another vendor, a rules engine.
 let model = Provider::custom(|req| my_llm(&req.system, &req.prompt));
 let brain = Brain::open_with(home, Config::default(), model, chrono::Utc::now())?;
-
-ingest::ingest_all(&brain)?;                       // journal/*.md -> typed memory
-for t in tasks::ranked(&brain)? { println!("{}", t.title); }
-let hits = retrieval::search(&brain, "sqlite", 5, None)?;
+ingest::ingest_all(&brain)?;
 ```
 
-Runnable version: `cargo run -p sb-core --example quickstart`.
-Ideas for what to build next are in the [roadmap](#-roadmap).
+Runnable: `cargo run -p sb-core --example quickstart`. How it works, guarantees and token costs: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
----
+## Docs
 
-## 🗺️ Roadmap
+[Architecture](docs/ARCHITECTURE.md) · [Google Calendar](docs/GOOGLE_CALENDAR.md) · [Sync & phone](docs/SYNC.md) · [Server](docs/SERVER.md) · [Security](SECURITY.md) · [Privacy](PRIVACY.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md)
 
-- Views per item type (calendar of dated fields, boards for `choice` fields) and editing items from the web UI.
-- More providers out of the box (OpenAI-compatible and local models) behind the same `Provider` interface.
-- Publish `sb-core` on crates.io and document its API.
-- Embeddings as an optional retrieval layer next to FTS5.
-- Packaged binaries and a launchd example for macOS.
+## License
 
-Contributions and ideas are welcome: open an issue to discuss.
-
----
-
-## 📚 Documentation
-
-| | |
-| :-- | :-- |
-| [Architecture & internals](docs/ARCHITECTURE.md) | memory model, guarantees, scheduler, providers, token costs, limitations |
-| [Cheatsheet (FR)](docs/CHEATSHEET.md) | journal syntax, commands, dashboard keys |
-| [Google Calendar & Tasks](docs/GOOGLE_CALENDAR.md) | optional, one-time OAuth setup |
-| [Journal sync & phone](docs/SYNC.md) | optional git sync and the authenticated API |
-| [Security](SECURITY.md) · [Privacy](PRIVACY.md) | what is stored where, what reaches the model |
-| [Changelog](CHANGELOG.md) | release notes |
-
----
-
-## 🤝 Contributing
-
-Issues and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md). Before a PR:
-
-```sh
-cargo fmt --all && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
-```
-
----
-
-## 📜 License
-
-Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
-
-<div align="center">
-  <sub>Local-first plain Markdown and SQLite - your journal stays on your machine.</sub>
-</div>
+[MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
