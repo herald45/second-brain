@@ -44,7 +44,7 @@ Delete the event in Google Calendar to lift the block.
 
 | You do | Result |
 |---|---|
-| `sb task add "review the draft +inbox"`, a `- [ ]` in the journal | appears in the Google list "inbox" |
+| a task in project "inbox" (from a note, `sb task add`, or `sb task edit <id> --project inbox`) | appears in the Google list "inbox" |
 | `sb task done/edit/cancel` | ticked / updated / removed on Google |
 | tick, untick, rename or re-date it on your phone | applied locally at the next sync (logged, `sb undo`) |
 | delete it on your phone | cancelled locally |

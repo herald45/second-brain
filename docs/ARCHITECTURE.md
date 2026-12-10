@@ -4,6 +4,12 @@ Details behind the [README](../README.md): how `sb` understands, stores, plans a
 
 ## How notes are understood
 
+**Notes have no syntax.** A note is plain text, typed, dictated or pasted; nothing in it
+is a command. Rust splits it into blocks (paragraphs and lists), sends the new ones
+to the model, and validates what comes back. Without a model (provider `none`,
+`--offline`, or the daemon with `daemon_llm = false`) new blocks wait as `pending`
+and nothing is guessed.
+
 **Hierarchical themes (scales to thousands of items).** Everything is organised
 as *grand theme › theme › item* (e.g. Health › Running › "Half-marathon plan").
 The example grand themes and themes given to the model come from `[taxonomy]` in
@@ -35,14 +41,15 @@ Lists are understood as a whole: numbered items (`1.`, `1)`, `1.Text`, `1️⃣`
 separated by blank lines), adjacent bullets, and an intro line ending with `:` form
 one block, so "7 date ideas" becomes one idea, not seven fragments. Pasted
 content works too: articles/posts are stored as opinions or claims (not facts),
-short lines and links (`crt.sh`, `SSRF dorks`) become **to-explore resources**, and
+short lines and links (a tool's URL, a paper title) become **to-explore resources**, and
 everything is attached to broad **area hubs** (Work, Learning, Health,
 Finance…) that act as the backbone of the graph.
 
-Everything else (e.g. *"The quarterly report is due next Thursday"*, *"I'm more
-productive in the morning"*, *"This could be useful for my SaaS project"*) is batched
-per file into one model call that returns compact JSON, which Rust validates
-before anything is stored.
+A note such as *"The quarterly report is due next Thursday, it's urgent. I'm more
+productive in the morning. This could be useful for my SaaS project."* becomes a
+deadline, a profile fact and a project link. Relative dates are resolved by
+`dates.rs` (English and French) and given to the model as hints, so "next Thursday"
+is always the right day.
 
 ## Architecture
 
@@ -55,7 +62,7 @@ third-party service); the `sb` binary at the root adds the interfaces and integr
 ```
 crates/sb-core/src/          the engine, usable as a library
   brain.rs        controller handle: config + SQLite + provider + clock
-  journal.rs      line-based Markdown block parser, checkbox/prefix extraction, heuristics
+  journal.rs      line-based Markdown block parser (paragraphs, lists)
   dates.rs        relative date resolution (also fed to the model as hints)
   ingest.rs       change detection (file hash → block hashes), batching, extraction prompt
   inference.rs    providers (Claude CLI, Codex CLI, Anthropic API, mock), budget, cache, retries, timeouts
@@ -67,7 +74,7 @@ crates/sb-core/src/          the engine, usable as a library
   briefing.rs     daily briefing, proactive alerts (shown once per state)
   consolidate.rs  deferred maintenance, VACUUM INTO backups
   connect.rs      reflection pass: links new items to the graph, taxonomy routing
-  types.rs        declared item types ([[types]]): schema checks, field validation, prefix syntax
+  types.rs        declared item types ([[types]]): schema checks, field validation
   synth.rs        daily / weekly / monthly syntheses (+ synth_page.rs, synth.html)
   graph.rs        self-contained HTML knowledge graph (graph.html template, no network)
   actions.rs      audit log + undo
@@ -76,7 +83,7 @@ crates/sb-core/src/          the engine, usable as a library
 
 src/                         the `sb` application
   main.rs         CLI
-  server.rs       HTTP API (job queue) for the Android app and the local web UI
+  server.rs       HTTP API (job queue) for remote clients and the local web UI
   api_reads.rs    read models shared by both clients (+ api_workspace.rs)
   calendar.rs     Google OAuth (PKCE loopback), free/busy, dedicated calendar sync
   gtasks.rs       two-way Google Tasks sync (signatures, tombstones)
@@ -115,8 +122,7 @@ the model answers with `{"t":"item","type":"book","title":…,"fields":{…}}`. 
 - logs `item_recorded` with an undo that restores the previous fields or archives a
   new item.
 
-A type with a `prefix` is also parsed deterministically
-(`Book: Dune | author: Frank Herbert`), with the same validation. The graph shows items
+The graph shows items
 by their type, `sb items` and `GET /v1/types` / `GET /v1/items` list them, and the web
 UI's Collections page shows one sortable table per type.
 
@@ -128,8 +134,8 @@ Every memory and task keeps `block_id` → `blocks` → `sources` (file + line):
 - Unchanged file (hash) → zero work. Changed file → only new blocks are processed.
 - Same content twice → no duplicates (block hash per source, memory `norm_hash`,
   near-duplicate check per entity, task title matching).
-- Editing a checkbox/date updates the existing task; done/cancelled tasks are never
-  reactivated by old text (`ignored: … already done` is reported).
+- Changing a task's date in a note updates the existing task; done/cancelled tasks are
+  never reactivated by old text (`ignored: … already done` is reported).
 - Removing text never deletes memories (the block is marked `present=0`, kept for provenance).
 - Each batch is applied in one SQLite transaction; malformed output, timeouts and
   provider outages leave blocks `pending` (bounded attempts, then `failed`).
@@ -154,22 +160,22 @@ the dedicated calendar by OAuth scope, honour `dry-run`/`auto`, and are undoable
 | `claude` (default) | `claude -p --output-format json --tools "" --system-prompt … --no-session-persistence --setting-sources "" --strict-mcp-config` | ~1.0-1.5k input tokens per call |
 | `codex` | `codex exec --ephemeral --sandbox read-only --json -` | **~17.5k** input tokens per call (agent harness prompt) |
 | `anthropic-api` | Messages API with `ANTHROPIC_API_KEY` | prompt only (not live-tested here) |
-| `none` | heuristic commitment extraction only | 0 |
+| `none` | notes wait until a model is configured | 0 |
 
 The CLI adapters use your existing CLI login; `sb` does not assume API access.
 Check that unattended use of your plan is allowed by your provider's terms; the
 daily budget (`[budget] max_calls_per_day`, `max_input_tokens_per_day`) caps usage,
-and when it is exhausted work is queued, never dropped, and all deterministic
-features keep working. Subprocesses run without a shell, with a timeout, exit-code
+and when it is exhausted work is queued, never dropped, and everything that needs
+no model (tasks, plan, search, UIs) keeps working. Subprocesses run without a shell, with a timeout, exit-code
 checks and at most `max_retries` retries; the model gets no tools.
 
 ## Token efficiency (measured, 2026-11-07, Claude CLI `haiku`)
 
 | Workflow | Calls | Input tokens | Notes |
 |---|---|---|---|
-| Example journal, 7 blocks | 1 | 1,549 | 1 checkbox handled deterministically; API-equivalent $0.0011 |
+| Example journal, 7 blocks | 1 | 1,549 | API-equivalent $0.0011 |
 | Re-ingest unchanged journal | 0 | 0 | file hash short-circuit |
-| Append 2 sentences + tick a checkbox (daemon) | 1 | ~1.5k | only the new block is sent |
+| Append 2 sentences | 1 | ~1.5k | only the new block is sent |
 | `sb ask` free-form question | 1 | 1,089 | prompt ~245 tokens: profile + top tasks + top memories |
 | `sb ask "what are my deadlines?"`, `tasks`, `today`, `plan`, `briefing`, `search` | 0 | 0 | |
 | Same `ask` repeated | 0 | 0 | prompt-hash cache |
@@ -215,23 +221,22 @@ SQLite so restarts don't repeat or skip them. Alerts go to the log and, optional
 `notify_command` (e.g. `["notify-send", "Second Brain"]`), each shown once per state.
 
 With `daemon_llm = false` under `[autonomy]`, the daemon makes no model call at
-all: it still syncs the journal with the phone, Google Calendar and Tasks, reads
-the explicit syntax (`- [ ]`, dates, `+Project`, ...) and writes the briefing
-without its model note. Blocks that need the model stay pending, and syntheses
+all: it still syncs the journal with the phone, Google Calendar and Tasks and
+writes the briefing without its model note. New text stays pending, and syntheses
 wait, until a manual `sb ingest` (or `sb sync`, which ingests what it pulled).
 
 ## Tests
 
 ```sh
-cargo test                              # 70 tests, no network, no paid inference
-cargo clippy --all-targets -- -D warnings
-cargo fmt --check
+cargo test --workspace                                # no network, no paid inference
+cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --all --check
 ```
 
 Integration tests (`tests/pipeline.rs`) use a mock provider and a fake calendar:
 end-to-end extraction of the example journal, idempotent/incremental re-ingestion,
-checkbox edits and done-authority, history on deletion, profile supersession + undo,
-malformed JSON / timeouts / outages / budget exhaustion, offline heuristics,
+task edits and done-authority, history on deletion, profile supersession + undo,
+malformed JSON / timeouts / outages / budget exhaustion, notes waiting without a model,
 zero-call deterministic queries and bounded `ask` context, prompt injection,
 scheduler invariants (no overlaps, busy time, deadlines, workload, protected time),
 incremental replanning on calendar changes, calendar outage, briefing/alert
@@ -244,7 +249,7 @@ adapter through a fake executable. CI runs the same checks on Linux and macOS.
   consent screen is in *Testing*, Google expires the login after 7 days.
 - With the minimal `freebusy` scope the agenda shows external events as "busy" without titles.
 - `anthropic-api` provider is implemented but was not live-tested (no API key).
-- Date parsing and heuristics are English-only.
+- Date hints and quick-add dates understand common English and French phrases only.
 - Entity matching is lexical (normalized names, "X project" → "X"); no aliases or
   renames yet. Semantic (embedding) search is deliberately not implemented: FTS5 is
   the baseline until retrieval evaluation shows a need.
@@ -258,14 +263,3 @@ adapter through a fake executable. CI runs the same checks on Linux and macOS.
   Windows is not supported.
 - No prebuilt binaries yet, and the `second-brain` name is taken on crates.io:
   install from source.
-
-## Roadmap status
-
-| Phase | Status |
-|---|---|
-| 1 Core: CLI, SQLite, parser, change detection, providers, extraction, tasks, notes, provenance, FTS5, tests | done |
-| 2 Memory: profile/episodic/knowledge/operational, relationships, projects, consolidation, bounded retrieval | done (no embeddings by design) |
-| 3 Productivity: Google OAuth, Calendar + Tasks sync, scheduler, conflicts, replanning, briefing | done |
-| 5 Interface: terminal dashboard, themes, nvim plugin, English/French UI | done |
-| 4 Autonomy: watcher, timers, alerts, maintenance, audit, recovery, token reporting | done |
-| 6 Open core: `sb-core` crate, `[taxonomy]`, declared item types, web UI | done |

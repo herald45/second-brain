@@ -27,9 +27,9 @@ supported Rust version (see `rust-version` in `Cargo.toml`).
 
 - **No network and no paid inference in tests.** Use the mock provider and the
   fake calendar backend (see `tests/pipeline.rs`).
-- **Deterministic first.** Anything Rust can do reliably (dates, checkboxes,
-  priorities, scheduling) should not need a model call. The model returns JSON
-  that Rust validates; it never gets tools.
+- **Notes have no syntax.** Understanding text is the model's job; Rust splits,
+  validates, plans, searches and undoes. The model returns JSON that Rust
+  validates; it never gets tools.
 - **Never call the model on its own** from the dashboard or the nvim plugin: AI
   commands run only when the user starts them.
 - **Never write the user's journals.** Generated notes only change inside their
