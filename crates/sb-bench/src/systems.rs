@@ -282,6 +282,34 @@ impl System for Fusion {
     }
 }
 
+// ---------- everything when it fits, search otherwise ----------
+
+/// When the whole memory fits in `budget` tokens, return all of it (newest
+/// first); otherwise defer to `inner`. The simplest answer for a small memory.
+pub struct FitOrSearch {
+    budget: usize,
+    all: Recency,
+    total: usize,
+    inner: Box<dyn System>,
+}
+
+impl System for FitOrSearch {
+    fn name(&self) -> String {
+        format!("fit{}k-{}", self.budget / 1000, self.inner.name())
+    }
+    fn index(&mut self, corpus: &Corpus) -> Result<()> {
+        self.total = corpus.sessions.iter().map(|s| est_tokens(&session_text(s))).sum();
+        self.all.index(corpus)?;
+        self.inner.index(corpus)
+    }
+    fn rank(&self, q: &Query) -> Result<Vec<Unit>> {
+        if self.total <= self.budget { self.all.rank(q) } else { self.inner.rank(q) }
+    }
+    fn scored(&self) -> bool {
+        false
+    }
+}
+
 /// Every system known to the harness, by name.
 pub fn build(name: &str) -> Result<Box<dyn System>> {
     use Granularity::*;
@@ -300,9 +328,20 @@ pub fn build(name: &str) -> Result<Box<dyn System>> {
                 Box::new(Bm25::new("c", "porter unicode61", Session)?),
             ],
         )),
+        "fit4k-existing" => {
+            Box::new(FitOrSearch { budget: 4000, all: Recency::new(), total: 0, inner: Box::new(Existing::new()) })
+        }
         other => anyhow::bail!("unknown system {other}"),
     })
 }
 
-pub const ALL: &[&str] =
-    &["existing", "bm25-turn", "bm25-session", "bm25-turn-nostem", "bm25-turn-trigram", "hybrid", "recency"];
+pub const ALL: &[&str] = &[
+    "existing",
+    "fit4k-existing",
+    "bm25-turn",
+    "bm25-session",
+    "bm25-turn-nostem",
+    "bm25-turn-trigram",
+    "hybrid",
+    "recency",
+];
