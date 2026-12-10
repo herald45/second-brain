@@ -5,13 +5,13 @@ Google tokens, journal repository) and serve every client:
 
 | Client | Runs on the server | Reached through |
 |---|---|---|
-| Android app | `sb web` (same API as `sb serve`) | HTTPS on your private network |
+| API clients (phone app, scripts) | `sb web` (same API as `sb serve`) | HTTPS on your private network |
 | Web UI | `sb web` | the same address, `#token=<SB_API_TOKEN>` |
 | Terminal dashboard | nothing extra | `ssh -t <server> sb dash` |
 | Journal sync, Google sync, briefing | `sb daemon` | git remote shared with the phone |
 
 `sb web` runs beside the daemon (mutations share the operation lock), so one port
-serves both the browser and the app. With `autonomy.daemon_llm = false` the
+serves both the browser and API clients. With `autonomy.daemon_llm = false` the
 daemon never calls the model; analysis then runs only when a client asks for it.
 
 ## Setup
@@ -29,5 +29,5 @@ daemon never calls the model; analysis then runs only when a client asks for it.
 6. HTTPS, private only: `tailscale serve --bg 7878` (after
    `sudo tailscale set --operator=$USER`). Never expose the port publicly: the token
    is the only lock.
-7. In the app, **Réglages → Serveur Second Brain**: the HTTPS address and the token.
-   In a browser: `https://<server>/#token=<token>`.
+7. In a browser: `https://<server>/#token=<token>`. API clients send the same token
+   as `Authorization: Bearer <token>`.
