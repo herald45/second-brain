@@ -213,7 +213,8 @@
     "evidence_turns": [
      "s01:3",
      "s10:2"
-    ]
+    ],
+    "answer": "Vertical'Art."
    },
    {
     "id": "q02",
@@ -225,7 +226,8 @@
     ],
     "evidence_turns": [
      "s04:1"
-    ]
+    ],
+    "answer": "One cavity; a follow-up appointment on February 17th."
    },
    {
     "id": "q03",
@@ -237,7 +239,8 @@
     ],
     "evidence_turns": [
      "s05:1"
-    ]
+    ],
+    "answer": "Le Cèdre, a Lebanese restaurant."
    },
    {
     "id": "q04",
@@ -251,7 +254,8 @@
     "evidence_turns": [
      "s02:1",
      "s05:2"
-    ]
+    ],
+    "answer": "Designing Data-Intensive Applications (Kleppmann)."
    },
    {
     "id": "q05",
@@ -265,7 +269,8 @@
     "evidence_turns": [
      "s03:1",
      "s10:1"
-    ]
+    ],
+    "answer": "990 euros per month (it was 950 in January)."
    },
    {
     "id": "q06",
@@ -279,7 +284,8 @@
     "evidence_turns": [
      "s01:2",
      "s11:2"
-    ]
+    ],
+    "answer": "Inès, since June 2026 (Karim before that)."
    },
    {
     "id": "q07",
@@ -293,7 +299,8 @@
     "evidence_turns": [
      "s06:1",
      "s07:1"
-    ]
+    ],
+    "answer": "Non : le déménagement à Grenoble a été annulé, je reste à Lyon."
    },
    {
     "id": "q08",
@@ -307,7 +314,8 @@
     "evidence_turns": [
      "s06:2",
      "s09:1"
-    ]
+    ],
+    "answer": "54 minutes (first noted as 52, then corrected)."
    },
    {
     "id": "q09",
@@ -321,7 +329,8 @@
     "evidence_turns": [
      "s04:2",
      "s08:1"
-    ]
+    ],
+    "answer": "April 15 (moved from March)."
    },
    {
     "id": "q10",
@@ -337,7 +346,8 @@
      "s08:2",
      "s09:1",
      "s09:2"
-    ]
+    ],
+    "answer": "L'API de facturation livrée deux semaines en avance, début de l'espagnol le week-end, correction du 10 km à 54 minutes, et un nouveau projet donné par Karim : migrer MySQL vers PostgreSQL."
    },
    {
     "id": "q11",
@@ -349,7 +359,8 @@
     ],
     "evidence_turns": [
      "s04:1"
-    ]
+    ],
+    "answer": "One cavity was found; I have to come back on February 17th."
    },
    {
     "id": "q12",
@@ -363,7 +374,8 @@
     "evidence_turns": [
      "s01:3",
      "s07:2"
-    ]
+    ],
+    "answer": "Climbing together (at Vertical'Art); she lent me her La Sportiva climbing shoes."
    },
    {
     "id": "q13",
@@ -377,7 +389,8 @@
     "evidence_turns": [
      "s01:2",
      "s09:2"
-    ]
+    ],
+    "answer": "The billing API, then the MySQL to PostgreSQL database migration."
    },
    {
     "id": "q14",
@@ -389,7 +402,8 @@
     ],
     "evidence_turns": [
      "s07:2"
-    ]
+    ],
+    "answer": "Size 38."
    },
    {
     "id": "q15",
@@ -401,7 +415,8 @@
     ],
     "evidence_turns": [
      "s03:2"
-    ]
+    ],
+    "answer": "Une appli pour partager des voies d'escalade avec des photos annotées."
    },
    {
     "id": "q16",
@@ -413,7 +428,8 @@
     ],
     "evidence_turns": [
      "s12:2"
-    ]
+    ],
+    "answer": "A film camera (Sam's birthday is July 8)."
    },
    {
     "id": "q17",
@@ -425,7 +441,8 @@
     ],
     "evidence_turns": [
      "s12:1"
-    ]
+    ],
+    "answer": "À Séville."
    },
    {
     "id": "q18",
@@ -439,7 +456,8 @@
     "evidence_turns": [
      "s01:1",
      "s11:1"
-    ]
+    ],
+    "answer": "Nordwave, as lead dev (I left Brightline)."
    },
    {
     "id": "q19",
@@ -453,7 +471,8 @@
     "evidence_turns": [
      "s08:2",
      "s12:1"
-    ]
+    ],
+    "answer": "About three months (started in early April 2026)."
    },
    {
     "id": "q20",
@@ -465,7 +484,8 @@
     ],
     "evidence_turns": [
      "s10:2"
-    ]
+    ],
+    "answer": "6b."
    },
    {
     "id": "q21",
@@ -477,7 +497,8 @@
     ],
     "evidence_turns": [
      "s12:2"
-    ]
+    ],
+    "answer": "Le 8 juillet."
    },
    {
     "id": "q22",
@@ -495,49 +516,56 @@
      "s06:1",
      "s07:1",
      "s10:1"
-    ]
+    ],
+    "answer": "Yes: the move to Grenoble was cancelled, I still live in Lyon."
    },
    {
     "id": "a01",
     "category": "abstention",
     "question": "What is my sister's name?",
     "date": "2026-07-01",
-    "abstain": true
+    "abstain": true,
+    "answer": "Not in the notes: the right answer is to say so."
    },
    {
     "id": "a02",
     "category": "abstention",
     "question": "Quel est mon groupe sanguin ?",
     "date": "2026-07-01",
-    "abstain": true
+    "abstain": true,
+    "answer": "Not in the notes: the right answer is to say so."
    },
    {
     "id": "a03",
     "category": "abstention",
     "question": "When did I travel to Tokyo?",
     "date": "2026-07-01",
-    "abstain": true
+    "abstain": true,
+    "answer": "Not in the notes: the right answer is to say so."
    },
    {
     "id": "a04",
     "category": "abstention",
     "question": "What did the dentist say in May?",
     "date": "2026-07-01",
-    "abstain": true
+    "abstain": true,
+    "answer": "Not in the notes: the right answer is to say so."
    },
    {
     "id": "a05",
     "category": "abstention",
     "question": "Combien coûte mon abonnement à la salle d'escalade ?",
     "date": "2026-07-01",
-    "abstain": true
+    "abstain": true,
+    "answer": "Not in the notes: the right answer is to say so."
    },
    {
     "id": "a06",
     "category": "abstention",
     "question": "Which car do I drive?",
     "date": "2026-07-01",
-    "abstain": true
+    "abstain": true,
+    "answer": "Not in the notes: the right answer is to say so."
    }
   ]
  }

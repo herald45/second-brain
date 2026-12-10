@@ -5,7 +5,13 @@
 //!
 //! Offline and deterministic: no model is called. Results go to stdout as a
 //! Markdown table and to `bench/results/<suite>.{md,json}`.
+//!
+//! `--answers` grades final answers instead (calls the Claude CLI, cached):
+//!
+//!     cargo run --release -p sb-bench -- --suite local --answers
+//!     cargo run --release -p sb-bench -- --suite longmemeval --answers --per-category 10
 
+mod answers;
 mod dataset;
 mod metrics;
 mod systems;
@@ -21,6 +27,12 @@ struct Args {
     limit: Option<usize>,
     systems: Vec<String>,
     out: PathBuf,
+    per_category: Option<usize>,
+    answers: bool,
+    conditions: Vec<String>,
+    model: String,
+    judge: String,
+    jobs: usize,
 }
 
 fn root() -> PathBuf {
@@ -34,6 +46,12 @@ fn parse_args() -> Result<Args> {
         limit: None,
         systems: systems::ALL.iter().map(|s| s.to_string()).collect(),
         out: root().join("bench/results"),
+        per_category: None,
+        answers: false,
+        conditions: answers::DEFAULT_CONDITIONS.iter().map(|s| s.to_string()).collect(),
+        model: "haiku".into(),
+        judge: "sonnet".into(),
+        jobs: 4,
     };
     let mut it = std::env::args().skip(1);
     while let Some(flag) = it.next() {
@@ -44,9 +62,17 @@ fn parse_args() -> Result<Args> {
             "--limit" => a.limit = Some(val()?.parse()?),
             "--systems" => a.systems = val()?.split(',').map(|s| s.trim().to_string()).collect(),
             "--out" => a.out = val()?.into(),
+            "--per-category" => a.per_category = Some(val()?.parse()?),
+            "--answers" => a.answers = true,
+            "--conditions" => a.conditions = val()?.split(',').map(|s| s.trim().to_string()).collect(),
+            "--model" => a.model = val()?,
+            "--judge" => a.judge = val()?,
+            "--jobs" => a.jobs = val()?.parse()?,
             "-h" | "--help" => {
                 println!(
-                    "sb-bench [--suite local|longmemeval|locomo] [--data FILE] [--limit N] [--systems a,b] [--out DIR]\nsystems: {}",
+                    "sb-bench [--suite local|longmemeval|locomo] [--data FILE] [--limit N] [--per-category N] [--systems a,b] [--out DIR]\n\
+                     \x20        [--answers [--conditions a,b] [--model haiku] [--judge sonnet] [--jobs 4]]\n\
+                     systems: {}\nconditions: no-memory, current, engine-4k, engine-4k-chrono, oracle",
                     systems::ALL.join(", ")
                 );
                 std::process::exit(0);
@@ -68,6 +94,9 @@ fn load(a: &Args) -> Result<dataset::Dataset> {
         }
         other => bail!("unknown suite {other}"),
     };
+    if let Some(n) = a.per_category {
+        ds.per_category(n);
+    }
     if let Some(n) = a.limit {
         ds.truncate(n);
     }
@@ -90,6 +119,14 @@ fn main() -> Result<()> {
         .sum::<f64>()
         / ds.queries.len().max(1) as f64;
     eprintln!("{}: {} questions over {} corpora", ds.name, ds.queries.len(), ds.corpora.len());
+    let stem = match (a.per_category, a.limit) {
+        (Some(p), _) => format!("{}-{p}pc", ds.name),
+        (None, Some(n)) => format!("{}-{n}", ds.name),
+        (None, None) => ds.name.clone(),
+    };
+    if a.answers {
+        return run_answers(&a, &ds, &stem);
+    }
 
     let mut reports = vec![];
     for name in &a.systems {
@@ -109,10 +146,6 @@ fn main() -> Result<()> {
     let md = markdown(&ds, full_ctx, &reports);
     print!("{md}");
     std::fs::create_dir_all(&a.out)?;
-    let stem = match a.limit {
-        Some(n) => format!("{}-{n}", ds.name),
-        None => ds.name.clone(),
-    };
     std::fs::write(a.out.join(format!("{stem}.md")), &md)?;
     let json = serde_json::json!({
         "suite": ds.name,
@@ -122,6 +155,30 @@ fn main() -> Result<()> {
         "systems": reports,
     });
     std::fs::write(a.out.join(format!("{stem}.json")), serde_json::to_string_pretty(&json)? + "\n")?;
+    Ok(())
+}
+
+fn run_answers(a: &Args, ds: &dataset::Dataset, stem: &str) -> Result<()> {
+    let o = answers::Options { model: a.model.clone(), judge: a.judge.clone(), jobs: a.jobs, judge_batch: 12 };
+    let prompts = answers::build_prompts(ds, &a.conditions)?;
+    let model = answers::Model::new(&root().join("bench/data/answer-cache.jsonl"))?;
+    let graded = answers::run(ds, &prompts, &model, &o);
+    let reports = answers::summarize(&graded, &a.conditions);
+    let md = answers::markdown(ds, &o, &reports);
+    print!("{md}");
+    std::fs::create_dir_all(&a.out)?;
+    std::fs::write(a.out.join(format!("answers-{stem}.md")), &md)?;
+    let json = serde_json::json!({ "suite": ds.name, "model": o.model, "judge": o.judge, "conditions": reports });
+    std::fs::write(a.out.join(format!("answers-{stem}.json")), serde_json::to_string_pretty(&json)? + "\n")?;
+    // Per-question answers quote the corpus: kept with the (git-ignored) data.
+    let detail = root().join(format!("bench/data/answers-{stem}-detail.jsonl"));
+    let mut lines = String::new();
+    for g in &graded {
+        lines.push_str(&serde_json::to_string(g)?);
+        lines.push('\n');
+    }
+    std::fs::write(&detail, lines)?;
+    eprintln!("  details: {}", detail.display());
     Ok(())
 }
 

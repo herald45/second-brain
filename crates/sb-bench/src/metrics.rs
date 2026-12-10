@@ -200,6 +200,7 @@ mod tests {
             category: "c".into(),
             question: String::new(),
             date: None,
+            answer: String::new(),
             evidence_sessions: ev.iter().map(|s| s.to_string()).collect(),
             evidence_turns: vec![],
             abstain: false,

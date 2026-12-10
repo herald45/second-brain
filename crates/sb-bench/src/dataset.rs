@@ -34,9 +34,10 @@ pub struct Query {
     pub corpus: usize,
     pub category: String,
     pub question: String,
-    /// When the question is asked; for temporal retrieval (plan L3).
-    #[allow(dead_code)]
+    /// When the question is asked: "today" for the answering model.
     pub date: Option<NaiveDate>,
+    /// Reference answer, for judging final answers (`--answers`).
+    pub answer: String,
     pub evidence_sessions: Vec<String>,
     pub evidence_turns: Vec<String>,
     /// No answer exists in the corpus: the right behaviour is to say so.
@@ -54,6 +55,23 @@ impl Dataset {
     /// Keep the first `n` questions (and only the corpora they use).
     pub fn truncate(&mut self, n: usize) {
         self.queries.truncate(n);
+        self.drop_unused_corpora();
+    }
+
+    /// Keep the first `n` questions of each category, questions without an
+    /// answer counted as their own category. A fixed, reproducible sample.
+    pub fn per_category(&mut self, n: usize) {
+        let mut seen = std::collections::HashMap::<String, usize>::new();
+        self.queries.retain(|q| {
+            let key = if q.abstain { "abstention".to_string() } else { q.category.clone() };
+            let c = seen.entry(key).or_default();
+            *c += 1;
+            *c <= n
+        });
+        self.drop_unused_corpora();
+    }
+
+    fn drop_unused_corpora(&mut self) {
         let used: BTreeSet<usize> = self.queries.iter().map(|q| q.corpus).collect();
         let mut remap = vec![usize::MAX; self.corpora.len()];
         let mut kept = vec![];
@@ -90,6 +108,7 @@ struct LocalQuery {
     evidence_turns: Vec<String>,
     #[serde(default)]
     abstain: bool,
+    answer: String,
 }
 
 pub fn load_local(path: &Path) -> Result<Dataset> {
@@ -114,6 +133,7 @@ pub fn load_local(path: &Path) -> Result<Dataset> {
                 category: q.category,
                 question: q.question,
                 date: q.date,
+                answer: q.answer,
                 evidence_sessions: q.evidence_sessions,
                 evidence_turns: q.evidence_turns,
                 abstain: q.abstain,
@@ -144,6 +164,16 @@ struct LmeInstance {
     haystack_dates: Vec<String>,
     haystack_sessions: Vec<Vec<LmeTurn>>,
     answer_session_ids: Vec<String>,
+    answer: Value,
+}
+
+/// Answers are strings or numbers in the published files.
+fn text_of(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Null => String::new(),
+        other => other.to_string(),
+    }
 }
 
 /// "2023/04/10 (Mon) 23:07" -> 2023-04-10
@@ -189,6 +219,7 @@ pub fn load_longmemeval(path: &Path) -> Result<Dataset> {
             category: inst.question_type,
             question: inst.question,
             date: lme_date(&inst.question_date),
+            answer: text_of(&inst.answer),
             evidence_sessions: if abstain { vec![] } else { inst.answer_session_ids },
             evidence_turns: if abstain { vec![] } else { evidence_turns },
             abstain,
@@ -286,6 +317,7 @@ pub fn load_locomo(path: &Path) -> Result<Dataset> {
                 category: locomo_category(cat).into(),
                 question: qa["question"].as_str().unwrap_or("").to_string(),
                 date: None,
+                answer: if abstain { "Not mentioned in the conversation.".into() } else { text_of(&qa["answer"]) },
                 evidence_sessions: if abstain { vec![] } else { sess },
                 evidence_turns: if abstain { vec![] } else { turns },
                 abstain,
