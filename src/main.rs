@@ -176,8 +176,29 @@ enum Cmd {
         /// Retract a memory by id (explicit correction)
         #[arg(long)]
         retract: Option<i64>,
+        /// Correct a memory by id: `--correct 12 "new text"` (the old one is kept as superseded)
+        #[arg(long, num_args = 2, value_names = ["ID", "TEXT"], conflicts_with = "retract")]
+        correct: Option<Vec<String>>,
         #[arg(short, long, default_value_t = 30)]
         limit: usize,
+    },
+    /// Erase what a journal block produced: the block, its memories, tasks, links and traces
+    Forget {
+        /// Every block containing this text (case-insensitive)
+        #[arg(long, group = "what")]
+        text: Option<String>,
+        /// The block at this line: journal/2026-12-01.md:12
+        #[arg(long, group = "what")]
+        block: Option<String>,
+        /// The block this memory came from
+        #[arg(long, group = "what")]
+        memory: Option<i64>,
+        /// Do it (without it, only the plan is shown)
+        #[arg(long)]
+        yes: bool,
+        /// Also delete database backups that still contain the text
+        #[arg(long)]
+        backups: bool,
     },
     /// Activity log of autonomous and manual actions
     Log {
@@ -397,6 +418,8 @@ fn run(cli: Cli) -> Result<()> {
             | Cmd::Session { .. }
             | Cmd::Calendar(_)
             | Cmd::Memory { retract: Some(_), .. }
+            | Cmd::Memory { correct: Some(_), .. }
+            | Cmd::Forget { yes: true, .. }
             | Cmd::Undo { .. }
             | Cmd::Consolidate { .. }
     ) {
@@ -670,16 +693,109 @@ fn run(cli: Cli) -> Result<()> {
         }
         Cmd::Import { file } => {
             let input = std::io::BufReader::new(std::fs::File::open(&file)?);
-            // Scan the journals without the model, attach the extractions, replay them.
+            // Scan the journals without the model; import then attaches the extractions,
+            // replays them and applies corrections, retractions and task states.
             brain.cfg.ingest.llm_extraction = false;
-            ingest::ingest_all(&brain)?;
+            let scan = ingest::ingest_all(&brain)?;
             let rep = second_brain::portable::import(&brain, input)?;
-            let r = ingest::ingest_all(&brain)?;
             println!(
                 "{} imported · {} already there · {} no longer in the journals · {} block(s) replayed, 0 model calls",
-                rep.imported, rep.skipped, rep.unmatched, r.replayed
+                rep.imported, rep.skipped, rep.unmatched, rep.replayed
             );
-            print_ingest(&r);
+            println!(
+                "{} correction(s) · {} retraction(s) · {} task(s) updated · {} task(s) added · {} line(s) matched nothing",
+                rep.corrections, rep.retractions, rep.tasks_updated, rep.tasks_added, rep.overlay_unmatched
+            );
+            for w in scan.warnings {
+                eprintln!("warning: {w}");
+            }
+        }
+        Cmd::Forget { text, block, memory, yes, backups } => {
+            use second_brain::forget::{self, Selector};
+            let sel = match (text, block, memory) {
+                (Some(t), None, None) => Selector::Text(t),
+                (None, Some(b), None) => {
+                    let (path, line) =
+                        b.rsplit_once(':').context("--block takes path:line, e.g. journal/2026-12-01.md:12")?;
+                    Selector::Block { path: path.to_string(), line: line.parse().context("the line must be a number")? }
+                }
+                (None, None, Some(id)) => Selector::Memory(id),
+                _ => anyhow::bail!("give one of --text, --block or --memory"),
+            };
+            let plan = forget::plan(&brain, &sel)?;
+            if plan.blocks.is_empty() {
+                println!("nothing matches");
+                return Ok(());
+            }
+            for b in &plan.blocks {
+                println!(
+                    "{}:{}{} {}",
+                    b.path,
+                    b.line,
+                    if b.present { "" } else { " (no longer in the file)" },
+                    b.preview
+                );
+            }
+            println!(
+                "would erase {} block(s), {} memories, {} tasks, {} links, {} entities, plus log entries, cached answers and syntheses that quote them",
+                plan.blocks.len(),
+                plan.memories,
+                plan.tasks,
+                plan.links,
+                plan.entities
+            );
+            if !yes {
+                println!(
+                    "nothing was changed; add --yes to erase (--backups to delete database backups holding the text)"
+                );
+                return Ok(());
+            }
+            let r = forget::run(&brain, &plan, backups)?;
+            println!(
+                "erased {} block(s), {} memories, {} tasks, {} links, {} entities, {} log entries, {} syntheses",
+                r.blocks, r.memories, r.tasks, r.links, r.entities, r.actions, r.syntheses
+            );
+            for j in &r.journals_rewritten {
+                println!("journal rewritten: {j}");
+            }
+            for n in &r.notes_deleted {
+                println!("note deleted: {n}");
+            }
+            for n in &r.notes_stripped {
+                println!("note kept (it has your own text), generated part removed: {n}");
+            }
+            if !r.items_rebuilt.is_empty() {
+                println!("fields rebuilt: {}", r.items_rebuilt.join(", "));
+            }
+            if !r.remote_lists.is_empty() {
+                println!("remains in Google Tasks (delete it there): {}", r.remote_lists.join(", "));
+            }
+            if !r.items_reset.is_empty() {
+                println!("fields reset (they were merged from several mentions): {}", r.items_reset.join(", "));
+            }
+            for e in &r.errors {
+                eprintln!("step failed after the erasure: {e}");
+            }
+            for b in &r.backups_deleted {
+                println!("backup deleted: {b}");
+            }
+            for b in &r.backups_with_text {
+                println!("backup still holds the text: data/backups/{b} (use --backups to delete)");
+            }
+            if let Some(g) = &r.git_notice {
+                println!("{g}");
+            }
+            if r.failures.is_empty() && !r.errors.is_empty() {
+                anyhow::bail!("erased, but {} later step(s) failed", r.errors.len());
+            }
+            if r.failures.is_empty() {
+                println!("verified: the text is nowhere in the database or the vault");
+            } else {
+                for f in &r.failures {
+                    eprintln!("NOT ERASED: {f}");
+                }
+                anyhow::bail!("{} place(s) still contain the text", r.failures.len());
+            }
         }
         Cmd::Search { query, limit } => {
             let q = query.join(" ");
@@ -896,16 +1012,16 @@ undo: sb calendar restore {}",
                 }
             }
         },
-        Cmd::Memory { kind, retract, limit } => {
+        Cmd::Memory { kind, retract, correct, limit } => {
+            if let Some(args) = correct {
+                let id: i64 = args[0].parse().context("the memory id must be a number")?;
+                let new = second_brain::memory::correct(&brain, id, &args[1])?;
+                second_brain::notes::regenerate_dirty(&brain)?;
+                println!("memory #{id} corrected: now #{new}");
+                return Ok(());
+            }
             if let Some(id) = retract {
-                let tx = brain.conn.unchecked_transaction()?;
-                let n = tx.execute("UPDATE memories SET status='retracted' WHERE id=?1 AND status='active'", [id])?;
-                anyhow::ensure!(n == 1, "no active memory #{id}");
-                second_brain::db::fts_delete(&tx, second_brain::db::DocKind::Memory, id)?;
-                tx.execute("UPDATE entities SET dirty=1 WHERE id IN (SELECT entity_id FROM memory_entities WHERE memory_id=?1)", [id])?;
-                second_brain::db::kv_set(&tx, "profile_dirty", "1")?;
-                actions::log(&tx, "user", "memory_retracted", &format!("memory #{id} retracted"), None)?;
-                tx.commit()?;
+                second_brain::memory::retract(&brain, id)?;
                 second_brain::notes::regenerate_dirty(&brain)?;
                 println!("memory #{id} retracted");
                 return Ok(());

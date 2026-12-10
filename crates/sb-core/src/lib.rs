@@ -23,6 +23,7 @@ pub mod connect;
 pub mod consolidate;
 pub mod dates;
 pub mod db;
+pub mod forget;
 pub mod graph;
 pub mod inference;
 pub mod ingest;

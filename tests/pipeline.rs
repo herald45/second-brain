@@ -1210,9 +1210,10 @@ fn export_rebuilds_memory_without_the_model() {
     assert!(scan.pending_left > 0, "no model: blocks wait");
     let rep = portable::import(&b2, out.as_slice()).unwrap();
     assert_eq!((rep.imported, rep.unmatched), (n, 0));
+    assert_eq!(rep.replayed, n, "import replays the extractions itself");
     let r = ingest::ingest_all(&b2).unwrap();
     assert_eq!(r.llm_calls, 0);
-    assert_eq!(r.replayed, n);
+    assert_eq!(r.replayed, 0);
     assert_eq!(r.pending_left, 0);
     assert_eq!(memory_rows(&b1), memory_rows(&b2), "same memory");
     let titles = |b: &Brain| tasks::ranked(b).unwrap().into_iter().map(|t| t.title).collect::<Vec<_>>();
@@ -1256,10 +1257,8 @@ fn replay_keeps_old_dates_and_rejects_bad_rows() {
     let good = format!(
         "\n{header}\n{{\"t\":\"extraction\",\"path\":\"journal/2026-11-07.md\",\"hash\":\"{hash}\",\"model\":\"m\",\"created_at\":\"2026-11-07T08:00:00Z\",\"items\":[{{\"t\":\"deadline\",\"b\":1,\"title\":\"Mathematics exam\",\"date\":\"2026-11-12\"}}]}}\n"
     );
-    assert_eq!(portable::import(&b, good.as_bytes()).unwrap().imported, 1, "header after a blank line");
-    let r = ingest::ingest_all(&b).unwrap();
-    assert_eq!(r.replayed, 1);
-    assert!(r.rejected.is_empty(), "{:?}", r.rejected);
+    let rep = portable::import(&b, good.as_bytes()).unwrap();
+    assert_eq!((rep.imported, rep.replayed), (1, 1), "header after a blank line");
     let due: String =
         b.conn.query_row("SELECT due FROM tasks WHERE title='Mathematics exam'", [], |r| r.get(0)).unwrap();
     assert_eq!(due, "2026-11-12");
@@ -1293,4 +1292,512 @@ fn small_memory_is_sent_whole_and_empty_evidence_skips_the_model() {
     retrieval::ask(&b, "What did I learn about embeddings?").unwrap();
     let prompt = mock.prompts.lock().unwrap().last().cloned().unwrap();
     assert!(prompt.contains("[2026-11-07 · "), "{prompt}");
+}
+
+fn panicking_provider() -> Provider {
+    Provider::Mock(Arc::new(|_: &Request| -> anyhow::Result<String> { panic!("the model must not be called") }))
+}
+
+/// A brain whose model panics when called and whose ingest never asks for one.
+fn offline_brain(dir: &Path) -> Brain {
+    let mut c = cfg();
+    c.ingest.llm_extraction = false;
+    Brain::open_with(dir, c, panicking_provider(), now()).unwrap()
+}
+
+fn task_rows(b: &Brain) -> Vec<String> {
+    let mut st = b
+        .conn
+        .prepare(
+            "SELECT title || '|' || status || '|' || priority || '|' || coalesce(due,'') || '|' || coalesce(estimate_min,'')
+               || '|' || coalesce(completed_at,'') FROM tasks ORDER BY title",
+        )
+        .unwrap();
+    st.query_map([], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap()
+}
+
+fn memory_id(b: &Brain, like: &str) -> i64 {
+    b.conn.query_row("SELECT id FROM memories WHERE content LIKE ?1 AND status='active'", [like], |r| r.get(0)).unwrap()
+}
+
+#[test]
+fn correcting_a_memory_supersedes_it_and_can_be_undone() {
+    let d = tempfile::tempdir().unwrap();
+    let (p, _m) = mock_provider();
+    let b = setup(d.path(), p);
+    write_journal(&b, "2026-11-07.md", EXAMPLE);
+    ingest::ingest_all(&b).unwrap();
+    let old = memory_id(&b, "%Semantic search retrieves%");
+    let new = second_brain::memory::correct(&b, old, "Semantic search finds text by meaning.").unwrap();
+    let row = |id: i64| -> (String, String, String, Option<i64>) {
+        b.conn
+            .query_row("SELECT content, status, origin, superseded_by FROM memories WHERE id=?1", [id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })
+            .unwrap()
+    };
+    assert_eq!(row(new), ("Semantic search finds text by meaning.".into(), "active".into(), "user".into(), None));
+    assert_eq!(row(old).1, "superseded");
+    assert_eq!(row(old).3, Some(new));
+    // Same block and entities, searchable, and the old text is out of the index.
+    assert_eq!(
+        count(
+            &b,
+            &format!(
+                "SELECT count(*) FROM memories a JOIN memories c ON c.id={new} WHERE a.id={old} AND a.block_id=c.block_id"
+            )
+        ),
+        1
+    );
+    assert_eq!(
+        count(&b, &format!("SELECT count(*) FROM memory_entities WHERE memory_id={new}")),
+        count(&b, &format!("SELECT count(*) FROM memory_entities WHERE memory_id={old}"))
+    );
+    assert_eq!(count(&b, &format!("SELECT count(*) FROM fts WHERE rowid={}", old * 8 + 1)), 0);
+    assert_eq!(count(&b, &format!("SELECT count(*) FROM fts WHERE rowid={}", new * 8 + 1)), 1);
+    assert!(second_brain::memory::correct(&b, old, "again").is_err(), "only active memories");
+
+    let action: i64 =
+        b.conn.query_row("SELECT max(id) FROM actions WHERE kind='memory_corrected'", [], |r| r.get(0)).unwrap();
+    actions::undo(&b.conn, action).unwrap();
+    assert_eq!(row(old).1, "active");
+    assert_eq!(row(new).1, "retracted");
+    assert_eq!(count(&b, &format!("SELECT count(*) FROM fts WHERE rowid={}", old * 8 + 1)), 1);
+}
+
+/// Brain A: ingest, then a correction, a retraction, a finished task and a task with no block.
+fn lived_in_brain(dir: &Path) -> Brain {
+    let (p, _m) = mock_provider();
+    let a = setup(dir, p);
+    write_journal(&a, "2026-11-07.md", EXAMPLE);
+    ingest::ingest_all(&a).unwrap();
+    second_brain::memory::correct(
+        &a,
+        memory_id(&a, "%Semantic search retrieves%"),
+        "Semantic search finds text by meaning.",
+    )
+    .unwrap();
+    let r = memory_id(&a, "%Most productive in the morning%");
+    a.conn.execute("UPDATE memories SET status='retracted' WHERE id=?1", [r]).unwrap();
+    second_brain::db::fts_delete(&a.conn, second_brain::db::DocKind::Memory, r).unwrap();
+    let t: i64 =
+        a.conn.query_row("SELECT id FROM tasks WHERE title LIKE 'Finish prototype%'", [], |r| r.get(0)).unwrap();
+    tasks::set_status(&a, t, "done").unwrap();
+    tasks::add(&a, "Buy milk").unwrap();
+    a
+}
+
+#[test]
+fn export_v2_round_trips_user_state_without_the_model() {
+    use second_brain::portable;
+    let d1 = tempfile::tempdir().unwrap();
+    let a = lived_in_brain(d1.path());
+    let mut out = vec![];
+    let n = portable::export(&a, &mut out).unwrap();
+    let text = String::from_utf8(out.clone()).unwrap();
+    assert!(text.lines().next().unwrap().contains("\"version\":2"));
+    for kind in ["correction", "retraction", "task"] {
+        assert!(text.contains(&format!("\"t\":\"{kind}\"")), "{kind} missing");
+    }
+    assert!(text.contains("Buy milk") && !text.contains("\"id\""), "tasks by title, never by database id");
+
+    let d2 = tempfile::tempdir().unwrap();
+    let b = offline_brain(d2.path());
+    write_journal(&b, "2026-11-07.md", EXAMPLE);
+    ingest::ingest_all(&b).unwrap();
+    let rep = portable::import(&b, out.as_slice()).unwrap();
+    assert_eq!((rep.imported, rep.replayed, rep.overlay_unmatched), (n, n, 0), "{rep:?}");
+    assert_eq!((rep.corrections, rep.retractions, rep.tasks_added), (1, 1, 1), "{rep:?}");
+    assert_eq!(memory_rows(&a), memory_rows(&b));
+    assert_eq!(task_rows(&a), task_rows(&b));
+    assert_eq!(count(&b, "SELECT count(*) FROM memories WHERE origin='user'"), 1);
+
+    // A second import changes nothing.
+    let again = portable::import(&b, out.as_slice()).unwrap();
+    assert_eq!(
+        (again.imported, again.corrections, again.retractions, again.tasks_added, again.tasks_updated),
+        (0, 0, 0, 0, 0)
+    );
+    assert_eq!(memory_rows(&a), memory_rows(&b));
+    assert_eq!(task_rows(&a), task_rows(&b));
+}
+
+#[test]
+fn version_1_exports_still_import() {
+    use second_brain::portable;
+    let d1 = tempfile::tempdir().unwrap();
+    let a = lived_in_brain(d1.path());
+    let mut out = vec![];
+    let n = portable::export(&a, &mut out).unwrap();
+    let v1: String = String::from_utf8(out)
+        .unwrap()
+        .lines()
+        .filter(|l| l.contains("\"extraction\"") || l.contains("\"format\""))
+        .map(|l| l.replace("\"version\":2", "\"version\":1") + "\n")
+        .collect();
+    let d2 = tempfile::tempdir().unwrap();
+    let b = offline_brain(d2.path());
+    write_journal(&b, "2026-11-07.md", EXAMPLE);
+    ingest::ingest_all(&b).unwrap();
+    let rep = portable::import(&b, v1.as_bytes()).unwrap();
+    assert_eq!((rep.imported, rep.replayed, rep.corrections, rep.tasks_added), (n, n, 0, 0));
+    assert!(portable::import(&b, "{\"format\":\"second-brain-memory\",\"version\":3}\n".as_bytes()).is_err());
+}
+
+fn db_bytes(b: &Brain) -> Vec<u8> {
+    let mut v = std::fs::read(b.home.join("data/brain.db")).unwrap();
+    v.extend(std::fs::read(b.home.join("data/brain.db-wal")).unwrap_or_default());
+    v.to_ascii_lowercase()
+}
+
+fn has(hay: &[u8], needle: &str) -> bool {
+    let n = needle.to_ascii_lowercase();
+    hay.windows(n.len()).any(|w| w == n.as_bytes())
+}
+
+#[test]
+fn forget_erases_a_block_and_everything_derived_from_it() {
+    use second_brain::forget::{self, Selector};
+    use second_brain::portable;
+    let d = tempfile::tempdir().unwrap();
+    let (p, m) = mock_provider();
+    let b = setup(d.path(), p);
+    let journal = write_journal(&b, "2026-11-07.md", EXAMPLE);
+    ingest::ingest_all(&b).unwrap();
+    assert!(has(&db_bytes(&b), "business idea"), "the text is in the database before");
+    let others_before: Vec<_> = memory_rows(&b).into_iter().filter(|r| !r.1.contains("business idea")).collect();
+    let note = b.vault().join("knowledge/Education marketplace.md");
+    assert!(note.exists() || count(&b, "SELECT count(*) FROM entities WHERE name='Education marketplace'") == 1);
+    b.conn.execute("INSERT INTO llm_cache(key, response, created_at) VALUES ('k','business idea','t')", []).unwrap();
+
+    // Dry run: the plan changes nothing.
+    let sel = Selector::Text("Business IDEA".into());
+    let before = (std::fs::read(&journal).unwrap(), count(&b, "SELECT count(*) FROM blocks"), memory_rows(&b));
+    let plan = forget::plan(&b, &sel).unwrap();
+    assert_eq!(plan.blocks.len(), 1);
+    assert!(plan.memories >= 1 && plan.entities >= 1, "{plan:?}");
+    assert_eq!(before, (std::fs::read(&journal).unwrap(), count(&b, "SELECT count(*) FROM blocks"), memory_rows(&b)));
+    assert!(count(&b, "SELECT count(*) FROM llm_cache") >= 1);
+
+    let calls = m.calls.load(Ordering::SeqCst);
+    let rep = forget::run(&b, &plan, false).unwrap();
+    assert!(rep.failures.is_empty(), "{:?}", rep.failures);
+    assert_eq!(rep.blocks, 1);
+    assert_eq!(rep.journals_rewritten, vec!["journal/2026-11-07.md".to_string()]);
+    assert!(!note.exists(), "the note of the deleted entity is gone");
+    assert_eq!(count(&b, "SELECT count(*) FROM entities WHERE name='Education marketplace'"), 0);
+    assert_eq!(count(&b, "SELECT count(*) FROM llm_cache"), 0);
+
+    let text = std::fs::read_to_string(&journal).unwrap();
+    assert!(!text.to_lowercase().contains("business idea") && text.contains("vector embeddings"));
+    for sql in [
+        "SELECT count(*) FROM blocks WHERE lower(text) LIKE '%business idea%'",
+        "SELECT count(*) FROM memories WHERE lower(content) LIKE '%business idea%'",
+        "SELECT count(*) FROM actions WHERE lower(summary||coalesce(undo,'')) LIKE '%business idea%'",
+        "SELECT count(*) FROM fts WHERE body LIKE '%business idea%' OR title LIKE '%business idea%'",
+    ] {
+        assert_eq!(count(&b, sql), 0, "{sql}");
+    }
+    assert!(!has(&db_bytes(&b), "business idea"), "not even as bytes in the database file");
+    assert_eq!(memory_rows(&b), others_before, "other blocks keep their memories");
+    let logged: String = b.conn.query_row("SELECT summary FROM actions WHERE kind='forget'", [], |r| r.get(0)).unwrap();
+    assert!(logged.contains("1 block") && !logged.to_lowercase().contains("idea"), "counts only: {logged}");
+
+    // Later runs neither call the model nor bring it back.
+    let r = ingest::ingest_all(&b).unwrap();
+    assert_eq!((r.llm_calls, r.new_blocks, r.pending_left), (0, 0, 0));
+    assert_eq!(m.calls.load(Ordering::SeqCst), calls);
+    assert_eq!(count(&b, "SELECT count(*) FROM blocks WHERE lower(text) LIKE '%business idea%'"), 0);
+    let mut out = vec![];
+    portable::export(&b, &mut out).unwrap();
+    assert!(!String::from_utf8(out).unwrap().to_lowercase().contains("business idea"));
+    assert_eq!(count(&b, "SELECT count(*) FROM actions WHERE kind='forget'"), 1);
+
+    // A block with a task: by position, with its task and sessions.
+    let line = b
+        .conn
+        .query_row("SELECT line FROM blocks WHERE text LIKE '%Send invoice%'", [], |r| r.get::<_, i64>(0))
+        .unwrap();
+    let plan =
+        forget::plan(&b, &Selector::Block { path: "vault/journal/2026-11-07.md".into(), line: line as usize }).unwrap();
+    assert_eq!((plan.blocks.len(), plan.tasks), (1, 1));
+    let rep = forget::run(&b, &plan, false).unwrap();
+    assert!(rep.failures.is_empty(), "{:?}", rep.failures);
+    assert_eq!(count(&b, "SELECT count(*) FROM tasks WHERE title LIKE '%invoice%'"), 0);
+    assert!(!std::fs::read_to_string(&journal).unwrap().contains("Send invoice"));
+    assert!(!has(&db_bytes(&b), "send invoice to client"));
+}
+
+#[test]
+fn forget_by_memory_reports_backups_and_can_delete_them() {
+    use second_brain::forget::{self, Selector};
+    let d = tempfile::tempdir().unwrap();
+    let (p, _m) = mock_provider();
+    let b = setup(d.path(), p);
+    write_journal(&b, "2026-11-07.md", EXAMPLE);
+    ingest::ingest_all(&b).unwrap();
+    second_brain::consolidate::backup(&b).unwrap();
+    std::fs::create_dir_all(b.vault().join("journal/.git")).unwrap();
+    let id = memory_id(&b, "%business idea related to education%");
+    let plan = forget::plan(&b, &Selector::Memory(id)).unwrap();
+    let rep = forget::run(&b, &plan, false).unwrap();
+    assert_eq!(rep.backups_with_text.len(), 1, "{rep:?}");
+    assert!(rep.git_notice.is_some());
+    assert!(rep.failures.is_empty(), "{:?}", rep.failures);
+    assert!(forget::plan(&b, &Selector::Memory(9999)).is_err());
+    // Another block, this time asking to delete the backups that still hold it.
+    let plan = forget::plan(&b, &Selector::Text("mathematics exam".into())).unwrap();
+    let rep = forget::run(&b, &plan, true).unwrap();
+    assert_eq!((rep.backups_deleted.len(), rep.backups_with_text.len()), (1, 0), "{rep:?}");
+    assert_eq!(std::fs::read_dir(b.home.join("data/backups")).unwrap().count(), 0);
+}
+
+fn ingested(dir: &Path, journal: &str) -> Brain {
+    let (p, _m) = mock_provider();
+    let b = setup(dir, p);
+    write_journal(&b, "2026-11-07.md", journal);
+    ingest::ingest_all(&b).unwrap();
+    b
+}
+
+fn forget_text(b: &Brain, text: &str) -> second_brain::forget::Report {
+    use second_brain::forget::{self, Selector};
+    let plan = forget::plan(b, &Selector::Text(text.into())).unwrap();
+    forget::run(b, &plan, false).unwrap()
+}
+
+#[test]
+fn forgetting_a_task_leaves_tombstones_for_google_and_clears_calendar_titles() {
+    let d = tempfile::tempdir().unwrap();
+    let b = ingested(d.path(), EXAMPLE);
+    let t: i64 = b.conn.query_row("SELECT id FROM tasks WHERE title LIKE 'Send invoice%'", [], |r| r.get(0)).unwrap();
+    b.conn
+        .execute(
+            "INSERT INTO gtasks(task_id, list_id, gtask_id, local_updated, remote_updated) VALUES (?1,'L','G1','t','t')",
+            [t],
+        )
+        .unwrap();
+    b.conn
+        .execute(
+            "INSERT INTO sessions(task_id, start, end, status, gcal_id, created_at) VALUES (?1,'2026-11-08T09:00:00Z','2026-11-08T09:30:00Z','planned','EV1','t')",
+            [t],
+        )
+        .unwrap();
+    b.conn
+        .execute(
+            "INSERT INTO busy(source, start, end, title) VALUES ('sbcal:EV1','a','b','Send invoice to client')",
+            [],
+        )
+        .unwrap();
+    let rep = forget_text(&b, "send invoice");
+    assert!(rep.failures.is_empty(), "{:?}", rep.failures);
+    let tomb = |k: &str| second_brain::db::kv_get(&b.conn, k).unwrap().unwrap_or_default();
+    assert!(tomb("gtasks_tombstones").contains("G1"), "the Google task is deleted at the next sync");
+    assert!(tomb("gcal_tombstones").contains("EV1"), "and the calendar event");
+    assert_eq!(count(&b, "SELECT count(*) FROM busy WHERE title IS NOT NULL"), 0);
+    assert_eq!(count(&b, &format!("SELECT count(*) FROM actions WHERE undo LIKE '%\"id\":{t}}}%'")), 0, "undo by id");
+    assert_eq!(
+        count(&b, "SELECT count(*) FROM actions WHERE kind LIKE 'task%'"),
+        count(&b, "SELECT count(*) FROM tasks WHERE kind='task'"),
+        "other tasks keep their log entries"
+    );
+}
+
+#[test]
+fn memories_replaced_by_a_forgotten_one_come_back() {
+    let d = tempfile::tempdir().unwrap();
+    let b = ingested(d.path(), EXAMPLE);
+    let keep = memory_id(&b, "%Most productive in the morning%");
+    let gone = memory_id(&b, "%business idea related to education%");
+    b.conn.execute("UPDATE memories SET status='superseded', superseded_by=?2 WHERE id=?1", [keep, gone]).unwrap();
+    second_brain::db::fts_delete(&b.conn, second_brain::db::DocKind::Memory, keep).unwrap();
+    forget_text(&b, "business idea");
+    let (status, by): (String, Option<i64>) = b
+        .conn
+        .query_row("SELECT status, superseded_by FROM memories WHERE id=?1", [keep], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap();
+    assert_eq!((status.as_str(), by), ("active", None));
+    assert_eq!(count(&b, &format!("SELECT count(*) FROM fts WHERE rowid={}", keep * 8 + 1)), 1);
+}
+
+#[test]
+fn forgetting_keeps_what_you_wrote_in_a_note_and_clears_paraphrases() {
+    let d = tempfile::tempdir().unwrap();
+    let b = ingested(d.path(), EXAMPLE);
+    let note = b.vault().join("knowledge/Education marketplace.md");
+    let mut t = std::fs::read_to_string(&note).unwrap();
+    t.push_str("\nMy own thoughts about schools.\n");
+    std::fs::write(&note, t).unwrap();
+    // A surviving entity with a model-written summary that paraphrases the forgotten block.
+    let e: i64 = b.conn.query_row("SELECT id FROM entities WHERE name='Vector Embeddings'", [], |r| r.get(0)).unwrap();
+    b.conn.execute("UPDATE entities SET summary='paraphrase' WHERE id=?1", [e]).unwrap();
+    second_brain::db::kv_set(&b.conn, &format!("summary_src:{e}"), "h").unwrap();
+    let plan = second_brain::forget::plan(&b, &second_brain::forget::Selector::Text("saas project".into())).unwrap();
+    let rep = second_brain::forget::run(&b, &plan, false).unwrap();
+    assert!(rep.failures.is_empty(), "{:?}", rep.failures);
+    assert_eq!(count(&b, &format!("SELECT count(*) FROM entities WHERE id={e} AND summary IS NULL")), 1);
+    assert_eq!(second_brain::db::kv_get(&b.conn, &format!("summary_src:{e}")).unwrap(), None);
+
+    let plan = second_brain::forget::plan(&b, &second_brain::forget::Selector::Text("business idea".into())).unwrap();
+    assert!(plan.notes.iter().any(|n| n.ends_with("Education marketplace.md")), "{:?}", plan.notes);
+    let rep = second_brain::forget::run(&b, &plan, false).unwrap();
+    assert!(rep.failures.is_empty(), "{:?}", rep.failures);
+    assert_eq!(rep.notes_stripped.len(), 1, "{rep:?}");
+    let left = std::fs::read_to_string(&note).unwrap();
+    assert!(left.contains("My own thoughts about schools.") && !left.contains("sb:begin"), "{left}");
+}
+
+#[test]
+fn forgetting_every_copy_of_a_repeated_paragraph() {
+    let d = tempfile::tempdir().unwrap();
+    let para = "I discovered an interesting business idea related to education.";
+    let b = ingested(d.path(), &format!("# Day\n\n{para}\n\nOther thing.\n\n{para}\n"));
+    let rep = forget_text(&b, "business idea");
+    assert!(rep.failures.is_empty(), "{:?}", rep.failures);
+    let text = std::fs::read_to_string(b.vault().join("journal/2026-11-07.md")).unwrap();
+    assert_eq!(text, "# Day\n\nOther thing.\n");
+    assert_eq!(count(&b, "SELECT count(*) FROM blocks WHERE text LIKE '%business idea%'"), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_journal_rewrite_leaves_everything_as_it_was() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let b = ingested(d.path(), EXAMPLE);
+    let dir = b.vault().join("journal");
+    let plan = second_brain::forget::plan(&b, &second_brain::forget::Selector::Text("business idea".into())).unwrap();
+    let rows = memory_rows(&b);
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let res = second_brain::forget::run(&b, &plan, false);
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    if res.is_ok() {
+        return; // permissions are not enforced here (running as root)
+    }
+    assert_eq!(memory_rows(&b), rows, "the database was rolled back");
+    assert_eq!(count(&b, "SELECT count(*) FROM blocks WHERE text LIKE '%business idea%'"), 1);
+    assert!(std::fs::read_to_string(dir.join("2026-11-07.md")).unwrap().contains("business idea"));
+}
+
+#[test]
+fn a_renamed_task_keeps_its_state_through_export() {
+    use second_brain::portable;
+    let d1 = tempfile::tempdir().unwrap();
+    let a = ingested(d1.path(), EXAMPLE);
+    let t: i64 =
+        a.conn.query_row("SELECT id FROM tasks WHERE title LIKE 'Finish prototype%'", [], |r| r.get(0)).unwrap();
+    tasks::edit(&a, t, Some("Ship the prototype".into()), None, None, None, None).unwrap();
+    tasks::set_status(&a, t, "done").unwrap();
+    let mut out = vec![];
+    portable::export(&a, &mut out).unwrap();
+    let d2 = tempfile::tempdir().unwrap();
+    let b = offline_brain(d2.path());
+    write_journal(&b, "2026-11-07.md", EXAMPLE);
+    ingest::ingest_all(&b).unwrap();
+    let rep = portable::import(&b, out.as_slice()).unwrap();
+    assert_eq!(rep.overlay_unmatched, 0, "{rep:?}");
+    assert_eq!(
+        count(&b, "SELECT count(*) FROM tasks WHERE title='Ship the prototype' AND status='done'"),
+        1,
+        "state and the user's title"
+    );
+}
+
+#[test]
+fn forgetting_the_middle_of_a_profile_chain_keeps_one_active_value() {
+    let d = tempfile::tempdir().unwrap();
+    let (p, _m) = mock_provider();
+    let b = setup(d.path(), p);
+    write_journal(&b, "2026-01-10.md", "I also noticed that I am more productive in the morning.\n");
+    write_journal(&b, "2026-02-10.md", "I am more productive in the evening, I noticed.\n");
+    write_journal(&b, "2026-03-10.md", "I also noticed that I am more productive in the morning, again.\n");
+    ingest::ingest_all(&b).unwrap();
+    let active = |b: &Brain| count(b, "SELECT count(*) FROM memories WHERE key='productive_time' AND status='active'");
+    assert_eq!(active(&b), 1);
+    let ids = || -> Vec<(i64, String, String, Option<i64>)> {
+        let mut st = b
+            .conn
+            .prepare("SELECT id, content, status, superseded_by FROM memories WHERE key='productive_time' ORDER BY id")
+            .unwrap();
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    let before = ids();
+    assert_eq!(before.len(), 3, "{before:?}");
+    let rep = forget_text(&b, "in the evening");
+    assert!(rep.failures.is_empty(), "{:?}", rep.failures);
+    let after = ids();
+    assert_eq!(after.len(), 2, "{after:?}");
+    assert_eq!(active(&b), 1, "{after:?}");
+    assert_eq!((after[0].2.as_str(), after[0].3), ("superseded", Some(after[1].0)), "{after:?}");
+    assert_eq!(after[1].2, "active");
+}
+
+#[test]
+fn forgetting_a_mention_rebuilds_the_item_from_the_other_blocks() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = cfg();
+    c.types = toml::from_str::<Config>(
+        r#"
+        [[types]]
+        name = "recipe"
+        describe = "A dish."
+        fields = [{ name = "ingredients", type = "list" }, { name = "time", type = "number" }]
+        "#,
+    )
+    .unwrap()
+    .types;
+    let prov = Provider::custom(|req: &Request| {
+        let mut items = vec![];
+        for line in req.prompt.lines() {
+            let Some((n, text)) = line.strip_prefix('[').and_then(|r| r.split_once("] ")) else { continue };
+            let Ok(b) = n.parse::<usize>() else { continue };
+            if text.contains("first carbonara") {
+                items.push(serde_json::json!({"t":"item","type":"recipe","b":b,"title":"Carbonara","fields":{"ingredients":["eggs","guanciale"]}}));
+            }
+            if text.contains("second carbonara") {
+                items.push(
+                    serde_json::json!({"t":"item","type":"recipe","b":b,"title":"Carbonara","fields":{"time":25}}),
+                );
+            }
+        }
+        Ok(serde_json::json!({ "items": items }).to_string())
+    });
+    let b = Brain::open_with(d.path(), c, prov, now()).unwrap();
+    write_journal(
+        &b,
+        "2026-11-07.md",
+        "# Sat\n\nMade a first carbonara with eggs and guanciale.\n\nA second carbonara took 25 minutes.\n",
+    );
+    ingest::ingest_all(&b).unwrap();
+    let props = |b: &Brain| -> String { b.conn.query_row("SELECT props FROM items", [], |r| r.get(0)).unwrap() };
+    assert!(props(&b).contains("time"));
+    let plan =
+        second_brain::forget::plan(&b, &second_brain::forget::Selector::Text("second carbonara".into())).unwrap();
+    assert_eq!(plan.items, vec!["Carbonara".to_string()], "the dry run names the items");
+    let rep = second_brain::forget::run(&b, &plan, false).unwrap();
+    assert_eq!((rep.items_rebuilt.len(), rep.items_reset.len()), (1, 0), "{rep:?}");
+    assert_eq!(props(&b), r#"{"ingredients":["eggs","guanciale"]}"#);
+    assert_eq!(count(&b, "SELECT count(*) FROM memories WHERE kind='item' AND content LIKE '%25%'"), 0);
+    assert!(rep.failures.is_empty(), "{:?}", rep.failures);
+}
+
+#[test]
+fn tombstoned_calendar_events_do_not_come_back_as_busy_time() {
+    let d = tempfile::tempdir().unwrap();
+    let (prov, _m) = mock_provider();
+    let b = setup(d.path(), prov);
+    second_brain::db::kv_set(&b.conn, "gcal_tombstones", "[\"EV9\"]").unwrap();
+    let raw = serde_json::json!({"summary": "Send invoice", "start": {"dateTime": "2026-11-19T18:30:00+01:00"}, "end": {"dateTime": "2026-11-19T20:00:00+01:00"}});
+    let ev = second_brain::gcal_admin::Event {
+        id: "EV9".into(),
+        calendar: "sb".into(),
+        title: "Send invoice".into(),
+        when: String::new(),
+        raw,
+    };
+    calendar::refresh_agent_events(&b, &[ev]).unwrap();
+    assert_eq!(count(&b, "SELECT count(*) FROM busy WHERE source='sbcal:EV9'"), 0);
 }

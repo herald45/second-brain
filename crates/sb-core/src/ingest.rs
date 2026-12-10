@@ -335,6 +335,14 @@ fn replay_stored(brain: &Brain, rep: &mut IngestReport) -> Result<()> {
     Ok(())
 }
 
+/// Apply every stored extraction waiting on a pending block (after an import). Never
+/// calls the model. Returns how many blocks were filled.
+pub fn replay(brain: &Brain) -> Result<usize> {
+    let mut rep = IngestReport::default();
+    replay_stored(brain, &mut rep)?;
+    Ok(rep.replayed)
+}
+
 pub fn process_pending(brain: &Brain, rep: &mut IngestReport) -> Result<()> {
     replay_stored(brain, rep)?;
     let pending = load_pending(brain)?;

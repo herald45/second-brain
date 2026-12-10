@@ -251,6 +251,29 @@ pub(crate) fn tombstone(conn: &Connection, key: &str, entry: serde_json::Value) 
     crate::db::kv_set(conn, key, &serde_json::to_string(&v)?)
 }
 
+/// Remove a task row with its work sessions and Google mapping, writing the tombstones
+/// that delete its remote Google task and calendar events at the next sync (otherwise the
+/// remote task would be imported again). Runs in the caller's transaction.
+pub(crate) fn purge_rows(tx: &Connection, id: i64) -> Result<()> {
+    if let Ok((list, gid)) = tx.query_row("SELECT list_id, gtask_id FROM gtasks WHERE task_id=?1", [id], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    }) {
+        tombstone(tx, "gtasks_tombstones", serde_json::json!([list, gid]))?;
+    }
+    let events: Vec<String> = tx
+        .prepare("SELECT gcal_id FROM sessions WHERE task_id=?1 AND gcal_id IS NOT NULL")?
+        .query_map([id], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for e in events {
+        tombstone(tx, "gcal_tombstones", serde_json::json!(e))?;
+    }
+    tx.execute("DELETE FROM gtasks WHERE task_id=?1", [id])?;
+    tx.execute("DELETE FROM sessions WHERE task_id=?1", [id])?;
+    crate::db::fts_delete(tx, crate::db::DocKind::Task, id)?;
+    tx.execute("DELETE FROM tasks WHERE id=?1", [id])?;
+    Ok(())
+}
+
 /// Delete a task for good (with its work sessions), also from Google at the next sync. Undoable.
 pub fn delete(brain: &Brain, id: i64) -> Result<String> {
     let c = &brain.conn;
@@ -262,22 +285,7 @@ pub fn delete(brain: &Brain, id: i64) -> Result<String> {
     let (title, project): (String, Option<i64>) =
         c.query_row("SELECT title, project_id FROM tasks WHERE id=?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))?;
     let tx = c.unchecked_transaction()?;
-    if let Ok((list, gid)) = tx.query_row("SELECT list_id, gtask_id FROM gtasks WHERE task_id=?1", [id], |r| {
-        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-    }) {
-        tombstone(&tx, "gtasks_tombstones", serde_json::json!([list, gid]))?;
-    }
-    let events: Vec<String> = tx
-        .prepare("SELECT gcal_id FROM sessions WHERE task_id=?1 AND gcal_id IS NOT NULL")?
-        .query_map([id], |r| r.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
-    for e in events {
-        tombstone(&tx, "gcal_tombstones", serde_json::json!(e))?;
-    }
-    tx.execute("DELETE FROM gtasks WHERE task_id=?1", [id])?;
-    tx.execute("DELETE FROM sessions WHERE task_id=?1", [id])?;
-    crate::db::fts_delete(&tx, crate::db::DocKind::Task, id)?;
-    tx.execute("DELETE FROM tasks WHERE id=?1", [id])?;
+    purge_rows(&tx, id)?;
     if let Some(p) = project {
         tx.execute("UPDATE entities SET dirty=1 WHERE id=?1", [p])?;
     }

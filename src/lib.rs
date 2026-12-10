@@ -7,8 +7,8 @@
 //! git journal sync.
 
 pub use sb_core::{
-    Brain, actions, brain, briefing, config, connect, consolidate, dates, db, graph, inference, ingest, journal,
-    memory, notes, planner, portable, retrieval, synth, synth_page, tasks, types, ui, util,
+    Brain, actions, brain, briefing, config, connect, consolidate, dates, db, forget, graph, inference, ingest,
+    journal, memory, notes, planner, portable, retrieval, synth, synth_page, tasks, types, ui, util,
 };
 
 pub mod api_reads;

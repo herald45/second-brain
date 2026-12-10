@@ -4,10 +4,11 @@
 //! without passing through [`validate`] and [`apply`].
 
 use crate::actions::{self, TaskSnapshot, Undo};
-use crate::db::{DocKind, fts_upsert, kv_set};
+use crate::brain::Brain;
+use crate::db::{DocKind, fts_delete, fts_upsert, kv_set};
 use crate::types::TypeDef;
 use crate::util::{norm_name, normalize, sha256_hex, similarity, truncate_chars, ts};
-use anyhow::Result;
+use anyhow::{Context, Result};
 use chrono::{Duration, NaiveDate, Utc};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -284,7 +285,22 @@ pub fn check_type(item: Item, types: &[TypeDef], today: NaiveDate) -> Result<Ite
 }
 
 /// "Carbonara (recipe): ingredients: eggs, pecorino; time: 30", the searchable memory of an item.
-fn item_summary(kind: &str, title: &str, props: &serde_json::Map<String, serde_json::Value>) -> String {
+/// Later mentions complete or correct the fields of an item; they never erase them.
+pub(crate) fn merge_item_fields(
+    props: &mut serde_json::Map<String, serde_json::Value>,
+    fields: &serde_json::Map<String, serde_json::Value>,
+) {
+    for (k, v) in fields {
+        // "Hamming" after "Richard Hamming" is the same value said more vaguely: keep the full one.
+        let vaguer = matches!((props.get(k), v), (Some(serde_json::Value::String(old)), serde_json::Value::String(new))
+            if old.len() > new.len() && old.to_lowercase().contains(&new.to_lowercase()));
+        if !vaguer {
+            props.insert(k.clone(), v.clone());
+        }
+    }
+}
+
+pub(crate) fn item_summary(kind: &str, title: &str, props: &serde_json::Map<String, serde_json::Value>) -> String {
     let fields =
         props.iter().map(|(k, v)| format!("{}: {}", k.replace('_', " "), crate::types::show(v))).collect::<Vec<_>>();
     if fields.is_empty() {
@@ -575,6 +591,155 @@ pub fn reindex_memory(conn: &Connection, id: i64) -> Result<()> {
     let names: Vec<String> = st.query_map([id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
     let title = if names.is_empty() { key.unwrap_or(kind) } else { names.join(", ") };
     fts_upsert(conn, DocKind::Memory, id, &title, &content)
+}
+
+/// Replace an active memory by a new version with `content` (origin `user`), in the
+/// caller's transaction. The copy keeps kind, key, epistemic status, date, source block
+/// and entities; the old row becomes `superseded`. `at` is the recorded-at time (now by
+/// default). Returns the new id. No action is logged here.
+pub fn supersede_with(conn: &Connection, id: i64, content: &str, at: Option<&str>) -> Result<i64> {
+    let content = content.trim();
+    anyhow::ensure!(!content.is_empty(), "the corrected text is empty");
+    let (kind, key, epistemic, occurred_on, block_id): (String, Option<String>, String, Option<String>, Option<i64>) =
+        conn.query_row(
+            "SELECT kind, key, epistemic, occurred_on, block_id FROM memories WHERE id=?1 AND status='active'",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .optional()?
+        .with_context(|| format!("no active memory #{id}"))?;
+    let norm_hash = sha256_hex(&format!("{kind}:{}", normalize(content)));
+    let recorded = at.map(str::to_string).unwrap_or_else(|| ts(Utc::now()));
+    conn.execute(
+        "INSERT INTO memories(kind, key, content, norm_hash, epistemic, occurred_on, recorded_at, block_id, origin)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,'user')",
+        params![kind, key, content, norm_hash, epistemic, occurred_on, recorded, block_id],
+    )?;
+    let new = conn.last_insert_rowid();
+    conn.execute(
+        "INSERT INTO memory_entities(memory_id, entity_id) SELECT ?2, entity_id FROM memory_entities WHERE memory_id=?1",
+        params![id, new],
+    )?;
+    conn.execute("UPDATE memories SET status='superseded', superseded_by=?2 WHERE id=?1", params![id, new])?;
+    fts_delete(conn, DocKind::Memory, id)?;
+    reindex_memory(conn, new)?;
+    conn.execute(
+        "UPDATE entities SET dirty=1, updated_at=?2 WHERE id IN (SELECT entity_id FROM memory_entities WHERE memory_id=?1)",
+        params![new, ts(Utc::now())],
+    )?;
+    kv_set(conn, "profile_dirty", "1")?;
+    Ok(new)
+}
+
+/// A user's correction of an active memory: a new `user` memory replaces it (see
+/// [`supersede_with`]). One transaction; logged with an undo that reactivates the old
+/// memory and retracts the new one. Returns the new memory id.
+/// Withdraw an active memory: it stops being searched, shown or exported as
+/// knowledge, and the export records the retraction. Its source text is kept.
+pub fn retract(brain: &Brain, id: i64) -> Result<()> {
+    let tx = brain.conn.unchecked_transaction()?;
+    let n = tx.execute("UPDATE memories SET status='retracted' WHERE id=?1 AND status='active'", [id])?;
+    anyhow::ensure!(n == 1, "no active memory #{id}");
+    crate::db::fts_delete(&tx, crate::db::DocKind::Memory, id)?;
+    tx.execute(
+        "UPDATE entities SET dirty=1 WHERE id IN (SELECT entity_id FROM memory_entities WHERE memory_id=?1)",
+        [id],
+    )?;
+    crate::db::kv_set(&tx, "profile_dirty", "1")?;
+    actions::log(&tx, "user", "memory_retracted", &format!("memory #{id} retracted"), None)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// One version of a memory in its history.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Version {
+    pub id: i64,
+    pub content: String,
+    /// active | superseded | retracted
+    pub status: String,
+    /// llm | user | …: who wrote this version.
+    pub origin: String,
+    /// When it was written down (RFC 3339).
+    pub recorded_at: String,
+    /// When it happened, if known (YYYY-MM-DD).
+    pub occurred_on: Option<String>,
+    /// The date that orders versions: when it happened, else the note's date,
+    /// else when it was recorded (YYYY-MM-DD).
+    pub date: String,
+    /// Journal file and line it comes from.
+    pub source: Option<String>,
+}
+
+/// Every version of the fact `id` belongs to, oldest first: the chain of
+/// supersessions (a later note, a profile update or a user correction).
+pub fn history(conn: &Connection, id: i64) -> Result<Vec<Version>> {
+    let get = |id: i64| -> Result<Option<(Version, Option<i64>)>> {
+        Ok(conn
+            .query_row(
+                "SELECT m.id, m.content, m.status, m.origin, m.recorded_at, m.occurred_on,
+                        s.path || ':' || b.line, m.superseded_by,
+                        coalesce(m.occurred_on, s.entry_date, substr(m.recorded_at, 1, 10))
+                 FROM memories m LEFT JOIN blocks b ON b.id=m.block_id LEFT JOIN sources s ON s.id=b.source_id
+                 WHERE m.id=?1",
+                [id],
+                |r| {
+                    Ok((
+                        Version {
+                            id: r.get(0)?,
+                            content: r.get(1)?,
+                            status: r.get(2)?,
+                            origin: r.get(3)?,
+                            recorded_at: r.get(4)?,
+                            occurred_on: r.get(5)?,
+                            date: r.get(8)?,
+                            source: r.get(6)?,
+                        },
+                        r.get(7)?,
+                    ))
+                },
+            )
+            .optional()?)
+    };
+    anyhow::ensure!(get(id)?.is_some(), "no memory #{id}");
+    // Walk back to the first version, then forward along superseded_by.
+    let mut first = id;
+    let mut seen = std::collections::HashSet::from([id]);
+    while let Some(prev) = conn
+        .query_row("SELECT id FROM memories WHERE superseded_by=?1 ORDER BY id LIMIT 1", [first], |r| r.get(0))
+        .optional()?
+    {
+        if !seen.insert(prev) {
+            break;
+        }
+        first = prev;
+    }
+    let mut out = vec![];
+    let mut next = Some(first);
+    let mut walked = std::collections::HashSet::new();
+    while let Some(cur) = next {
+        if !walked.insert(cur) {
+            break;
+        }
+        let Some((v, sup)) = get(cur)? else { break };
+        out.push(v);
+        next = sup;
+    }
+    Ok(out)
+}
+
+pub fn correct(brain: &Brain, id: i64, content: &str) -> Result<i64> {
+    let tx = brain.conn.unchecked_transaction()?;
+    let new = supersede_with(&tx, id, content, None)?;
+    actions::log(
+        &tx,
+        "user",
+        "memory_corrected",
+        &format!("memory #{id} corrected (new #{new})"),
+        Some(Undo::Unsupersede { old: id, new }),
+    )?;
+    tx.commit()?;
+    Ok(new)
 }
 
 pub fn link(conn: &Connection, src: i64, dst: i64, relation: &str, block_id: Option<i64>) -> Result<()> {
@@ -1057,14 +1222,7 @@ pub fn apply(conn: &Connection, items: &[Item], ctx: &ApplyCtx) -> Result<ApplyS
                     .filter(|(t, _)| t == kind)
                     .and_then(|(_, p)| serde_json::from_str(p).ok())
                     .unwrap_or_default();
-                for (k, v) in fields {
-                    // "Hamming" after "Richard Hamming" is the same value said more vaguely: keep the full one.
-                    let vaguer = matches!((props.get(k), v), (Some(serde_json::Value::String(old)), serde_json::Value::String(new))
-                        if old.len() > new.len() && old.to_lowercase().contains(&new.to_lowercase()));
-                    if !vaguer {
-                        props.insert(k.clone(), v.clone());
-                    }
-                }
+                merge_item_fields(&mut props, fields);
                 let json = serde_json::Value::Object(props.clone()).to_string();
                 let changed = previous.as_ref().is_none_or(|(t, p)| t != kind || *p != json);
                 conn.execute(
