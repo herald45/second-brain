@@ -347,6 +347,351 @@
       "system": "existing"
     },
     {
+      "abstention_auroc": null,
+      "by_category": {
+        "correction": {
+          "at": {
+            "1": {
+              "ndcg": 0.0,
+              "recall_all": 0.0,
+              "recall_any": 0.0,
+              "tokens": 43.0,
+              "turn_recall": 0.0
+            },
+            "10": {
+              "ndcg": 0.5228342746737696,
+              "recall_all": 1.0,
+              "recall_any": 1.0,
+              "tokens": 353.0,
+              "turn_recall": 1.0
+            },
+            "3": {
+              "ndcg": 0.11731968150568911,
+              "recall_all": 0.0,
+              "recall_any": 0.5,
+              "tokens": 103.0,
+              "turn_recall": 0.125
+            },
+            "5": {
+              "ndcg": 0.22962907378432085,
+              "recall_all": 0.0,
+              "recall_any": 1.0,
+              "tokens": 177.0,
+              "turn_recall": 0.375
+            }
+          },
+          "budget": {
+            "1000": {
+              "recall_all": 1.0,
+              "recall_any": 1.0
+            },
+            "16000": {
+              "recall_all": 1.0,
+              "recall_any": 1.0
+            },
+            "4000": {
+              "recall_all": 1.0,
+              "recall_any": 1.0
+            }
+          },
+          "questions": 2
+        },
+        "cross-lingual": {
+          "at": {
+            "1": {
+              "ndcg": 0.5,
+              "recall_all": 0.5,
+              "recall_any": 0.5,
+              "tokens": 43.0,
+              "turn_recall": 0.5
+            },
+            "10": {
+              "ndcg": 0.6272228201007499,
+              "recall_all": 0.75,
+              "recall_any": 1.0,
+              "tokens": 353.0,
+              "turn_recall": 0.875
+            },
+            "3": {
+              "ndcg": 0.5,
+              "recall_all": 0.5,
+              "recall_any": 0.5,
+              "tokens": 103.0,
+              "turn_recall": 0.5
+            },
+            "5": {
+              "ndcg": 0.5,
+              "recall_all": 0.5,
+              "recall_any": 0.5,
+              "tokens": 177.0,
+              "turn_recall": 0.5
+            }
+          },
+          "budget": {
+            "1000": {
+              "recall_all": 1.0,
+              "recall_any": 1.0
+            },
+            "16000": {
+              "recall_all": 1.0,
+              "recall_any": 1.0
+            },
+            "4000": {
+              "recall_all": 1.0,
+              "recall_any": 1.0
+            }
+          },
+          "questions": 4
+        },
+        "multi-session": {
+          "at": {
+            "1": {
+              "ndcg": 0.0,
+              "recall_all": 0.0,
+              "recall_any": 0.0,
+              "tokens": 43.0,
+              "turn_recall": 0.0
+            },
+            "10": {
+              "ndcg": 0.24123777969537752,
+              "recall_all": 0.0,
+              "recall_any": 1.0,
+              "tokens": 353.0,
+              "turn_recall": 0.5
+            },
+            "3": {
+              "ndcg": 0.0,
+              "recall_all": 0.0,
+              "recall_any": 0.0,
+              "tokens": 103.0,
+              "turn_recall": 0.0
+            },
+            "5": {
+              "ndcg": 0.13203406128629544,
+              "recall_all": 0.0,
+              "recall_any": 0.5,
+              "tokens": 177.0,
+              "turn_recall": 0.25
+            }
+          },
+          "budget": {
+            "1000": {
+              "recall_all": 1.0,
+              "recall_any": 1.0
+            },
+            "16000": {
+              "recall_all": 1.0,
+              "recall_any": 1.0
+            },
+            "4000": {
+              "recall_all": 1.0,
+              "recall_any": 1.0
+            }
+          },
+          "questions": 2
+        },
+        "single": {
+          "at": {
+            "1": {
+              "ndcg": 0.16666666666666666,
+              "recall_all": 0.16666666666666666,
+              "recall_any": 0.16666666666666666,
+              "tokens": 43.0,
+              "turn_recall": 0.16666666666666666
+            },
+            "10": {
+              "ndcg": 0.4588126009121034,
+              "recall_all": 0.8333333333333334,
+              "recall_any": 1.0,
+              "tokens": 353.0,
+              "turn_recall": 0.9166666666666666
+            },
+            "3": {
+              "ndcg": 0.30109559939712155,
+              "recall_all": 0.3333333333333333,
+              "recall_any": 0.5,
+              "tokens": 103.0,
+              "turn_recall": 0.4166666666666667
+            },
+            "5": {
+              "ndcg": 0.30109559939712155,
+              "recall_all": 0.3333333333333333,
+              "recall_any": 0.5,
+              "tokens": 177.0,
+              "turn_recall": 0.4166666666666667
+            }
+          },
+          "budget": {
+            "1000": {
+              "recall_all": 1.0,
+              "recall_any": 1.0
+            },
+            "16000": {
+              "recall_all": 1.0,
+              "recall_any": 1.0
+            },
+            "4000": {
+              "recall_all": 1.0,
+              "recall_any": 1.0
+            }
+          },
+          "questions": 6
+        },
+        "temporal": {
+          "at": {
+            "1": {
+              "ndcg": 0.25,
+              "recall_all": 0.0,
+              "recall_any": 0.25,
+              "tokens": 43.0,
+              "turn_recall": 0.125
+            },
+            "10": {
+              "ndcg": 0.5186035365223718,
+              "recall_all": 1.0,
+              "recall_any": 1.0,
+              "tokens": 353.0,
+              "turn_recall": 1.0
+            },
+            "3": {
+              "ndcg": 0.1532867981913646,
+              "recall_all": 0.0,
+              "recall_any": 0.25,
+              "tokens": 103.0,
+              "turn_recall": 0.125
+            },
+            "5": {
+              "ndcg": 0.3972021134114845,
+              "recall_all": 0.5,
+              "recall_any": 0.75,
+              "tokens": 177.0,
+              "turn_recall": 0.625
+            }
+          },
+          "budget": {
+            "1000": {
+              "recall_all": 1.0,
+              "recall_any": 1.0
+            },
+            "16000": {
+              "recall_all": 1.0,
+              "recall_any": 1.0
+            },
+            "4000": {
+              "recall_all": 1.0,
+              "recall_any": 1.0
+            }
+          },
+          "questions": 4
+        },
+        "update": {
+          "at": {
+            "1": {
+              "ndcg": 0.0,
+              "recall_all": 0.0,
+              "recall_any": 0.0,
+              "tokens": 43.0,
+              "turn_recall": 0.0
+            },
+            "10": {
+              "ndcg": 0.4200770830106276,
+              "recall_all": 0.5,
+              "recall_any": 1.0,
+              "tokens": 353.0,
+              "turn_recall": 0.75
+            },
+            "3": {
+              "ndcg": 0.2700698027129531,
+              "recall_all": 0.0,
+              "recall_any": 0.75,
+              "tokens": 103.0,
+              "turn_recall": 0.375
+            },
+            "5": {
+              "ndcg": 0.2700698027129531,
+              "recall_all": 0.0,
+              "recall_any": 0.75,
+              "tokens": 177.0,
+              "turn_recall": 0.375
+            }
+          },
+          "budget": {
+            "1000": {
+              "recall_all": 1.0,
+              "recall_any": 1.0
+            },
+            "16000": {
+              "recall_all": 1.0,
+              "recall_any": 1.0
+            },
+            "4000": {
+              "recall_all": 1.0,
+              "recall_any": 1.0
+            }
+          },
+          "questions": 4
+        }
+      },
+      "missed_at_5": [
+        "q02",
+        "q03",
+        "q04",
+        "q07",
+        "q11",
+        "q12",
+        "q14",
+        "q15"
+      ],
+      "overall": {
+        "at": {
+          "1": {
+            "ndcg": 0.18181818181818182,
+            "recall_all": 0.13636363636363635,
+            "recall_any": 0.18181818181818182,
+            "tokens": 43.0,
+            "turn_recall": 0.1590909090909091
+          },
+          "10": {
+            "ndcg": 0.4793015214884505,
+            "recall_all": 0.7272727272727273,
+            "recall_any": 1.0,
+            "tokens": 353.0,
+            "turn_recall": 0.8636363636363636
+          },
+          "3": {
+            "ndcg": 0.26066542559142625,
+            "recall_all": 0.18181818181818182,
+            "recall_any": 0.45454545454545453,
+            "tokens": 103.0,
+            "turn_recall": 0.3068181818181818
+          },
+          "5": {
+            "ndcg": 0.3272267059555323,
+            "recall_all": 0.2727272727272727,
+            "recall_any": 0.6363636363636364,
+            "tokens": 177.0,
+            "turn_recall": 0.4431818181818182
+          }
+        },
+        "budget": {
+          "1000": {
+            "recall_all": 1.0,
+            "recall_any": 1.0
+          },
+          "16000": {
+            "recall_all": 1.0,
+            "recall_any": 1.0
+          },
+          "4000": {
+            "recall_all": 1.0,
+            "recall_any": 1.0
+          }
+        },
+        "questions": 22
+      },
+      "system": "fit4k-existing"
+    },
+    {
       "abstention_auroc": 0.7348484848484849,
       "by_category": {
         "correction": {
