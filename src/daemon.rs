@@ -10,7 +10,7 @@ use crate::db::{kv_get, kv_set};
 use crate::util::{parse_ts, sha256_hex, ts};
 use crate::{briefing, calendar, consolidate, ingest, planner, sync};
 use anyhow::{Result, bail};
-use chrono::Duration;
+use chrono::{Datelike, Duration};
 use notify::{RecursiveMode, Watcher};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -220,6 +220,16 @@ pub fn run(brain: &mut Brain) -> Result<()> {
                     }
                 }
                 Err(e) => tracing::warn!("calendar sync failed (will retry): {e:#}"),
+            }
+            // Event titles for the web and Android agenda: this month and the next.
+            let today = brain.today();
+            for day in [Some(today), today.with_day(1).and_then(|d| d.checked_add_months(chrono::Months::new(1)))]
+                .into_iter()
+                .flatten()
+            {
+                if let Err(e) = crate::api_workspace::cache_calendar_month(brain, be, day) {
+                    tracing::warn!("event titles unavailable (will retry): {e:#}");
+                }
             }
             if brain.cfg.calendar.tasks_sync {
                 match crate::gtasks::sync(brain, be) {
