@@ -86,7 +86,7 @@ fn hello_shows_the_important_items_first_with_one_call_at_most() {
     let log: Log = Arc::default();
     let mut b = brain(d.path(), cfg(), log.clone(), morning());
     day_data(&b);
-    // Notes are plain text read by the model: the morning reads none, both wait for the evening.
+    // A journal line read by the rules; a free paragraph that needs the model waits.
     std::fs::write(
         b.vault().join("journal/2026-12-08.md"),
         "- [ ] Appeler la banque demain\n\nJ'ai eu une longue discussion sur le projet de fin d'études et ses suites.\n",
@@ -123,20 +123,20 @@ fn hello_shows_the_important_items_first_with_one_call_at_most() {
     let agenda = &md[md.find("## Agenda du jour").unwrap()..];
     assert!(agenda.contains("- 08:00-09:45 Cours de maths · Amphi A\n- 10:00-12:00 Partiel de thermodynamique"));
     assert!(md.contains("- #2 Réviser la thermodynamique · échéance lundi 7 décembre (hier, en retard)"));
-    assert!(!md.contains("Appeler la banque"), "no task from the journal before the evening pass");
+    assert!(md.contains("- #4 Appeler la banque · échéance mercredi 9 décembre (demain)"));
     assert!(md.contains("> Commence par relire la thermodynamique"));
     // Mail: what matters and counts, never the list.
     assert!(md.contains("## Mails\n- Alerte [employer]"));
     assert!(!md.contains("Salle changée"), "an ordinary mail is counted, not listed");
     assert!(md.contains("- Reçus en 24 h : 2 (à trier 1 · employer 1)"), "{md}");
 
-    // The journal is scanned without the model: its blocks (checkbox included) wait for it.
+    // The journal's explicit syntax was read; the free paragraph waits for the model.
     let task: i64 =
         b.conn.query_row("SELECT count(*) FROM tasks WHERE title LIKE 'Appeler la banque%'", [], |r| r.get(0)).unwrap();
-    assert_eq!(task, 0);
+    assert_eq!(task, 1);
     let pending: i64 =
         b.conn.query_row("SELECT count(*) FROM blocks WHERE status='pending'", [], |r| r.get(0)).unwrap();
-    assert!(pending >= 2, "{pending}");
+    assert!(pending >= 1);
     // New mail fetched, read only: stored, not sorted, nothing written in the mailbox.
     let status: String = b.conn.query_row("SELECT status FROM messages WHERE ext_id='n1'", [], |r| r.get(0)).unwrap();
     assert_eq!(status, "pending");
