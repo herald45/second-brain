@@ -207,7 +207,13 @@ pub struct IngestConfig {
 
 impl Default for IngestConfig {
     fn default() -> Self {
-        IngestConfig { llm_extraction: true, min_block_words: 1, max_attempts: 3, auto_connect: false, route_themes: false }
+        IngestConfig {
+            llm_extraction: true,
+            min_block_words: 1,
+            max_attempts: 3,
+            auto_connect: false,
+            route_themes: false,
+        }
     }
 }
 
