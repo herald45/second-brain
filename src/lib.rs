@@ -21,7 +21,6 @@ pub mod api_web;
 pub(crate) mod api_workspace;
 pub mod briefing;
 pub mod calendar;
-pub mod checklist;
 pub mod compose;
 pub mod daemon;
 pub mod daily;

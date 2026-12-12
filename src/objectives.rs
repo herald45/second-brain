@@ -19,9 +19,9 @@
 //! closes the task. Unchanged files cost nothing; the files are never written.
 
 use crate::brain::Brain;
-use crate::checklist::{self, Explicit, explicit_to_item};
 use crate::db::{kv_get, kv_set};
-use crate::ingest::IngestReport;
+use crate::ingest::{IngestReport, explicit_to_item};
+use crate::journal::{self, Explicit};
 use crate::memory::{self, ApplyCtx, Item};
 use crate::util::{parse_date, sha256_hex};
 use anyhow::{Context, Result};
@@ -126,7 +126,7 @@ fn sync_file(brain: &Brain, path: &Path, rep: &mut IngestReport) -> Result<()> {
         items.push(Item::Deadline { b: 1, title, date: due.to_string(), proj: goal.project.clone() });
     }
     for m in &goal.milestones {
-        let Some(e @ Explicit::Task(_)) = checklist::explicit(m, today) else { continue };
+        let Some(e @ Explicit::Task(_)) = journal::explicit(m, today) else { continue };
         let mut item = explicit_to_item(&tx, e)?;
         if let Item::Task { due, proj, .. } = &mut item {
             if due.is_none() {
