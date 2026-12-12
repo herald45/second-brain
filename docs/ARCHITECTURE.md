@@ -96,6 +96,25 @@ src/                         the `sb` application
 web/                         the browser UI: index.html, css/ and one js/ file per view, compiled into `sb`
 ```
 
+### Fork: application modules
+
+The fork's additions live in the application crate and call the engine like any other client:
+
+| Module | Role |
+| :-- | :-- |
+| `src/mail/` | Gmail read only (incremental, `historyId`), sorting, watched senders, reply drafts (never sent), Slack read only |
+| `src/agendas/` | Calendars of several accounts: busy time, changes, proposals confirmed one by one, writes logged and undoable |
+| `src/daily.rs`, `src/evening.rs`, `src/compose.rs` | `sb hello`, `sb bye`, the evening recap and the messages to write |
+| `src/objectives.rs`, `src/checklist.rs` | Goals of `vault/objectifs/`: milestones written as checklists become dated tasks by rules |
+| `src/pad.rs` | The capture pad: new text becomes a journal note framed `<note>` for the model |
+| `src/linkedin/` | Your own LinkedIn data (data portability API), reply drafts and follow-ups to copy |
+| `src/ingest.rs`, `src/briefing.rs` | The engine's ingestion and briefing, plus goals and the mail section |
+| `web-pwa/` | The PWA served by `sb serve`; `web/` is the upstream interface of `sb web` |
+
+The engine gained only generic hooks: `taxonomy` (themes declared in the vault), capture-note
+framing in `ingest`, `briefing::generate_with`, and the fork's migrations, which run before
+upstream's so existing databases keep their version numbers.
+
 ### Memory model
 
 | Category | Storage | Notes |

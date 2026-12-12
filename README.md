@@ -131,6 +131,27 @@ Guides: [Google Calendar](docs/GOOGLE_CALENDAR.md) • [Sync with a phone](docs/
 
 ---
 
+## 🍴 This fork
+
+This fork keeps the upstream engine and adds an organisation assistant on top of it, in the
+application crate (`src/`); the engine only gained the hooks it needs (declared themes,
+capture-pad notes, a briefing section supplied by the application):
+
+| Command | Description |
+| :-- | :-- |
+| `sb hello` · `sb bye` | Morning routine (the day, important items first) · evening routine (evening pass, then you confirm each change). Both write what you have to say; nothing is sent |
+| `sb draft "<situation>"` | One message in your style: a Gmail draft for a mail, text to copy for Slack, Teams, LinkedIn or anything else; never sent |
+| `sb mail …` · `sb account …` | Read-only Gmail: summaries and proposed tasks, nothing sent |
+| `sb agenda …` | Calendars of several accounts as busy time, changes proposed and confirmed one by one |
+| `sb linkedin …` | Your own LinkedIn data (data portability API), read only |
+| `sb serve` | The PWA in `web-pwa/` and the API, with the daemon's schedule |
+
+Goals live in `vault/objectifs/*.md`: their milestones are checklists (`- [ ] title 2026-01-08 ~2h`)
+read by rules and turned into dated tasks. The journal itself is plain text read by the model.
+Guides: [Mail](docs/MAIL.md) • [LinkedIn](docs/LINKEDIN.md) • [Calendars](docs/AGENDAS.md) • [Routines](docs/ROUTINES.md) • [PWA](docs/WEB.md)
+
+---
+
 ## 🤝 Contributing
 
 Issues and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for local checks and guidelines.
