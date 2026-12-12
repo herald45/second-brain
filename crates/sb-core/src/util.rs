@@ -211,3 +211,19 @@ mod list_tests {
         assert_eq!(items, ["A", "B 10) non"]);
     }
 }
+
+/// Lowercase without French accents, to compare names typed by hand ("Éval" = "eval").
+pub fn fold(s: &str) -> String {
+    s.to_lowercase()
+        .chars()
+        .map(|c| match c {
+            'à' | 'â' | 'ä' => 'a',
+            'é' | 'è' | 'ê' | 'ë' => 'e',
+            'î' | 'ï' => 'i',
+            'ô' | 'ö' => 'o',
+            'ù' | 'û' | 'ü' => 'u',
+            'ç' => 'c',
+            c => c,
+        })
+        .collect()
+}

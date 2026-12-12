@@ -840,7 +840,7 @@ impl Config {
     /// The [[calendars]] entry named "account/name" (calendar name without case or accents).
     pub fn calendar_ref(&self, r: &str) -> Option<&CalendarSource> {
         let (a, n) = r.split_once('/')?;
-        let fold = |s: &str| crate::gcal_admin::fold(s.trim());
+        let fold = |s: &str| crate::util::fold(s.trim());
         self.calendars.iter().find(|c| c.account == a.trim() && fold(&c.name) == fold(n))
     }
 

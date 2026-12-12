@@ -181,6 +181,14 @@ fn is_list_item(t: &str) -> bool {
 }
 
 /// Hash of whitespace-normalized text: reflowing a paragraph is not a change.
+/// Journal files made from a capture pad's free text contain this in their name.
+pub const CAPTURE_MARK: &str = "-bloc-notes-";
+
+/// True for a journal file written from the capture pad (`journal/inbox/…-bloc-notes-…`).
+pub fn is_capture_note(rel: &str) -> bool {
+    rel.starts_with("journal/inbox/") && rel.contains(CAPTURE_MARK)
+}
+
 pub fn block_hash(text: &str) -> String {
     sha256_hex(&text.split_whitespace().collect::<Vec<_>>().join(" "))
 }

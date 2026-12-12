@@ -479,6 +479,8 @@ fn undo_refs(u: &actions::Undo) -> Refs {
         RetractMemories { ids } => r.0.extend(ids),
         Unsupersede { old, new } => r.0.extend([*old, *new]),
         CancelSessions { ids } | RestoreSessions { ids } => r.2.extend(ids),
+        // Routine blocks and calendar writes hold no memory, task or note.
+        CancelRoutineBlocks { .. } | RestoreRoutineBlocks { .. } | AgendaEvent { .. } => {}
         RemoveLinks { links } => r.3.extend(links.iter().flat_map(|l| [l.0, l.1])),
         RestoreLinks { links } => {
             r.3.extend(links.iter().flat_map(|l| [l.0, l.1]));

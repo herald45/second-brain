@@ -14,6 +14,14 @@ use rusqlite::{OptionalExtension, params};
 use std::path::PathBuf;
 
 pub fn generate(brain: &Brain, date: NaiveDate, use_llm: bool) -> Result<(PathBuf, String)> {
+    generate_with(brain, date, use_llm, &|_| Ok(String::new()))
+}
+
+/// Section an application adds to the briefing (Markdown, may be empty).
+pub type Extra<'a> = &'a dyn Fn(&Brain) -> Result<String>;
+
+/// [`generate`] with `extra`'s Markdown added before the footer.
+pub fn generate_with(brain: &Brain, date: NaiveDate, use_llm: bool, extra: Extra) -> Result<(PathBuf, String)> {
     let today = date;
     let mut md = format!("# Briefing - {}\n\n", date.format("%A %d %B %Y"));
 
@@ -190,7 +198,7 @@ pub fn generate(brain: &Brain, date: NaiveDate, use_llm: bool) -> Result<(PathBu
         }
     }
     // Added after the model note on purpose: watched mail never reaches the model here.
-    md.push_str(&mail_section(brain)?);
+    md.push_str(&extra(brain)?);
     md.push_str(&format!(
         "\n---\n_Generated {} · {} est. tokens · model calls: {}_\n",
         brain.local(brain.now()).format("%H:%M"),
@@ -203,33 +211,6 @@ pub fn generate(brain: &Brain, date: NaiveDate, use_llm: bool) -> Result<(PathBu
     kv_set(&brain.conn, "last_briefing_at", &ts(brain.now()))?;
     kv_set(&brain.conn, "last_briefing_date", &date.to_string())?;
     Ok((path, md))
-}
-
-/// Mail alerts (watched senders, last 48 h) and the number of answers awaited.
-pub fn mail_section(brain: &Brain) -> Result<String> {
-    let fr = brain.cfg.language.to_lowercase().starts_with("fr");
-    let mut out = String::new();
-    let alerts = crate::mail::alert_lines(brain, brain.now() - chrono::Duration::hours(48))?;
-    if !alerts.is_empty() {
-        out.push_str(if fr { "\n## Alertes mails\n" } else { "\n## Mail alerts\n" });
-        for a in alerts {
-            out.push_str(&format!("- {a}\n"));
-        }
-    }
-    let doubts: i64 =
-        brain.conn.query_row("SELECT count(*) FROM messages WHERE importance='doubt'", [], |r| r.get(0))?;
-    let sugg: i64 =
-        brain.conn.query_row("SELECT count(*) FROM mail_suggestions WHERE status='pending'", [], |r| r.get(0))?;
-    if doubts + sugg > 0 {
-        out.push_str(&if fr {
-            format!(
-                "\n## Mails à confirmer\n- {doubts} mail(s) peut-être sans importance, {sugg} suggestion(s) · `sb mail review`\n"
-            )
-        } else {
-            format!("\n## Mail to confirm\n- {doubts} mail(s) maybe unimportant, {sugg} suggestion(s) · `sb mail review`\n")
-        });
-    }
-    Ok(out)
 }
 
 pub fn recently_presented(brain: &Brain, key: &str, days: i64) -> Result<bool> {
@@ -315,7 +296,7 @@ pub fn notify(brain: &Brain, messages: &[String]) {
 
 /// Do two titles share a topical word (ignoring generic event/task words)?
 /// Do two titles share a topic word (generic words like "exam" or "réviser" left out)?
-pub(crate) fn shares_topic(a: &str, b: &str) -> bool {
+pub fn shares_topic(a: &str, b: &str) -> bool {
     const GENERIC: &[&str] = &[
         "examen",
         "partiel",
