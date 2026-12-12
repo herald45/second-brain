@@ -374,7 +374,9 @@ fn without_a_model_notes_wait() {
 }
 
 #[test]
-fn offline_heuristics_in_french() {
+fn french_notes_wait_for_the_model_offline() {
+    // No note syntax and no heuristic extractor: without a model nothing is guessed,
+    // the blocks wait (dated checklists are read by rules only in vault/objectifs/).
     let d = tempfile::tempdir().unwrap();
     let b = setup(d.path(), Provider::None);
     write_journal(
@@ -383,24 +385,9 @@ fn offline_heuristics_in_french() {
         "Je dois réviser les maths avant jeudi et finir la fiche d'ici dimanche.\n\n- [ ] Rendre le dossier le 12 janvier ~2h +Cours\n",
     );
     let r = ingest::ingest_all(&b).unwrap();
-    assert_eq!(r.llm_calls, 0);
-    let mut rows: Vec<(String, String)> = b
-        .conn
-        .prepare("SELECT title, due FROM tasks")
-        .unwrap()
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-        .unwrap()
-        .map(|r| r.unwrap())
-        .collect();
-    rows.sort();
-    assert_eq!(
-        rows,
-        vec![
-            ("Finir la fiche".into(), "2026-11-08".into()),
-            ("Rendre le dossier".into(), "2027-01-12".into()),
-            ("Réviser les maths".into(), "2026-11-11".into()),
-        ]
-    );
+    assert_eq!((r.llm_calls, r.pending_left), (0, 2));
+    let tasks: i64 = b.conn.query_row("SELECT count(*) FROM tasks", [], |r| r.get(0)).unwrap();
+    assert_eq!(tasks, 0);
 }
 
 #[test]
