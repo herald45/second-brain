@@ -98,7 +98,7 @@ const WORK_WORDS: &[&str] = &["trier", "lire", "ranger", "traiter", "preparer", 
 
 /// A task that is only a message to write ("Envoyer à Paul…", "Répondre à Camille", "Message
 /// Slack à Inès"): a draft does it, it needs no work session. "Écrire" counts only when it is
-/// written to someone ("écrire à …"), not for a report.
+/// written to someone ("écrire à …"), not for a report; "confirmer sa présence" is a reply.
 pub fn is_message_task(title: &str) -> bool {
     let n = crate::util::normalize(&crate::util::fold_accents(title));
     let w: Vec<&str> = n.split(' ').collect();
@@ -107,6 +107,7 @@ pub fn is_message_task(title: &str) -> bool {
     }
     w.iter().any(|x| MESSAGE_WORDS.contains(x))
         || w.windows(2).any(|p| p[0] == "ecrire" && matches!(p[1], "a" | "au" | "aux"))
+        || (w.contains(&"confirmer") && w.contains(&"presence"))
 }
 
 pub fn open_tasks(brain: &Brain) -> Result<Vec<TaskRow>> {

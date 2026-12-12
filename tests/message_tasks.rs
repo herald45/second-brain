@@ -29,6 +29,7 @@ fn message_words() {
         "Relancer l'agence",
         "Écrire à la scolarité",
         "Contacter les anciens du club",
+        "Confirmer sa présence au repas de fin d'année",
     ] {
         assert!(is_message_task(t), "{t}");
     }
