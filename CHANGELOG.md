@@ -12,6 +12,11 @@ minor versions).
 Mail (read only), drafts, routines, agendas, goals, LinkedIn and the PWA, kept on top
 of the upstream engine.
 
+- The note syntax stays: the fork reverts upstream's "drop the heuristic extractor and
+  note syntax". Checkboxes, dates, estimates, priorities, projects and the English and
+  French prefixes are read by rules; free text goes to the model and waits for it
+  offline (no heuristic guess, so `sb import` can replay it).
+- The PWA moved to `web-pwa/`; `web/` is the upstream interface opened by `sb web`.
 - Message drafts in `sb hello`, `sb bye` and the new `sb draft "<situation>"`: rules
   find what asks for a message (tasks and events with envoyer, répondre, relancer,
   écrire, mail, message, remercier; mails to answer; a meeting noted in today's

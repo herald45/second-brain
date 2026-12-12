@@ -135,7 +135,7 @@ Guides: [Google Calendar](docs/GOOGLE_CALENDAR.md) • [Sync with a phone](docs/
 
 This fork keeps the upstream engine and adds an organisation assistant on top of it, in the
 application crate (`src/`); the engine only gained the hooks it needs (declared themes,
-capture-pad notes, a briefing section supplied by the application):
+capture-pad notes, a briefing section supplied by the application) and keeps the note syntax:
 
 | Command | Description |
 | :-- | :-- |
@@ -146,8 +146,10 @@ capture-pad notes, a briefing section supplied by the application):
 | `sb linkedin …` | Your own LinkedIn data (data portability API), read only |
 | `sb serve` | The PWA in `web-pwa/` and the API, with the daemon's schedule |
 
-Goals live in `vault/objectifs/*.md`: their milestones are checklists (`- [ ] title 2026-01-08 ~2h`)
-read by rules and turned into dated tasks. The journal itself is plain text read by the model.
+The fork keeps the note syntax that upstream dropped: `- [ ] title 2026-01-08 ~2h !! +project`,
+« À faire : », « Idée : » are read by rules at no model cost; free text goes to the model, and
+waits for it when there is none. Goals live in `vault/objectifs/*.md`: their milestones use the
+same syntax and become dated tasks.
 Guides: [Mail](docs/MAIL.md) • [LinkedIn](docs/LINKEDIN.md) • [Calendars](docs/AGENDAS.md) • [Routines](docs/ROUTINES.md) • [PWA](docs/WEB.md)
 
 ---
