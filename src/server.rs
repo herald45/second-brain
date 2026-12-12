@@ -26,6 +26,7 @@ const KINDS: &[&str] = &[
     "task_delete",
     "plan",
     "session",
+    "session_move",
     "ask",
     "synth",
     "undo",
@@ -37,6 +38,8 @@ const KINDS: &[&str] = &[
     "unlink",
     "calendar_sync",
     "event",
+    "event_delete",
+    "event_update",
     "calendar_block",
     "calendar_delete",
     "calendar_restore",
@@ -51,6 +54,7 @@ const KINDS: &[&str] = &[
     "evening_plan",
     "pad_push",
     "vault_refresh",
+    "journal_save",
 ];
 
 /// Held until dropped, including when a process exits unexpectedly.
@@ -150,26 +154,66 @@ fn enqueue(brain: &Brain, req: &JobRequest) -> Result<Job> {
     job(brain, &req.request_id)?.context("job disappeared")
 }
 
+/// How the HTTP service is exposed.
+pub enum Mode {
+    /// Private API for remote clients (the Android app), behind HTTPS or a private network.
+    /// SB_API_TOKEN supplies a revocable credential; changing it and restarting revokes old clients.
+    Api { origins: Vec<String> },
+    /// Web UI (and the same API): a fresh token per run, handed to the browser in the URL
+    /// fragment (never sent to the server or logged). On a server, SB_API_TOKEN (hex) makes it
+    /// stable so the app and a bookmark keep working across restarts. Runs alongside the
+    /// daemon: every mutation still takes the operation lock.
+    Web { open: bool, origins: Vec<String> },
+}
+
 /// Start behind an HTTPS reverse proxy or an encrypted private network endpoint.
 /// SB_API_TOKEN supplies a revocable credential; changing it and restarting revokes old clients.
-pub fn run(home: &Path, bind: &str, origins: Vec<String>, with_daemon: bool, web: Option<PathBuf>) -> Result<()> {
-    let web = match web {
+/// `with_daemon` runs the daemon's schedule in the same process; `pwa` serves the web app
+/// built in that folder (default: `<home>/web`) next to the API.
+pub fn run(home: &Path, bind: &str, origins: Vec<String>, with_daemon: bool, pwa: Option<PathBuf>) -> Result<()> {
+    let pwa = match pwa {
         Some(d) => Some(d.canonicalize().with_context(|| format!("web folder {}", d.display()))?),
         None => home.join("web").canonicalize().ok(),
     };
-    if let Some(d) = &web {
+    if let Some(d) = &pwa {
         tracing::info!("serving the web app from {}", d.display());
     }
-    let _controller = controller_lock(home)?;
-    let secret =
-        std::env::var("SB_API_TOKEN").context("set SB_API_TOKEN to a random secret (at least 24 characters)")?;
-    ensure!(secret.len() >= 24, "SB_API_TOKEN must contain at least 24 characters");
+    serve_with(home, bind, Mode::Api { origins }, with_daemon, pwa)
+}
+
+pub fn serve(home: &Path, bind: &str, mode: Mode) -> Result<()> {
+    serve_with(home, bind, mode, false, None)
+}
+
+fn serve_with(home: &Path, bind: &str, mode: Mode, with_daemon: bool, pwa: Option<PathBuf>) -> Result<()> {
+    let web = matches!(mode, Mode::Web { .. });
+    let _controller = if web { None } else { Some(controller_lock(home)?) };
+    let (secret, fixed_token) = access_token(web, std::env::var("SB_API_TOKEN").ok())?;
     let brain = Brain::open(home)?;
     schema(&brain)?;
     // An interrupted operation may already have committed side effects. Preserve its record
     // for explicit review rather than silently running it a second time.
     brain.conn.execute("UPDATE api_jobs SET status='failed',error='Service interrupted. Check the activity log before retrying.',updated_at=CURRENT_TIMESTAMP WHERE status='running'", [])?;
     let http = tiny_http::Server::http(bind).map_err(|e| anyhow::anyhow!("HTTP listener: {e}"))?;
+    let port = http.server_addr().to_ip().map(|a| a.port()).context("HTTP listener has no TCP address")?;
+    let origins = match mode {
+        Mode::Api { origins } => origins,
+        Mode::Web { open, origins } => {
+            let url = format!("http://127.0.0.1:{port}/#token={secret}");
+            if fixed_token {
+                // A long-lived secret must not end up in a service log.
+                println!("Second Brain web UI on port {port}: open it with #token=<SB_API_TOKEN>");
+            } else {
+                println!("Second Brain web UI: {url}\n(local only, Ctrl-C to stop)");
+            }
+            if open {
+                open_browser(&url);
+            }
+            let mut all = vec![format!("http://127.0.0.1:{port}"), format!("http://localhost:{port}")];
+            all.extend(origins);
+            all
+        }
+    };
     let stop = Arc::new(AtomicBool::new(false));
     let signal = stop.clone();
     // The daemon's schedule (evening pass, mail, calendars, briefing) runs here too.
@@ -193,10 +237,27 @@ pub fn run(home: &Path, bind: &str, origins: Vec<String>, with_daemon: bool, web
     tracing::info!(%bind, "Second Brain API ready");
     while !stop.load(Ordering::SeqCst) {
         if let Some(req) = http.recv_timeout(Duration::from_millis(250))? {
-            if let Some(dir) = web.as_deref()
+            if let Some(dir) = pwa.as_deref()
                 && !req.url().starts_with("/v1/")
             {
                 serve_static(req, dir);
+                continue;
+            }
+            if web && let Some((body, content_type)) = static_asset(&req) {
+                let mut res = Response::from_string(body);
+                for (name, value) in [
+                    ("Content-Type", content_type),
+                    ("Cache-Control", "no-cache"),
+                    ("X-Content-Type-Options", "nosniff"),
+                    ("Referrer-Policy", "no-referrer"),
+                    (
+                        "Content-Security-Policy",
+                        "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'",
+                    ),
+                ] {
+                    res.add_header(Header::from_bytes(name, value).unwrap());
+                }
+                let _ = req.respond(res);
                 continue;
             }
             handle(req, &brain, &secret, &origins, &tx);
@@ -208,6 +269,75 @@ pub fn run(home: &Path, bind: &str, origins: Vec<String>, with_daemon: bool, web
         d.join().map_err(|_| anyhow::anyhow!("daemon panicked"))??;
     }
     Ok(())
+}
+
+/// The access token and whether it is fixed (SB_API_TOKEN) rather than fresh for this run.
+fn access_token(web: bool, fixed: Option<String>) -> Result<(String, bool)> {
+    Ok(match (web, fixed.filter(|s| !s.is_empty())) {
+        (_, Some(secret)) => {
+            ensure!(secret.len() >= 24, "SB_API_TOKEN must contain at least 24 characters");
+            // The web UI reads its token from the URL fragment as lowercase hex.
+            ensure!(
+                !web || secret.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+                "SB_API_TOKEN must be lowercase hex for the web UI (openssl rand -hex 32)"
+            );
+            (secret, true)
+        }
+        (true, None) => {
+            let mut bytes = [0u8; 24];
+            getrandom::getrandom(&mut bytes).map_err(|e| anyhow::anyhow!("rng: {e}"))?;
+            (hex::encode(bytes), false)
+        }
+        (false, None) => bail!("set SB_API_TOKEN to a random secret (at least 24 characters)"),
+    })
+}
+
+/// The web UI: static files compiled into the binary; they hold no data.
+const HTML: &str = "text/html; charset=utf-8";
+const CSS: &str = "text/css; charset=utf-8";
+const JS: &str = "text/javascript; charset=utf-8";
+const ASSETS: &[(&str, &str, &str)] = &[
+    ("/", include_str!("../web/index.html"), HTML),
+    ("/css/base.css", include_str!("../web/css/base.css"), CSS),
+    ("/css/tasks.css", include_str!("../web/css/tasks.css"), CSS),
+    ("/css/today.css", include_str!("../web/css/today.css"), CSS),
+    ("/css/calendar.css", include_str!("../web/css/calendar.css"), CSS),
+    ("/css/journal.css", include_str!("../web/css/journal.css"), CSS),
+    ("/css/knowledge.css", include_str!("../web/css/knowledge.css"), CSS),
+    ("/css/graph.css", include_str!("../web/css/graph.css"), CSS),
+    ("/css/activity.css", include_str!("../web/css/activity.css"), CSS),
+    ("/css/palette.css", include_str!("../web/css/palette.css"), CSS),
+    ("/css/collections.css", include_str!("../web/css/collections.css"), CSS),
+    ("/js/core.js", include_str!("../web/js/core.js"), JS),
+    ("/js/tasks.js", include_str!("../web/js/tasks.js"), JS),
+    ("/js/schedule.js", include_str!("../web/js/schedule.js"), JS),
+    ("/js/calendar.js", include_str!("../web/js/calendar.js"), JS),
+    ("/js/today.js", include_str!("../web/js/today.js"), JS),
+    ("/js/journal.js", include_str!("../web/js/journal.js"), JS),
+    ("/js/knowledge.js", include_str!("../web/js/knowledge.js"), JS),
+    ("/js/graph.js", include_str!("../web/js/graph.js"), JS),
+    ("/js/activity.js", include_str!("../web/js/activity.js"), JS),
+    ("/js/palette.js", include_str!("../web/js/palette.js"), JS),
+    ("/js/collections.js", include_str!("../web/js/collections.js"), JS),
+    ("/js/main.js", include_str!("../web/js/main.js"), JS),
+];
+
+fn static_asset(req: &Request) -> Option<(&'static str, &'static str)> {
+    if *req.method() != Method::Get {
+        return None;
+    }
+    let path = req.url().split(['?', '#']).next().unwrap_or("");
+    let path = if path == "/index.html" { "/" } else { path };
+    ASSETS.iter().find(|(p, _, _)| *p == path).map(|(_, body, mime)| (*body, *mime))
+}
+
+fn open_browser(url: &str) {
+    let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+    let _ = std::process::Command::new(opener)
+        .arg(url)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
 }
 fn worker_loop(home: &Path, wake: mpsc::Receiver<()>, stop: Arc<AtomicBool>) -> Result<()> {
     while !stop.load(Ordering::SeqCst) {
@@ -680,6 +810,11 @@ fn execute(mut brain: Brain, kind: &str, p: &Value) -> Result<Value> {
             ensure!(["done", "missed"].contains(&text(p, "status")?), "session status must be done or missed");
             json!({"message":planner::mark_session(&brain,id(p)?,text(p,"status")?)?})
         }
+        "session_move" => {
+            let start = crate::util::parse_ts(text(p, "start")?)?;
+            let end = crate::util::parse_ts(text(p, "end")?)?;
+            json!({"message":planner::move_session(&brain, id(p)?, start, end)?})
+        }
         "ask" => match retrieval::ask(&brain, text(p, "question")?)? {
             retrieval::Answer::Deterministic(text) => json!({"text":text,"sources":[],"model":false}),
             retrieval::Answer::Model { text, sources, context_tokens } => {
@@ -759,7 +894,7 @@ fn execute(mut brain: Brain, kind: &str, p: &Value) -> Result<Value> {
             let day = date(&brain, p, "date")?;
             let r = calendar::sync(&brain, &be, flag(p, "push"))?;
             if let Err(error) = crate::api_workspace::cache_calendar_month(&brain, &be, day) {
-                messages.push(format!("Titres des événements indisponibles : {error}"));
+                messages.push(format!("Event titles unavailable: {error}"));
             }
             json!({"pushed":r.pushed,"removed":r.removed})
         }
@@ -830,7 +965,7 @@ fn execute(mut brain: Brain, kind: &str, p: &Value) -> Result<Value> {
             json!({"applied": applied, "proposals": ids})
         }
         "event" => {
-            let be = calendar::Backend::google(&brain)?.context("Connect Google Calendar on the server first")?;
+            let be = calendar::Backend::google(&brain)?;
             let event = if p.get("date").is_some() {
                 crate::gcal_admin::from_form(
                     text(p, "date")?,
@@ -843,8 +978,53 @@ fn execute(mut brain: Brain, kind: &str, p: &Value) -> Result<Value> {
                 crate::gcal_admin::understand(&brain, text(p, "text")?)?
             };
             let description = event.describe();
-            let event_id = if flag(p, "apply") { Some(crate::gcal_admin::create(&brain, &be, &event)?) } else { None };
-            json!({"text":description,"id":event_id,"applied":flag(p,"apply")})
+            // Without Google the event is kept here only (agenda + planner), never lost.
+            let event_id = match (&be, flag(p, "apply")) {
+                (Some(be), true) => Some(crate::gcal_admin::create(&brain, be, &event)?),
+                (None, true) => Some(crate::gcal_admin::create_local(&brain, &event)?),
+                _ => None,
+            };
+            json!({"text":description,"id":event_id,"applied":flag(p,"apply"),"local":be.is_none()})
+        }
+        "event_update" => {
+            let be = calendar::Backend::google(&brain)?;
+            let event = crate::gcal_admin::from_form(
+                text(p, "date")?,
+                p.get("time").and_then(Value::as_str).unwrap_or(""),
+                text(p, "title")?,
+                p.get("description").and_then(Value::as_str).unwrap_or(""),
+                brain.today(),
+            )?;
+            let id =
+                p.get("id").map(|v| v.as_str().map(String::from).unwrap_or_else(|| v.to_string())).unwrap_or_default();
+            crate::gcal_admin::update(&brain, be.as_ref(), text(p, "source")?, &id, &event)?;
+            json!({"text":event.describe()})
+        }
+        "event_delete" => {
+            if text(p, "kind")? == "session" {
+                // Like deleting it in Google: cancelled, and that slot stays free from re-planning.
+                let sid = id(p)?;
+                let (start, end): (String, String) =
+                    brain.conn.query_row("SELECT start, end FROM sessions WHERE id=?1", [sid], |r| {
+                        Ok((r.get(0)?, r.get(1)?))
+                    })?;
+                brain.conn.execute("UPDATE sessions SET status='cancelled' WHERE id=?1", [sid])?;
+                brain.conn.execute(
+                    "INSERT INTO busy(source, start, end, title) VALUES ('declined', ?1, ?2, 'declined work block')",
+                    rusqlite::params![start, end],
+                )?;
+                actions::log(&brain.conn, "user", "session_removed", &format!("session #{sid} removed"), None)?;
+                json!({"backup":null})
+            } else {
+                let be = calendar::Backend::google(&brain)?;
+                let start = crate::util::parse_ts(text(p, "start")?)?;
+                let day = brain.local(start).date_naive();
+                let id = p
+                    .get("id")
+                    .map(|v| v.as_str().map(String::from).unwrap_or_else(|| v.to_string()))
+                    .unwrap_or_default();
+                json!({"backup":crate::gcal_admin::remove(&brain, be.as_ref(), text(p, "source")?, &id, day)?})
+            }
         }
         "calendar_block" => {
             let be = calendar::Backend::google(&brain)?.context("Connect Google Calendar on the server first")?;
@@ -890,6 +1070,10 @@ fn execute(mut brain: Brain, kind: &str, p: &Value) -> Result<Value> {
             brain.conn.execute("DELETE FROM kv WHERE key GLOB 'api_primary_events_*'", [])?;
             json!({"restored":restored})
         }
+        "journal_save" => {
+            let day = crate::util::parse_date(text(p, "date")?).context("invalid date")?;
+            json!({"version":crate::api_workspace::save_journal(&brain, day, text(p, "text")?, text(p, "version")?)?})
+        }
         "ui_language" => {
             let language = text(p, "language")?;
             ensure!(matches!(language, "en" | "fr"), "unsupported dashboard language");
@@ -903,7 +1087,17 @@ fn execute(mut brain: Brain, kind: &str, p: &Value) -> Result<Value> {
         }
         _ => bail!("unsupported operation"),
     };
-    if matches!(kind, "ingest" | "task_add" | "task_edit" | "task_status" | "task_delete" | "session") {
+    if matches!(
+        kind,
+        "ingest"
+            | "task_add"
+            | "task_edit"
+            | "task_status"
+            | "task_delete"
+            | "session"
+            | "session_move"
+            | "event_delete"
+    ) {
         match calendar::Backend::google(&brain) {
             Ok(Some(be)) => match crate::daemon::sync_google(&brain, &be, true) {
                 Ok(mut m) => messages.append(&mut m),
@@ -1017,17 +1211,108 @@ mod tests {
         let err = execute(brain, "evening_plan", &json!({"keys": ["create:1@0"]})).unwrap_err();
         assert!(format!("{err:#}").contains("Le plan a changé"), "{err:#}");
     }
+
+    #[test]
+    fn web_token_is_fresh_unless_fixed_and_hex() {
+        let (a, fixed) = access_token(true, None).unwrap();
+        assert!(!fixed && a.len() == 48 && access_token(true, None).unwrap().0 != a);
+        let hex = "0123456789abcdef0123456789abcdef".to_string();
+        assert_eq!(access_token(true, Some(hex.clone())).unwrap(), (hex, true));
+        assert!(access_token(true, Some("short".into())).is_err());
+        assert!(access_token(true, Some("Not-Hex-But-Long-Enough-For-The-API".into())).is_err());
+        assert!(access_token(false, Some("Not-Hex-But-Long-Enough-For-The-API".into())).unwrap().1);
+        assert!(access_token(false, None).is_err());
+    }
+
+    #[test]
+    fn events_without_google_are_kept_here_and_removable() {
+        let (home, brain) = fixture();
+        let made =
+            execute(brain, "event", &json!({"date":"2026-12-10","time":"14:00-15:30","title":"Dentist","apply":true}))
+                .unwrap();
+        assert_eq!(made["local"], true);
+        let source = made["id"].as_str().unwrap().to_string();
+        let brain = Brain::open(home.path()).unwrap();
+        let title: String =
+            brain.conn.query_row("SELECT title FROM busy WHERE source=?1", [&source], |r| r.get(0)).unwrap();
+        assert_eq!(title, "Dentist");
+        execute(
+            brain,
+            "event_update",
+            &json!({"source":source,"date":"2026-12-11 - 2026-12-12","title":"Dentist (moved)"}),
+        )
+        .unwrap();
+        let brain = Brain::open(home.path()).unwrap();
+        let days: Vec<(String, String)> = brain
+            .conn
+            .prepare("SELECT title, start FROM busy WHERE source=?1 ORDER BY start")
+            .unwrap()
+            .query_map([&source], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert_eq!(days.len(), 2, "an all-day event over two days: {days:?}");
+        assert_eq!(days[0].0, "Dentist (moved)");
+        let start = days[0].1.clone();
+        execute(brain, "event_delete", &json!({"kind":"event","source":source,"start":start})).unwrap();
+        let brain = Brain::open(home.path()).unwrap();
+        let left: i64 = brain.conn.query_row("SELECT count(*) FROM busy", [], |r| r.get(0)).unwrap();
+        assert_eq!(left, 0);
+    }
+
+    #[test]
+    fn a_planned_session_can_be_dragged_to_another_time() {
+        let (home, brain) = fixture();
+        execute(brain, "task_add", &json!({"text":"Write the report 2026-12-20"})).unwrap();
+        let brain = Brain::open(home.path()).unwrap();
+        let task: i64 = brain.conn.query_row("SELECT id FROM tasks", [], |r| r.get(0)).unwrap();
+        brain
+            .conn
+            .execute(
+                "INSERT INTO sessions(task_id, start, end, status, gcal_id, created_at)
+                 VALUES (?1, '2026-12-14T09:00:00Z', '2026-12-14T10:00:00Z', 'planned', 'g1', '2026-12-09T00:00:00Z')",
+                [task],
+            )
+            .unwrap();
+        let sid = brain.conn.last_insert_rowid();
+        execute(brain, "session_move", &json!({"id":sid,"start":"2026-12-15T13:00:00Z","end":"2026-12-15T14:30:00Z"}))
+            .unwrap();
+        let brain = Brain::open(home.path()).unwrap();
+        let (start, end, gcal): (String, String, Option<String>) = brain
+            .conn
+            .query_row("SELECT start, end, gcal_id FROM sessions WHERE id=?1", [sid], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .unwrap();
+        assert_eq!((start.as_str(), end.as_str()), ("2026-12-15T13:00:00Z", "2026-12-15T14:30:00Z"));
+        assert_eq!(gcal, None, "the old Google event is dropped and pushed again");
+        let stale = crate::db::kv_get(&brain.conn, "gcal_tombstones").unwrap().unwrap_or_default();
+        assert!(stale.contains("g1"));
+    }
+
     #[test]
     fn completed_task_survives_reingesting_the_same_daily() {
         let (home, brain) = fixture();
-        std::fs::write(brain.vault().join("journal/2026-12-03.md"), "- [ ] Finish report\n").unwrap();
-        let payload = json!({"path":"journal/2026-12-03.md","offline":true});
-        let report = execute(brain, "ingest", &payload).unwrap();
+        std::fs::write(brain.vault().join("journal/2026-12-03.md"), "Finish the report.\n").unwrap();
+        // The model reads the note: one task, every time it sees it.
+        let with_model = |mut brain: Brain| {
+            brain.provider = crate::inference::Provider::custom(|_| {
+                Ok(r#"{"items":[{"t":"task","b":1,"title":"Finish report"}]}"#.into())
+            });
+            brain.cfg.calendar.tasks_sync = false;
+            brain.cfg.ingest.llm_extraction = true;
+            brain
+        };
+        let payload = json!({"path":"journal/2026-12-03.md"});
+        let report = execute(with_model(brain), "ingest", &payload).unwrap();
         assert_eq!(report["tasks_created"], 1);
         let brain = Brain::open(home.path()).unwrap();
         let task = tasks::ranked(&brain).unwrap().remove(0);
         tasks::set_status(&brain, task.id, "done").unwrap();
-        let report = execute(brain, "ingest", &payload).unwrap();
+        // Same note re-analysed from scratch: the finished task stays finished.
+        brain.conn.execute("UPDATE sources SET content_hash=NULL", []).unwrap();
+        brain.conn.execute("UPDATE blocks SET status='pending'", []).unwrap();
+        let report = execute(with_model(brain), "ingest", &payload).unwrap();
         assert_eq!(report["tasks_created"], 0);
         let brain = Brain::open(home.path()).unwrap();
         assert_eq!(actions::TaskSnapshot::load(&brain.conn, task.id).unwrap().status, "done");

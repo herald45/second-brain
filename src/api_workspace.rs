@@ -1,6 +1,6 @@
 //! Read models shared by the private mobile API.
 use crate::{Brain, actions, planner, tasks};
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use chrono::{Datelike, Duration, NaiveDate};
 use rusqlite::types::ValueRef;
 use serde_json::{Value, json};
@@ -22,6 +22,9 @@ pub(crate) fn read(brain: &Brain, route: &str, query: &Query) -> Result<Value> {
         "history" => history(brain, query),
         "search" => search(brain, query),
         "synth" => synthesis(brain, query),
+        "journal" => journal(brain, query),
+        "types" => types(brain),
+        "items" => items(brain, query),
         _ => bail!("unknown route"),
     }
 }
@@ -102,7 +105,7 @@ fn agenda(brain: &Brain, query: &Query) -> Result<Value> {
     let end = brain.day_start(to);
     let mut items = rows(
         brain,
-        "SELECT id, 'event' AS kind, source, coalesce(title,'Occupé') AS title, start, end FROM busy WHERE end > ?1 AND start < ?2 ORDER BY start",
+        "SELECT id, 'event' AS kind, source, coalesce(title,'Busy') AS title, start, end FROM busy WHERE end > ?1 AND start < ?2 AND source != 'declined' ORDER BY start",
         rusqlite::params![crate::util::ts(start), crate::util::ts(end)],
     )?;
     let cached =
@@ -275,6 +278,74 @@ fn search(brain: &Brain, query: &Query) -> Result<Value> {
     Ok(json!({"hits":hits}))
 }
 
+/// The item types declared in config.toml, with their fields and how many items each has.
+fn types(brain: &Brain) -> Result<Value> {
+    let counts: HashMap<String, i64> = brain
+        .conn
+        .prepare(
+            "SELECT i.type, count(*) FROM items i JOIN entities e ON e.id=i.entity_id WHERE e.status='active' GROUP BY i.type",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let types = brain
+        .cfg
+        .types
+        .iter()
+        .map(|t| {
+            json!({"name":t.name,"label":t.label(),"plural":t.plural(),"describe":t.describe,
+                "fields":t.fields.iter().map(|f| json!({"name":f.name,"type":f.kind.name(),"describe":f.describe,
+                    "choices":f.choices})).collect::<Vec<_>>(),
+                "count":counts.get(&t.name).copied().unwrap_or(0)})
+        })
+        .collect::<Vec<_>>();
+    Ok(json!({"types":types}))
+}
+
+/// Items of one declared type (or all), newest first, with their fields and note path.
+fn items(brain: &Brain, query: &Query) -> Result<Value> {
+    let kind = query.get("type").filter(|t| !t.is_empty());
+    let mut list = rows(
+        brain,
+        "SELECT e.id, e.name AS title, i.type, i.props, i.updated_at,
+           (SELECT count(*) FROM memory_entities me JOIN memories m ON m.id=me.memory_id
+             WHERE me.entity_id=e.id AND m.kind='item' AND m.status='active') AS mentions
+         FROM items i JOIN entities e ON e.id=i.entity_id
+         WHERE e.status='active' AND (?1 IS NULL OR i.type=?1) ORDER BY i.updated_at DESC, e.id DESC LIMIT ?2",
+        rusqlite::params![kind, limit(query)? as i64],
+    )?;
+    for item in &mut list {
+        let props = item["props"].as_str().unwrap_or("{}").to_string();
+        item["fields"] = serde_json::from_str(&props).unwrap_or_else(|_| json!({}));
+        item.as_object_mut().context("item row")?.remove("props");
+        let path = crate::notes::note_path(brain, "item", item["title"].as_str().unwrap_or(""));
+        item["path"] = json!(path.strip_prefix(brain.vault()).context("note outside vault")?.to_string_lossy());
+    }
+    Ok(json!({"items":list}))
+}
+
+/// Path, content and version of one day's journal (empty when not written yet).
+fn journal(brain: &Brain, query: &Query) -> Result<Value> {
+    let day = date(brain, query)?;
+    let relative = format!("journal/{day}.md");
+    let path = brain.vault().join(&relative);
+    let content = if path.is_file() { std::fs::read_to_string(&path)? } else { String::new() };
+    Ok(json!({"date":day,"path":relative,"exists":path.is_file(),"content":content,
+        "version":crate::util::sha256_hex(&content)}))
+}
+
+/// Write one day's journal. `version` is the hash read with it: a stale version is refused
+/// so an edit made elsewhere (editor, phone sync) is never overwritten.
+pub(crate) fn save_journal(brain: &Brain, day: NaiveDate, text: &str, version: &str) -> Result<String> {
+    ensure!(text.len() <= 2 * 1024 * 1024, "journal too large");
+    let relative = format!("journal/{day}.md");
+    let path = brain.vault().join(&relative);
+    let current = if path.is_file() { std::fs::read_to_string(&path)? } else { String::new() };
+    ensure!(crate::util::sha256_hex(&current) == version, "Journal changed elsewhere. Reload it before saving.");
+    crate::util::atomic_write(&path, text)?;
+    actions::log(&brain.conn, "user", "journal_saved", &relative, None)?;
+    Ok(crate::util::sha256_hex(text))
+}
+
 fn synthesis(brain: &Brain, query: &Query) -> Result<Value> {
     let period = crate::synth::Period::parse(query.get("period").map(String::as_str).unwrap_or("day"))?;
     let (start, _) = crate::synth::bounds(period, date(brain, query)?);
@@ -289,6 +360,52 @@ fn synthesis(brain: &Brain, query: &Query) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn declared_types_and_items_are_listed() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        Brain::init(dir.path())?;
+        let cfg: crate::config::Config =
+            toml::from_str("[[types]]\nname = \"book\"\nfields = [{ name = \"author\" }]\n")?;
+        let model = crate::inference::Provider::custom(|_| {
+            Ok(r#"{"items":[{"t":"item","type":"book","b":1,"title":"Dune","fields":{"author":"Frank Herbert"}}]}"#
+                .into())
+        });
+        let brain = Brain::open_with(dir.path(), cfg, model, chrono::Utc::now())?;
+        std::fs::write(brain.vault().join("journal/2026-12-08.md"), "# Day\n\nFinished Dune by Frank Herbert.\n")?;
+        crate::ingest::ingest_all(&brain)?;
+        let t = types(&brain)?;
+        assert_eq!(t["types"][0]["plural"], "Books");
+        assert_eq!(t["types"][0]["count"], 1);
+        let all = items(&brain, &HashMap::new())?;
+        assert_eq!(all["items"][0]["title"], "Dune");
+        assert_eq!(all["items"][0]["fields"], json!({"author":"Frank Herbert"}));
+        assert_eq!(all["items"][0]["path"], "items/Books/Dune.md");
+        assert_eq!(all["items"][0]["mentions"], 1);
+        // The note is readable through the API (items/ is a vault directory).
+        assert!(note(&brain, "items/Books/Dune.md")?["content"].as_str().unwrap().contains("Frank Herbert"));
+        let none = items(&brain, &HashMap::from([("type".to_string(), "recipe".to_string())]))?;
+        assert_eq!(none["items"], json!([]));
+        Ok(())
+    }
+
+    #[test]
+    fn journal_saves_refuse_a_stale_version() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        Brain::init(dir.path())?;
+        let brain = Brain::open(dir.path())?;
+        let day = NaiveDate::from_ymd_opt(2026, 12, 8).unwrap();
+        let empty = crate::util::sha256_hex("");
+        let v1 = save_journal(&brain, day, "# Day\nfirst", &empty)?;
+        assert_eq!(std::fs::read_to_string(brain.vault().join("journal/2026-12-08.md"))?, "# Day\nfirst");
+        // A second writer still holding the empty version must not overwrite the note.
+        assert!(save_journal(&brain, day, "# Day\nother", &empty).is_err());
+        save_journal(&brain, day, "# Day\nsecond", &v1)?;
+        let read = journal(&brain, &HashMap::from([("date".to_string(), "2026-12-08".to_string())]))?;
+        assert_eq!(read["content"], "# Day\nsecond");
+        assert_eq!(read["version"], crate::util::sha256_hex("# Day\nsecond"));
+        Ok(())
+    }
 
     #[test]
     fn note_reads_are_confined_to_vault_markdown() -> Result<()> {

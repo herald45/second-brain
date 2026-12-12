@@ -29,10 +29,16 @@ Every version stays in the git history (`git -C ~/second-brain/vault/journal log
 Offline, commits pile up locally and leave at the next sync. `[sync] enabled = false`
 pauses syncing.
 
-## Analysis and the dashboard on Android
+## Remote clients
 
-The Android app keeps its local Markdown editor and Git synchronization. **Terminer et analyser** sends the confirmed journal commit and blob to the Rust service. The service verifies the revision, runs the same extraction pipeline as the CLI, and updates the vault and SQLite. The app can follow the job while the service keeps running independently.
+`sb serve` exposes the same pipeline over an authenticated HTTP API, for clients
+that write the journal elsewhere (a phone app, a script). Set `SB_API_TOKEN` to a
+random secret of at least 24 characters; the listener defaults to `127.0.0.1:8787`.
+Mutations are durable jobs (`POST /v1/jobs`, then poll `GET /v1/jobs/<id>`); reads
+are `GET /v1/<route>` (tasks, agenda, memories, notes, search…). An ingestion job
+verifies the journal revision it was given, runs the same extraction as the CLI and
+updates the vault and SQLite.
 
-On the machine that owns the vault, start `sb serve` with `SB_API_TOKEN` set to a random secret of at least 24 characters. Use a protected environment file or a service manager to supply it. The listener defaults to `127.0.0.1:8787`. Publish it over HTTPS on your private network, then enter that HTTPS address and token in **Réglages → Serveur Second Brain**. The app stores the token in Android Keystore. For a web development preview, pass `--allowed-origin` with the exact Vite origin if it differs from the default `http://localhost:5173`.
-
-`sb serve` and `sb daemon` are alternative background controllers for the same vault. Stop the daemon before starting the API. The service only analyzes the daily when it receives an ingestion request. It uses the configured provider and budget. For a first local check, `provider.kind = "none"` allows deterministic extraction without a paid request.
+`sb serve` and `sb daemon` are alternative background controllers for one vault:
+stop the daemon first, or run `sb web` beside it (see [SERVER.md](SERVER.md)).
+`provider.kind = "none"` gives a first local check without any paid request.

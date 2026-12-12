@@ -1,0 +1,17 @@
+[package]
+name = "sb-memory"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Local-first personal memory engine: Markdown in, dated and sourced evidence out"
+license = "MIT OR Apache-2.0"
+authors = ["Jonathan"]
+publish = false
+
+[dependencies]
+sb-core = { path = "../sb-core", default-features = false }
+anyhow.workspace = true
+chrono.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

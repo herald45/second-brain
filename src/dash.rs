@@ -23,7 +23,7 @@ use ratatui::symbols::Marker;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::canvas::{Canvas, Circle, Line as CLine, Points};
 use ratatui::widgets::{
-    Bar, BarChart, BarGroup, Block, BorderType, Borders, Clear, List, ListItem, ListState, Paragraph, Sparkline, Wrap,
+    Block, BorderType, Borders, Clear, HighlightSpacing, List, ListItem, ListState, Padding, Paragraph, Sparkline, Wrap,
 };
 use ratatui::{DefaultTerminal, Frame};
 use std::collections::{BTreeMap, HashMap};
@@ -121,6 +121,37 @@ fn RESOURCE() -> Color {
 fn SEL_BG() -> Color {
     tc(crate::theme::current().sel)
 }
+/// 0 late, 1 due today, 2 due within three days, 3 the rest.
+fn urgency(t: &TaskRow, today: NaiveDate) -> u8 {
+    match t.due.map(|d| (d - today).num_days()) {
+        Some(n) if n < 0 => 0,
+        Some(0) => 1,
+        Some(n) if n <= 3 => 2,
+        _ => 3,
+    }
+}
+
+/// The selected row of any list: the selection colour, bold, with an accent bar.
+fn sel_style() -> Style {
+    Style::new().bg(SEL_BG()).add_modifier(Modifier::BOLD)
+}
+/// The accent bar only in the focused panel; elsewhere the same width stays blank.
+fn sel_mark(focused: bool) -> Span<'static> {
+    Span::styled(if focused { "▌ " } else { "  " }, Style::new().fg(ACCENT()))
+}
+
+/// Panels sit on a surface a step above the canvas, framed by a line barely
+/// lighter than the surface: blocks you can tell apart without heavy borders.
+#[allow(non_snake_case)]
+fn SURFACE() -> Color {
+    let t = crate::theme::current();
+    tm(t.bg, t.panel, 0.6)
+}
+#[allow(non_snake_case)]
+fn LINE() -> Color {
+    let t = crate::theme::current();
+    tm(t.panel, t.faint, 0.75)
+}
 /// Contribution levels 0..4: from the background to the theme's green.
 #[allow(non_snake_case)]
 fn HEAT() -> [Color; 5] {
@@ -190,6 +221,18 @@ fn builtins() -> Vec<(&'static str, &'static str)> {
     ]
 }
 
+/// "Fri 4 Dec" / "ven. 4 déc.".
+fn short_date(d: NaiveDate) -> String {
+    let wd = d.weekday().num_days_from_monday() as usize;
+    if en() {
+        format!("{} {} {}", &DAYS[wd][..3], d.day(), &MONTHS[d.month0() as usize][..3])
+    } else {
+        let m: String = MOIS[d.month0() as usize].chars().take(4).collect();
+        let j: String = JOURS[wd].chars().take(3).collect();
+        format!("{j}. {} {m}.", d.day())
+    }
+}
+
 /// "Sunday 8 November" / "dimanche 8 novembre".
 fn fr_date(d: NaiveDate) -> String {
     let wd = d.weekday().num_days_from_monday() as usize;
@@ -209,16 +252,6 @@ fn add_months(d: NaiveDate, n: i32) -> NaiveDate {
     let (y, m) = (m0.div_euclid(12), m0.rem_euclid(12) as u32 + 1);
     let last = (1..=31).rev().find(|day| NaiveDate::from_ymd_opt(y, m, *day).is_some()).unwrap_or(28);
     NaiveDate::from_ymd_opt(y, m, d.day().min(last)).unwrap_or(d)
-}
-
-fn ago(t: SystemTime) -> String {
-    let s = SystemTime::now().duration_since(t).map(|d| d.as_secs()).unwrap_or(0);
-    match s {
-        0..=59 => tr("à l'instant", "just now").into(),
-        60..=3599 => trf!("il y a {} min", "{} min ago", s / 60),
-        3600..=86_399 => trf!("il y a {} h", "{} h ago", s / 3600),
-        _ => trf!("il y a {} j", "{} d ago", s / 86_400),
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -276,8 +309,10 @@ struct TreeRow {
 
 struct NoteFile {
     path: PathBuf,
-    rel: String,
+    /// The day the journal is for (from its file name).
+    day: Option<NaiveDate>,
     name: String,
+    words: usize,
     modified: SystemTime,
 }
 
@@ -286,7 +321,6 @@ struct Snapshot {
     open: Vec<TaskRow>,
     finished: Vec<TaskRow>,
     recent: Vec<(String, String, String)>, // (kind, item, text)
-    memory: Option<(String, String, String)>,
     notes: Vec<NoteFile>,
     metrics: Vec<Metric>,
     tree: Vec<TreeRow>,
@@ -294,7 +328,6 @@ struct Snapshot {
     month: HashMap<NaiveDate, (usize, usize, usize)>,
     day: Vec<DayItem>,
     today: Vec<DayItem>,
-    upcoming: Vec<TaskRow>,
     cost_today: f64,
 }
 
@@ -514,29 +547,25 @@ fn tree(conn: &rusqlite::Connection) -> Result<Vec<TreeRow>> {
 }
 
 /// Most recently modified notes of the vault (journals, knowledge, projects…).
+/// The latest journals, newest day first (the journal is what you write; the rest is
+/// generated from it).
 fn recent_notes(brain: &Brain, limit: usize) -> Vec<NoteFile> {
-    let vault = brain.vault();
+    let dir = brain.vault().join("journal");
     let mut out = vec![];
-    let mut stack = vec![vault.clone()];
-    while let Some(dir) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
-        for e in rd.flatten() {
-            let p = e.path();
-            let name = e.file_name().to_string_lossy().to_string();
-            if name.starts_with('.') || name == "archive" {
-                continue;
-            }
-            if p.is_dir() {
-                stack.push(p);
-            } else if name.ends_with(".md")
-                && let Ok(m) = e.metadata().and_then(|m| m.modified())
-            {
-                let rel = p.strip_prefix(&vault).map(|r| r.to_string_lossy().to_string()).unwrap_or_default();
-                out.push(NoteFile { name: name.trim_end_matches(".md").to_string(), rel, path: p, modified: m });
-            }
+    let Ok(rd) = std::fs::read_dir(&dir) else { return out };
+    for e in rd.flatten() {
+        let p = e.path();
+        let name = e.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') || !name.ends_with(".md") {
+            continue;
         }
+        let Ok(modified) = e.metadata().and_then(|m| m.modified()) else { continue };
+        let stem = name.trim_end_matches(".md").to_string();
+        let day = NaiveDate::parse_from_str(stem.get(..10).unwrap_or(&stem), "%Y-%m-%d").ok();
+        let words = std::fs::read_to_string(&p).map(|t| t.split_whitespace().count()).unwrap_or(0);
+        out.push(NoteFile { path: p, day, name: stem, words, modified });
     }
-    out.sort_by_key(|n| std::cmp::Reverse(n.modified));
+    out.sort_by(|a, b| b.day.cmp(&a.day).then(b.modified.cmp(&a.modified)));
     out.truncate(limit);
     out
 }
@@ -730,14 +759,12 @@ enum View {
     Board,
     Activity,
     Themes,
-    Commands,
     Graph,
 }
 
 #[derive(Clone, Copy, PartialEq)]
 enum Panel {
     // avant
-    Activity,
     Done,
     Notes,
     Recent,
@@ -749,17 +776,9 @@ enum Panel {
     Day,
 }
 
-/// Tab order: left to right (past → today → future), top to bottom.
-const PANELS: [Panel; 8] = [
-    Panel::Activity,
-    Panel::Done,
-    Panel::Notes,
-    Panel::Recent,
-    Panel::Today,
-    Panel::Tasks,
-    Panel::Calendar,
-    Panel::Day,
-];
+/// Tab order: left to right, top to bottom. Finished tasks are not a panel of their
+/// own: `f` swaps the task list between open and finished.
+const PANELS: [Panel; 6] = [Panel::Notes, Panel::Recent, Panel::Today, Panel::Tasks, Panel::Calendar, Panel::Day];
 
 enum Mode {
     Normal,
@@ -854,6 +873,9 @@ struct App {
     notes: ListState,
     recent: ListState,
     tree: ListState,
+    /// Themes view: the search text, and whether keys go to the search bar.
+    find_text: String,
+    finding: bool,
     history_list: ListState,
     done: ListState,
     today_list: ListState,
@@ -865,7 +887,6 @@ struct App {
     commands: Vec<(String, String)>,
     /// Full `--help` text per command, for the Commandes page.
     help_text: HashMap<String, String>,
-    cmd_list: ListState,
     graph: Option<TGraph>,
     gview: GView,
     pager: Option<Pager>,
@@ -921,6 +942,8 @@ impl App {
             notes: ListState::default(),
             recent: ListState::default(),
             tree: ListState::default(),
+            find_text: String::new(),
+            finding: false,
             history_list: ListState::default(),
             done: ListState::default(),
             today_list: ListState::default(),
@@ -931,7 +954,6 @@ impl App {
             palette: 0,
             commands: all,
             help_text,
-            cmd_list: ListState::default().with_selected(Some(0)),
             graph: None,
             gview: GView::default(),
             pager: None,
@@ -1028,27 +1050,25 @@ impl App {
         let s = &mut self.snap;
         s.open = tasks::ranked(brain)?;
         s.open.extend(tasks::open_tasks(brain)?.into_iter().filter(|t| t.kind == "deadline"));
+        // What is late or due soon comes first; the ranking still orders each group.
+        let today = brain.today();
+        s.open.sort_by_key(|t| urgency(t, today));
         s.finished = finished_tasks(brain)?;
         let item_sql = "coalesce((SELECT e.name FROM memory_entities me JOIN entities e ON e.id=me.entity_id
                                     WHERE me.memory_id=m.id LIMIT 1), '')";
-        s.recent = c
+        let recent: Vec<(String, String, String)> = c
             .prepare(&format!(
                 "SELECT m.kind, {item_sql}, m.content FROM memories m
                  WHERE m.status='active' AND m.kind IN ('knowledge','idea','resource','decision') ORDER BY m.id DESC LIMIT 30"
             ))?
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
             .collect::<rusqlite::Result<_>>()?;
-        let pool: Vec<(String, String, String)> = c
-            .prepare(&format!(
-                "SELECT coalesce(m.occurred_on, date(m.recorded_at)), {item_sql}, m.content FROM memories m
-                 WHERE m.status='active' AND m.kind IN ('knowledge','idea') ORDER BY m.recorded_at, m.id"
-            ))?
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-            .collect::<rusqlite::Result<_>>()?;
-        s.memory = (!pool.is_empty()).then(|| {
-            let older = pool.len().div_ceil(2).max(1);
-            pool[(brain.today().num_days_from_ce() as usize).wrapping_mul(7919) % older].clone()
-        });
+        // One line per concept or idea: its latest point stands for the others.
+        let mut seen = std::collections::HashSet::new();
+        s.recent = recent
+            .into_iter()
+            .filter(|(_, item, text)| seen.insert(if item.is_empty() { text.clone() } else { item.to_lowercase() }))
+            .collect();
         s.notes = recent_notes(brain, 40);
         s.metrics = metrics(c, en())?;
         s.tree = tree(c)?;
@@ -1057,7 +1077,6 @@ impl App {
         let today = brain.today();
         let today_titled = titled && month_start(today) == self.remote_month.0;
         s.today = day_items(brain, today, &self.remote_month.1, today_titled)?;
-        s.upcoming = tasks::deadlines(brain, 30)?.into_iter().filter(|t| t.due.is_some_and(|d| d > today)).collect();
         s.cost_today = cost_today(brain)?;
         Ok(())
     }
@@ -1086,7 +1105,8 @@ impl App {
         self.status = match (cal, crate::daemon::sync_google(brain, be, changed)) {
             (Err(e), _) => trf!("Google Calendar : {e:#}", "Google Calendar: {e:#}"),
             (_, Err(e)) => trf!("Google : {e:#}", "Google: {e:#}"),
-            (Ok(_), Ok(m)) if m.is_empty() => tr("Google à jour", "Google up to date").into(),
+            // Up to date: the status bar's sync icon says it, no message needed.
+            (Ok(_), Ok(m)) if m.is_empty() => String::new(),
             (Ok(_), Ok(m)) => m.join(" · "),
         };
         self.ensure_month(brain, true);
@@ -1428,6 +1448,36 @@ fn entity_note(brain: &Brain, name: &str) -> Option<PathBuf> {
 }
 
 fn normal_key(term: &mut DefaultTerminal, brain: &Brain, app: &mut App, k: KeyEvent) -> Result<()> {
+    // Themes: `/` types in the search bar; Enter keeps the filter, Esc clears it.
+    let finder = matches!(app.view, View::Themes | View::Graph);
+    if finder && app.finding {
+        match k.code {
+            KeyCode::Esc => {
+                app.find_text.clear();
+                app.finding = false;
+            }
+            KeyCode::Enter | KeyCode::Down | KeyCode::Tab => app.finding = false,
+            KeyCode::Backspace => {
+                app.find_text.pop();
+            }
+            KeyCode::Char(c) => app.find_text.push(c),
+            _ => {}
+        }
+        app.tree.select((!visible_tree(app).is_empty()).then_some(0));
+        if app.view == View::Graph {
+            graph_find(app);
+        }
+        return Ok(());
+    }
+    if finder && k.code == KeyCode::Char('/') {
+        app.finding = true;
+        return Ok(());
+    }
+    if finder && k.code == KeyCode::Esc && !app.find_text.is_empty() {
+        app.find_text.clear();
+        app.tree.select(Some(0));
+        return Ok(());
+    }
     let g = std::mem::take(&mut app.pending_g);
     let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
     // `a` on the calendar adds an event on the selected day (elsewhere: a task).
@@ -1459,8 +1509,7 @@ fn normal_key(term: &mut DefaultTerminal, brain: &Brain, app: &mut App, k: KeyEv
         KeyCode::Char('1') => app.view = View::Board,
         KeyCode::Char('2') => app.view = View::Activity,
         KeyCode::Char('3') => app.view = View::Themes,
-        KeyCode::Char('4') => app.view = View::Commands,
-        KeyCode::Char('5') => {
+        KeyCode::Char('4') => {
             app.ensure_graph(brain);
             app.view = View::Graph;
         }
@@ -1530,31 +1579,25 @@ fn view_key(term: &mut DefaultTerminal, brain: &Brain, app: &mut App, k: KeyEven
         _ => 0,
     };
     match app.view {
-        View::Commands => {
-            let n = app.commands.len();
-            if step != 0 {
-                move_sel(&mut app.cmd_list, n, step);
-            } else if k.code == KeyCode::Enter
-                && let Some((c, _)) = app.cmd_list.selected().and_then(|i| app.commands.get(i)).cloned()
-            {
-                app.mode = Mode::Command(format!("{c} "));
-                app.palette = 0;
-            }
-        }
         View::Graph => graph_key(term, brain, app, k)?,
         View::Activity => match k.code {
-            KeyCode::Tab | KeyCode::Char(']' | 'l') => app.metric = (app.metric + 1) % app.snap.metrics.len().max(1),
+            KeyCode::Tab | KeyCode::Char(']' | 'l') => app.metric = (app.metric + 1) % MAP_METRICS.len(),
             KeyCode::BackTab | KeyCode::Char('[' | 'h') => {
-                let m = app.snap.metrics.len().max(1);
-                app.metric = (app.metric + m - 1) % m;
+                app.metric = (app.metric + MAP_METRICS.len() - 1) % MAP_METRICS.len();
             }
             _ => {}
         },
         View::Themes => {
+            let visible = visible_tree(app);
             if step != 0 {
-                move_sel(&mut app.tree, app.snap.tree.len(), step);
+                move_sel(&mut app.tree, visible.len(), step);
             } else if k.code == KeyCode::Enter
-                && let Some(name) = app.tree.selected().and_then(|i| app.snap.tree.get(i)).map(|r| r.name.clone())
+                && let Some(name) = app
+                    .tree
+                    .selected()
+                    .and_then(|i| visible.get(i))
+                    .and_then(|i| app.snap.tree.get(*i))
+                    .map(|r| r.name.clone())
                 && let Some(p) = entity_note(brain, &name)
             {
                 open_in_editor(term, brain, app, p)?;
@@ -1675,11 +1718,6 @@ fn board_key(term: &mut DefaultTerminal, brain: &Brain, app: &mut App, k: KeyEve
                 && let Some(p) = entity_note(brain, &name)
             {
                 open_in_editor(term, brain, app, p)?;
-            }
-        }
-        Panel::Activity => {
-            if k.code == KeyCode::Enter {
-                app.view = View::Activity;
             }
         }
     }
@@ -1981,16 +2019,49 @@ fn run_command(term: &mut DefaultTerminal, brain: &Brain, app: &mut App, cmd: &s
 // ---------------------------------------------------------------------------
 // Drawing
 
-fn panel(title: &str, focused: bool) -> Block<'_> {
+/// A panel: a block on the surface with a quiet frame and one column of padding.
+/// The title reads as a heading: its first segment in bold (accent when focused),
+/// a count like "(10)" and other context muted, and key hints ("a add",
+/// "Enter open") dropped since the help (?) lists every key.
+fn panel(title: &str, focused: bool) -> Block<'static> {
+    let is_hint = |seg: &str| {
+        let first = seg.split_whitespace().next().unwrap_or("");
+        let keyish = (first.chars().count() == 1 && !first.chars().all(|c| c.is_ascii_digit()))
+            || ["Enter", "Entrée", "Tab", "Esc", "Échap", "j/k", "hjkl", "Shift-Tab", "↑↓"].contains(&first);
+        keyish && seg.split_whitespace().count() > 1
+    };
+    let mut parts = title.split(" · ").filter(|p| !is_hint(p));
+    let head = parts.next().unwrap_or("").trim().to_string();
+    let (name, count) = match head.rsplit_once(" (") {
+        Some((n, c)) if c.ends_with(')') && c[..c.len() - 1].chars().all(|ch| ch.is_ascii_digit()) => {
+            (n.to_string(), Some(c[..c.len() - 1].to_string()))
+        }
+        _ => (head, None),
+    };
+    let name = {
+        let mut c = name.chars();
+        c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+    };
+    // The frame's cells take the canvas colour, so the surface starts inside the line.
+    let mut spans = vec![Span::styled(
+        format!(" {name} "),
+        Style::new().fg(if focused { ACCENT() } else { TEXT() }).bg(BG()).add_modifier(Modifier::BOLD),
+    )];
+    if let Some(c) = count {
+        spans.push(Span::styled(format!("{c} "), Style::new().fg(MUTED()).bg(BG())));
+    }
+    for (i, p) in parts.enumerate() {
+        // Context after a count reads "10 · 3 late"; right after the name, "Schedule Tuesday".
+        let sep = if i > 0 || spans.len() > 1 { "· " } else { "" };
+        spans.push(Span::styled(format!("{sep}{} ", p.trim()), Style::new().fg(MUTED()).bg(BG())));
+    }
     Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(Style::new().fg(if focused { ACCENT() } else { FAINT() }))
-        .style(Style::new().bg(BG()).fg(TEXT()))
-        .title(Span::styled(
-            format!(" {title} "),
-            if focused { Style::new().fg(ACCENT()).add_modifier(Modifier::BOLD) } else { Style::new().fg(MUTED()) },
-        ))
+        .border_style(Style::new().fg(if focused { ACCENT() } else { LINE() }).bg(BG()))
+        .style(Style::new().bg(SURFACE()).fg(TEXT()))
+        .padding(Padding::horizontal(1))
+        .title(Line::from(spans))
 }
 
 const SPIN: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -2000,12 +2071,18 @@ fn draw(f: &mut Frame, brain: &Brain, app: &mut App) {
     f.render_widget(Block::new().style(Style::new().bg(BG()).fg(TEXT())), f.area());
     let [head, body, foot] =
         Layout::vertical([Constraint::Length(1), Constraint::Min(10), Constraint::Length(1)]).areas(f.area());
+    // A one-cell margin around the content, like a window's inner padding.
+    let body = Rect {
+        x: body.x + 1,
+        y: body.y + 1,
+        width: body.width.saturating_sub(2),
+        height: body.height.saturating_sub(1),
+    };
     draw_header(f, brain, app, head);
     match app.view {
         View::Board => draw_board(f, brain, app, body),
         View::Activity => draw_activity(f, brain, app, body),
         View::Themes => draw_themes(f, brain, app, body),
-        View::Commands => draw_commands(f, app, body),
         View::Graph => draw_graph(f, brain, app, body),
     }
     draw_footer(f, app, foot);
@@ -2045,31 +2122,37 @@ fn draw(f: &mut Frame, brain: &Brain, app: &mut App) {
     }
 }
 
+/// The app bar: the name, the views as tabs (the current one a filled pill) and the date,
+/// on the surface colour across the whole width.
 fn draw_header(f: &mut Frame, brain: &Brain, app: &App, area: Rect) {
-    let mut spans = vec![Span::styled(" Second Brain    ", Style::new().fg(TEXT()).add_modifier(Modifier::BOLD))];
+    let bar = Style::new().bg(SURFACE());
+    let mut spans = vec![
+        Span::styled(" ◆ ", bar.fg(ACCENT())),
+        Span::styled("Second Brain   ", bar.fg(TEXT()).add_modifier(Modifier::BOLD)),
+    ];
     for (i, (v, name)) in [
-        (View::Board, tr("tableau de bord", "dashboard")),
-        (View::Activity, tr("activité", "activity")),
-        (View::Themes, tr("thèmes", "themes")),
-        (View::Commands, tr("commandes", "commands")),
-        (View::Graph, tr("graphe", "graph")),
+        (View::Board, tr("Tableau de bord", "Dashboard")),
+        (View::Activity, tr("Activité", "Activity")),
+        (View::Themes, tr("Thèmes", "Themes")),
+        (View::Graph, tr("Graphe", "Graph")),
     ]
     .iter()
     .enumerate()
     {
-        let on = app.view == *v;
-        spans.push(Span::styled(format!("{} ", i + 1), Style::new().fg(FAINT())));
-        spans.push(Span::styled(
-            format!("{name}    "),
-            if on { Style::new().fg(ACCENT()).add_modifier(Modifier::BOLD) } else { Style::new().fg(MUTED()) },
-        ));
+        let tab = format!(" {} {name} ", i + 1);
+        spans.push(if app.view == *v {
+            Span::styled(tab, Style::new().fg(BG()).bg(ACCENT()).add_modifier(Modifier::BOLD))
+        } else {
+            Span::styled(tab, bar.fg(MUTED()))
+        });
+        spans.push(Span::styled(" ", bar));
     }
-    let right = fr_date(brain.today());
+    let right = format!("{} ", fr_date(brain.today()));
     let used: usize = spans.iter().map(|s| s.content.chars().count()).sum();
-    let pad = (area.width as usize).saturating_sub(used + right.chars().count() + 1);
-    spans.push(Span::raw(" ".repeat(pad)));
-    spans.push(Span::styled(right, Style::new().fg(MUTED())));
-    f.render_widget(Paragraph::new(Line::from(spans)), area);
+    let pad = (area.width as usize).saturating_sub(used + right.chars().count());
+    spans.push(Span::styled(" ".repeat(pad), bar));
+    spans.push(Span::styled(right, bar.fg(MUTED())));
+    f.render_widget(Paragraph::new(Line::from(spans)).style(bar), area);
 }
 
 fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
@@ -2080,84 +2163,53 @@ fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
             (None, Mode::Search(_)) => (tr(" RECHERCHE ", " SEARCH "), OK()),
             _ => (" NORMAL ", ACCENT()),
         };
+        // A status line on the surface: mode pill, message, then what needs attention and help.
+        let bar = Style::new().bg(SURFACE());
         let mut spans = vec![Span::styled(mode, Style::new().fg(BG()).bg(color).add_modifier(Modifier::BOLD))];
         match &app.job {
             Some(j) => {
                 let i = (j.started.elapsed().as_millis() / 100) as usize % SPIN.len();
                 spans.push(Span::styled(
                     format!(" {} {} · {:.0}s", SPIN[i], j.label, j.started.elapsed().as_secs_f32()),
-                    Style::new().fg(WARN()),
+                    bar.fg(WARN()),
                 ));
             }
-            None => spans.push(Span::styled(format!(" {}", app.status), Style::new().fg(TEXT()))),
+            None => spans.push(Span::styled(format!(" {}", app.status), bar.fg(TEXT()))),
         }
+        // Only a pointer to the help, except in the calendar's range mode, which needs its keys.
         let keys = match (app.view, app.focus) {
-            (View::Board, Panel::Done) => tr(
-                "   x rouvrir la tâche · f tâches à faire · Tab panneau · u historique · ? aide",
-                "   x reopen task · f open tasks · Tab panel · u history · ? help",
-            ),
-            (View::Board, Panel::Tasks) => tr(
-                "   Entrée fiche · x fait · c annuler · D supprimer · +/- prio · a ajouter · f terminées · ? aide",
-                "   Enter card · x done · c cancel · D delete · +/- prio · a add · f finished · ? help",
-            ),
             (View::Board, Panel::Calendar) if app.range.is_some() => tr(
                 "   hjkl étendre · a événement sur la période · b bloquer (B lun-ven) · d supprimer · Échap annuler",
                 "   hjkl extend · a event over range · b block (B mon-fri) · d delete · Esc cancel",
             ),
-            (View::Board, Panel::Calendar) => tr(
-                "   hjkl jour · [ ] mois · a événement · v période · e texte libre · d supprimer · t aujourd'hui",
-                "   hjkl day · [ ] month · a event · v range · e free text · d delete · t today",
-            ),
-            (View::Board, Panel::Day | Panel::Today) => tr(
-                "   j/k choisir · d supprimer l'événement · e ajouter · Tab panneau",
-                "   j/k select · d delete event · e add · Tab panel",
-            ),
-            (View::Board, Panel::Notes | Panel::Recent) => tr(
-                "   j/k choisir · Entrée ouvrir dans l'éditeur · Tab panneau",
-                "   j/k select · Enter open in editor · Tab panel",
-            ),
-            (View::Board, _) => tr(
-                "   Tab panneau · : commande · / chercher · u historique · ? aide",
-                "   Tab panel · : command · / search · u history · ? help",
-            ),
-            (View::Activity, _) => tr(
-                "   Tab ou [ ] changer de mesure · : commande · ? aide",
-                "   Tab or [ ] change metric · : command · ? help",
-            ),
-            (View::Themes, _) => {
-                tr("   j/k parcourir · Entrée ouvrir la note · ? aide", "   j/k browse · Enter open note · ? help")
-            }
-            (View::Commands, _) => tr(
-                "   j/k choisir · Entrée préparer la commande · : taper directement · ? aide",
-                "   j/k select · Enter prepare command · : type directly · ? help",
-            ),
-            (View::Graph, _) => tr(
-                "   hjkl déplacer · +/- zoom · Tab nœud · n/N voisins · i entrer · b retour · / trouver · t titres · Entrée ouvrir",
-                "   hjkl pan · +/- zoom · Tab node · n/N neighbours · i dive · b back · / find · t labels · Enter open",
-            ),
+            _ => "",
         };
+        let help = tr(" ? aide ", " ? help ");
         let used: usize = spans.iter().map(|s| s.content.chars().count()).sum();
+        // Integrations: a sync icon, green when Google is connected and in sync; words only
+        // when something needs attention.
         let (google, gcol) = match (&app.google, &app.google_err) {
-            (Some(_), None) => ("google ok ", OK()),
             (Some(_), Some(_)) => (tr("  google ✗ reconnecter ", "  google ✗ reconnect "), DUE()),
-            (None, _) => ("google - ", FAINT()),
+            (Some(_), None) => (" ⇅ ", OK()),
+            (None, _) => ("", FAINT()),
         };
         let (sync, scol) = match &app.sync {
-            crate::sync::Status::Off => (String::new(), FAINT()),
-            crate::sync::Status::Ok { .. } => ("sync ok · ".to_string(), OK()),
+            crate::sync::Status::Off | crate::sync::Status::Ok { .. } => (String::new(), FAINT()),
             crate::sync::Status::Review(f) => (trf!("sync ⚠ {} à relire · ", "sync ⚠ {} to check · ", f.len()), WARN()),
             crate::sync::Status::Error(_) => (tr("sync ✗ hors ligne · ", "sync ✗ offline · ").to_string(), DUE()),
         };
-        let room = (area.width as usize).saturating_sub(used + sync.chars().count() + google.chars().count());
+        let room = (area.width as usize)
+            .saturating_sub(used + sync.chars().count() + google.chars().count() + help.chars().count());
         let k: String = keys.chars().take(room).collect();
         let pad = room.saturating_sub(k.chars().count());
-        spans.push(Span::styled(k, Style::new().fg(MUTED())));
-        spans.push(Span::raw(" ".repeat(pad)));
-        spans.push(Span::styled(sync, Style::new().fg(scol)));
-        spans.push(Span::styled(google, Style::new().fg(gcol)));
+        spans.push(Span::styled(k, bar.fg(MUTED())));
+        spans.push(Span::styled(" ".repeat(pad), bar));
+        spans.push(Span::styled(sync, bar.fg(scol)));
+        spans.push(Span::styled(google, bar.fg(gcol)));
+        spans.push(Span::styled(help, Style::new().fg(TEXT()).bg(LINE())));
         Line::from(spans)
     };
-    f.render_widget(Paragraph::new(line), area);
+    f.render_widget(Paragraph::new(line).style(Style::new().bg(SURFACE())), area);
 }
 
 /// Centered command / search box: the input line on top, matching commands below.
@@ -2215,40 +2267,24 @@ fn draw_prompt(f: &mut Frame, app: &App) {
 }
 
 fn draw_board(f: &mut Frame, brain: &Brain, app: &mut App, body: Rect) {
-    let [labels, cols] = Layout::vertical([Constraint::Length(1), Constraint::Min(5)]).areas(body);
     let [c1, c2, c3] =
-        Layout::horizontal([Constraint::Percentage(32), Constraint::Percentage(36), Constraint::Percentage(32)])
-            .areas(cols);
-    // Column labels: past · today · future.
-    for (a, txt) in [(c1, tr("avant", "past")), (c2, tr("aujourd'hui", "today")), (c3, tr("à venir", "upcoming"))] {
-        let pad = (a.width as usize).saturating_sub(txt.chars().count()) / 2;
-        f.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::raw(" ".repeat(pad)),
-                Span::styled(txt, Style::new().fg(MUTED()).add_modifier(Modifier::BOLD)),
-            ])),
-            Rect { y: labels.y, height: 1, ..a },
-        );
-    }
-    let [act_a, done_a, notes_a, recent_a] =
-        Layout::vertical([Constraint::Length(13), Constraint::Length(7), Constraint::Min(5), Constraint::Min(5)])
-            .areas(c1);
-    // The day's programme takes the room it needs (up to 45%), tasks get the rest.
-    let today_h = (app.snap.today.len() as u16 + 2).clamp(4, c2.height * 45 / 100);
-    let [today_a, tasks_a, mem_a] =
-        Layout::vertical([Constraint::Length(today_h), Constraint::Min(6), Constraint::Length(6)]).areas(c2);
-    let [cal_a, day_a, up_a] =
-        Layout::vertical([Constraint::Length(10), Constraint::Min(5), Constraint::Length(9)]).areas(c3);
-    draw_mini_activity(f, brain, app, act_a);
-    draw_tasks(f, brain, app, done_a, true);
-    draw_notes(f, app, notes_a);
+        Layout::horizontal([Constraint::Percentage(26), Constraint::Percentage(46), Constraint::Percentage(28)])
+            .spacing(1)
+            .areas(body);
+    let [notes_a, recent_a] =
+        Layout::vertical([Constraint::Percentage(50), Constraint::Percentage(50)]).spacing(1).areas(c1);
+    // Today's programme gets a real share of the column (more if the day is busy), tasks the rest.
+    let today_h = (app.snap.today.len() as u16 + 2).max(c2.height * 2 / 5).min(c2.height * 11 / 20);
+    let [today_a, tasks_a] = Layout::vertical([Constraint::Length(today_h), Constraint::Min(6)]).spacing(1).areas(c2);
+    // The month takes about half the right column: room for two lines per week.
+    let cal_h = (c3.height * 11 / 20).clamp(9, 17);
+    let [cal_a, day_a] = Layout::vertical([Constraint::Length(cal_h), Constraint::Min(5)]).spacing(1).areas(c3);
+    draw_notes(f, brain, app, notes_a);
     draw_recent(f, app, recent_a);
     draw_today(f, brain, app, today_a);
-    draw_tasks(f, brain, app, tasks_a, false);
-    draw_memory(f, app, mem_a);
+    draw_tasks(f, brain, app, tasks_a, app.focus == Panel::Done);
     draw_calendar(f, brain, app, cal_a);
     draw_day(f, brain, app, day_a);
-    draw_upcoming(f, brain, app, up_a);
 }
 
 fn day_list(items: &[DayItem]) -> Vec<ListItem<'static>> {
@@ -2287,38 +2323,14 @@ fn draw_today(f: &mut Frame, brain: &Brain, app: &mut App, area: Rect) {
         );
         return;
     }
-    let mut list = List::new(day_list(&app.snap.today)).block(panel(&title, focused));
+    let mut list = List::new(day_list(&app.snap.today))
+        .block(panel(&title, focused))
+        .highlight_symbol(sel_mark(focused))
+        .highlight_spacing(HighlightSpacing::Always);
     if focused {
-        list = list.highlight_style(Style::new().bg(SEL_BG()));
+        list = list.highlight_style(sel_style());
     }
     f.render_stateful_widget(list, area, &mut app.today_list);
-}
-
-fn draw_upcoming(f: &mut Frame, brain: &Brain, app: &App, area: Rect) {
-    let today = brain.today();
-    let lines: Vec<Line> = if app.snap.upcoming.is_empty() {
-        vec![Line::from(Span::styled(
-            tr("aucune échéance dans les 30 jours", "no deadline in the next 30 days"),
-            Style::new().fg(MUTED()),
-        ))]
-    } else {
-        app.snap
-            .upcoming
-            .iter()
-            .take(area.height.saturating_sub(2) as usize)
-            .map(|t| {
-                let d = t.due.unwrap_or(today);
-                let n = (d - today).num_days();
-                let when = if n == 1 { tr("demain", "tomorrow").to_string() } else { trf!("dans {n} j", "in {n} d") };
-                Line::from(vec![
-                    Span::styled(format!("{:<10}", when), Style::new().fg(if n <= 3 { DUE() } else { WARN() })),
-                    Span::styled(format!("{:<7}", d.format("%d/%m")), Style::new().fg(FAINT())),
-                    Span::styled(t.title.clone(), Style::new().fg(TEXT())),
-                ])
-            })
-            .collect()
-    };
-    f.render_widget(Paragraph::new(lines).block(panel(tr("échéances", "deadlines"), false)), area);
 }
 
 fn draw_calendar(f: &mut Frame, brain: &Brain, app: &App, area: Rect) {
@@ -2333,17 +2345,25 @@ fn draw_calendar(f: &mut Frame, brain: &Brain, app: &App, area: Rect) {
     let block = panel(&title, app.focus == Panel::Calendar);
     let inner = block.inner(area);
     f.render_widget(block, area);
-    // Center the 35-column grid in the panel.
-    let pad = inner.width.saturating_sub(35) / 2;
-    let inner = Rect { x: inner.x + pad, width: inner.width - pad, ..inner };
-    let mut lines = vec![Line::from(Span::styled(
-        tr(" lu   ma   me   je   ve   sa   di", " mo   tu   we   th   fr   sa   su"),
-        Style::new().fg(MUTED()),
-    ))];
+    // The grid scales with the panel: cells as wide as the width allows, and a second
+    // line per week for the day's marks when the height allows.
+    let cw = (inner.width / 7).clamp(4, 10) as usize;
+    let tall = inner.height >= 13;
+    let grid_w = (cw * 7) as u16;
+    let inner = Rect { x: inner.x + inner.width.saturating_sub(grid_w) / 2, width: grid_w.min(inner.width), ..inner };
+    let center = |s: &str| format!("{s:^cw$}");
+    let names =
+        if en() { ["mo", "tu", "we", "th", "fr", "sa", "su"] } else { ["lu", "ma", "me", "je", "ve", "sa", "di"] };
+    let mut lines =
+        vec![Line::from(names.iter().map(|n| Span::styled(center(n), Style::new().fg(MUTED()))).collect::<Vec<_>>())];
+    if tall {
+        lines.push(Line::from(""));
+    }
     let offset = first.weekday().num_days_from_monday() as i64;
     let mut d = first - Duration::days(offset);
     for _ in 0..6 {
-        let mut spans = vec![];
+        let mut days = vec![];
+        let mut marks = vec![];
         for _ in 0..7 {
             let in_month = d.month() == first.month();
             let (ev, due, ses) = app.snap.month.get(&d).copied().unwrap_or_default();
@@ -2362,7 +2382,7 @@ fn draw_calendar(f: &mut Frame, brain: &Brain, app: &App, area: Rect) {
             if d == today {
                 st = Style::new().fg(BG()).bg(ACCENT()).add_modifier(Modifier::BOLD);
             } else if d == sel {
-                st = st.bg(SEL_BG()).add_modifier(Modifier::BOLD | Modifier::UNDERLINED);
+                st = st.bg(SEL_BG()).add_modifier(Modifier::BOLD);
             }
             let mark = match () {
                 _ if !in_month => " ",
@@ -2371,16 +2391,30 @@ fn draw_calendar(f: &mut Frame, brain: &Brain, app: &App, area: Rect) {
                 _ if ev > 0 => "•",
                 _ => " ",
             };
-            spans.push(Span::styled(format!("{:>2}", d.day()), st));
-            spans.push(Span::styled(format!("{mark}  "), Style::new().fg(if due > 0 { DUE() } else { SESSION() })));
+            let mark_st = Style::new().fg(if due > 0 { DUE() } else { SESSION() });
+            // The number sits in a 4-wide pill centred in its cell; the pill carries today/selection.
+            let num = format!(" {:>2} ", d.day());
+            let side = cw.saturating_sub(4);
+            let (l, r) = (side / 2, side - side / 2);
+            if tall {
+                days.push(Span::raw(" ".repeat(l)));
+                days.push(Span::styled(num, st));
+                days.push(Span::raw(" ".repeat(r)));
+                marks.push(Span::raw(" ".repeat(l)));
+                marks.push(Span::styled(format!("  {mark} "), mark_st)); // under the units digit
+                marks.push(Span::raw(" ".repeat(r)));
+            } else {
+                days.push(Span::raw(" ".repeat(l)));
+                days.push(Span::styled(num, st));
+                days.push(Span::styled(format!("{mark:<r$}"), mark_st));
+            }
             d += Duration::days(1);
         }
-        lines.push(Line::from(spans));
+        lines.push(Line::from(days));
+        if tall {
+            lines.push(Line::from(marks));
+        }
     }
-    lines.push(Line::from(Span::styled(
-        tr(" • événement  + focus  ! échéance", " • event  + focus  ! deadline"),
-        Style::new().fg(FAINT()),
-    )));
     f.render_widget(Paragraph::new(lines), inner);
 }
 
@@ -2406,9 +2440,12 @@ fn draw_day(f: &mut Frame, brain: &Brain, app: &mut App, area: Rect) {
         return;
     }
     let items = day_list(&app.snap.day);
-    let mut list = List::new(items).block(panel(&title, focused));
+    let mut list = List::new(items)
+        .block(panel(&title, focused))
+        .highlight_symbol(sel_mark(focused))
+        .highlight_spacing(HighlightSpacing::Always);
     if focused {
-        list = list.highlight_style(Style::new().bg(SEL_BG()));
+        list = list.highlight_style(sel_style());
     }
     f.render_stateful_widget(list, area, &mut app.day);
 }
@@ -2419,7 +2456,12 @@ fn draw_tasks(f: &mut Frame, brain: &Brain, app: &mut App, area: Rect, finished:
     let title = if finished {
         trf!("terminées ({}) · x rouvrir", "finished ({}) · x reopen", app.snap.finished.len())
     } else {
-        trf!("tâches ({}) · a ajouter", "tasks ({}) · a add", app.snap.open.len())
+        let late = app.snap.open.iter().filter(|t| urgency(t, today) == 0).count();
+        let mut t = trf!("tâches ({})", "tasks ({})", app.snap.open.len());
+        if late > 0 {
+            t.push_str(&trf!(" · {late} en retard", " · {late} late"));
+        }
+        t
     };
     let rows: &[TaskRow] = if finished { &app.snap.finished } else { &app.snap.open };
     if rows.is_empty() {
@@ -2434,187 +2476,154 @@ fn draw_tasks(f: &mut Frame, brain: &Brain, app: &mut App, area: Rect, finished:
         );
         return;
     }
+    // Title on the left (cut with an ellipsis), due date, estimate and project aligned on the right.
+    let width = area.width.saturating_sub(6) as usize;
     let items: Vec<ListItem> = rows
         .iter()
         .map(|t| {
-            let mut spans = vec![];
-            if finished {
+            let (lead, title_style) = if finished {
                 let (mark, col) = if t.status == "done" { ("✓ ", OK()) } else { ("✗ ", MUTED()) };
-                spans.push(Span::styled(mark, Style::new().fg(col)));
-                spans.push(Span::styled(t.title.clone(), Style::new().fg(MUTED()).add_modifier(Modifier::CROSSED_OUT)));
+                (Span::styled(mark, Style::new().fg(col)), Style::new().fg(MUTED()).add_modifier(Modifier::CROSSED_OUT))
+            } else {
+                // Priority as a dot: filled and coloured for the urgent ones, hollow otherwise.
+                let (dot, col) = match t.priority {
+                    1 => ("● ", DUE()),
+                    2 => ("● ", WARN()),
+                    3 => ("○ ", MUTED()),
+                    _ => ("○ ", FAINT()),
+                };
+                // Late tasks read in red, today's in amber, the next three days in bold.
+                let title = match urgency(t, today) {
+                    0 => Style::new().fg(DUE()).add_modifier(Modifier::BOLD),
+                    1 => Style::new().fg(WARN()).add_modifier(Modifier::BOLD),
+                    2 => Style::new().fg(TEXT()).add_modifier(Modifier::BOLD),
+                    _ => Style::new().fg(TEXT()),
+                };
+                (Span::styled(dot, Style::new().fg(col)), title)
+            };
+            let mut meta: Vec<Span> = vec![];
+            if finished {
                 if let Some(c) = t.completed_at.as_deref().and_then(|c| crate::util::parse_ts(c).ok()) {
-                    spans.push(Span::styled(
+                    meta.push(Span::styled(
                         format!("  {}", brain.local(c).format("%d/%m %H:%M")),
                         Style::new().fg(FAINT()),
                     ));
                 }
             } else {
-                let pri = match t.priority {
-                    1 => DUE(),
-                    2 => WARN(),
-                    3 => TEXT(),
-                    _ => MUTED(),
-                };
-                spans.push(Span::styled(format!("p{} ", t.priority), Style::new().fg(pri)));
-                spans.push(Span::styled(t.title.clone(), Style::new().fg(TEXT())));
                 if let Some(d) = t.due {
                     let days = (d - today).num_days();
                     let txt = match days {
-                        i64::MIN..=-1 => trf!("  en retard ({})", "  overdue ({})", d.format("%d/%m")),
+                        i64::MIN..=-1 => trf!("  {} j de retard", "  {}d late", -days),
                         0 => tr("  aujourd'hui", "  today").into(),
                         1 => tr("  demain", "  tomorrow").into(),
-                        n => trf!("  dans {n} j", "  in {n} d"),
+                        n if n <= 6 => trf!("  dans {n} j", "  in {n}d"),
+                        _ => format!("  {}", d.format("%d/%m")),
                     };
-                    spans.push(Span::styled(txt, Style::new().fg(if days <= 1 { DUE() } else { WARN() })));
+                    let col = match days {
+                        i64::MIN..=0 => DUE(),
+                        1..=3 => WARN(),
+                        _ => MUTED(),
+                    };
+                    meta.push(Span::styled(txt, Style::new().fg(col)));
                 }
                 if let Some(e) = t.estimate_min {
-                    spans.push(Span::styled(format!("  ~{}", tasks::fmt_min(e)), Style::new().fg(MUTED())));
+                    meta.push(Span::styled(format!("  ~{}", tasks::fmt_min(e)), Style::new().fg(MUTED())));
                 }
             }
             if let Some(p) = &t.project {
-                spans.push(Span::styled(format!("  {p}"), Style::new().fg(FAINT())));
+                meta.push(Span::styled(format!("  {p}"), Style::new().fg(FAINT())));
             }
+            let len = |spans: &[Span]| spans.iter().map(|s| s.content.chars().count()).sum::<usize>();
+            let lead_len = lead.content.chars().count();
+            // Keep at least 22 characters of title: drop the project, then the estimate, if needed.
+            while !meta.is_empty() && lead_len + len(&meta) + 22 > width {
+                meta.pop();
+            }
+            let room = width.saturating_sub(lead_len + len(&meta));
+            let title = crate::util::truncate_chars(&t.title, room);
+            let pad = room.saturating_sub(title.chars().count());
+            let mut spans = vec![lead, Span::styled(title, title_style), Span::raw(" ".repeat(pad))];
+            spans.extend(meta);
             ListItem::new(Line::from(spans))
         })
         .collect();
-    let mut list = List::new(items).block(panel(&title, focused)).highlight_symbol("› ");
+    let mut list = List::new(items).block(panel(&title, focused)).highlight_symbol(sel_mark(focused));
     if focused {
-        list = list.highlight_style(Style::new().bg(SEL_BG()).add_modifier(Modifier::BOLD));
+        list = list.highlight_style(sel_style());
     }
     f.render_stateful_widget(list, area, if finished { &mut app.done } else { &mut app.tasks });
 }
 
-fn draw_notes(f: &mut Frame, app: &mut App, area: Rect) {
+fn draw_notes(f: &mut Frame, brain: &Brain, app: &mut App, area: Rect) {
     let focused = app.focus == Panel::Notes;
-    let w = area.width.saturating_sub(4) as usize;
+    let w = area.width.saturating_sub(6) as usize;
     let items: Vec<ListItem> = app
         .snap
         .notes
         .iter()
         .map(|n| {
-            let folder = n.rel.split('/').next().unwrap_or("");
-            let (glyph, col) = match folder {
-                "journal" => ("▤", WARN()),
-                "projects" => ("◈", WARN()),
-                "summaries" => ("≡", OK()),
-                "knowledge" => ("●", CONCEPT()),
-                _ => ("·", MUTED()),
+            // The day in words ("today", "yesterday", "Fri 4 Dec") and how much was written.
+            let label = match n.day {
+                Some(d) => match (brain.today() - d).num_days() {
+                    0 => tr("aujourd'hui", "today").to_string(),
+                    1 => tr("hier", "yesterday").to_string(),
+                    _ => short_date(d),
+                },
+                None => n.name.clone(),
             };
-            let when = ago(n.modified);
-            let name = crate::util::truncate_chars(&n.name, w.saturating_sub(when.chars().count() + 6));
-            let pad = w.saturating_sub(name.chars().count() + when.chars().count() + 3);
+            let words = trf!("{} mots", "{} w", n.words);
+            let name = crate::util::truncate_chars(&label, w.saturating_sub(words.chars().count() + 4).min(24));
+            let pad = w.saturating_sub(name.chars().count() + words.chars().count() + 2);
+            let today = n.day == Some(brain.today());
             ListItem::new(Line::from(vec![
-                Span::styled(format!("{glyph} "), Style::new().fg(col)),
-                Span::styled(name, Style::new().fg(TEXT())),
+                Span::styled("▤ ", Style::new().fg(if today { ACCENT() } else { WARN() })),
+                Span::styled(
+                    name,
+                    if today { Style::new().fg(TEXT()).add_modifier(Modifier::BOLD) } else { Style::new().fg(TEXT()) },
+                ),
                 Span::raw(" ".repeat(pad)),
-                Span::styled(when, Style::new().fg(FAINT())),
+                Span::styled(words, Style::new().fg(FAINT())),
             ]))
         })
         .collect();
-    let mut list =
-        List::new(items).block(panel(tr("notes récentes · Entrée ouvrir", "recent notes · Enter open"), focused));
+    let mut list = List::new(items)
+        .block(panel(tr("journal récent · Entrée ouvrir", "recent journal · Enter open"), focused))
+        .highlight_symbol(sel_mark(focused))
+        .highlight_spacing(HighlightSpacing::Always);
     if focused {
-        list = list.highlight_style(Style::new().bg(SEL_BG()));
+        list = list.highlight_style(sel_style());
     }
     f.render_stateful_widget(list, area, &mut app.notes);
 }
 
-fn draw_mini_activity(f: &mut Frame, brain: &Brain, app: &App, area: Rect) {
-    let today = brain.today();
-    let block = panel(tr("activité · Entrée détails", "activity · Enter details"), app.focus == Panel::Activity);
-    let inner = block.inner(area);
-    f.render_widget(block, area);
-    let Some(m) = app.snap.metrics.first() else { return };
-    let weeks = (inner.width.saturating_sub(4) / 2).clamp(4, 53) as i64;
-    let [map_a, l1, l2, l3] =
-        Layout::vertical([Constraint::Length(8), Constraint::Length(1), Constraint::Length(1), Constraint::Length(1)])
-            .areas(inner);
-    heatmap(f, map_a, &m.days, today, weeks);
-    let (cur, best) = streaks(&m.days, today);
-    let get = |name: &str, days: i64| -> u64 {
-        app.snap
-            .metrics
-            .iter()
-            .find(|x| x.name == name)
-            .map(|x| (0..days).map(|i| x.days.get(&(today - Duration::days(i))).copied().unwrap_or(0)).sum())
-            .unwrap_or(0)
-    };
-    let stat = |label: &str, v: u64| {
-        vec![
-            Span::styled(format!("{v}"), Style::new().fg(TEXT()).add_modifier(Modifier::BOLD)),
-            Span::styled(format!(" {label}   "), Style::new().fg(MUTED())),
-        ]
-    };
-    f.render_widget(
-        Paragraph::new(Line::from(vec![
-            Span::styled(tr("série ", "streak "), Style::new().fg(MUTED())),
-            Span::styled(trf!("{cur} j", "{cur} d"), Style::new().fg(OK()).add_modifier(Modifier::BOLD)),
-            Span::styled(trf!("   record {best} j", "   best {best} d"), Style::new().fg(MUTED())),
-        ])),
-        l1,
-    );
-    let mut t = vec![Span::styled(tr("aujourd'hui  ", "today        "), Style::new().fg(FAINT()))];
-    t.extend(stat(tr("mots", "words"), get(tr("Mots écrits", "Words written"), 1)));
-    t.extend(stat(tr("idées", "ideas"), get(tr("Idées & savoirs", "Ideas & knowledge"), 1)));
-    t.extend(stat(tr("liens", "links"), get(tr("Connexions", "Connections"), 1)));
-    f.render_widget(Paragraph::new(Line::from(t)), l2);
-    let mut w = vec![Span::styled(tr("7 jours      ", "7 days       "), Style::new().fg(FAINT()))];
-    w.extend(stat(tr("mots", "words"), get(tr("Mots écrits", "Words written"), 7)));
-    w.extend(stat(tr("idées", "ideas"), get(tr("Idées & savoirs", "Ideas & knowledge"), 7)));
-    w.extend(stat(tr("faites", "done"), get(tr("Tâches faites", "Tasks done"), 7)));
-    f.render_widget(Paragraph::new(Line::from(w)), l3);
-}
-
 fn draw_recent(f: &mut Frame, app: &mut App, area: Rect) {
     let focused = app.focus == Panel::Recent;
-    let room = area.width.saturating_sub(4) as usize;
+    let room = area.width.saturating_sub(6) as usize;
     let items: Vec<ListItem> = app
         .snap
         .recent
         .iter()
         .map(|(kind, item, text)| {
+            // Only the name of what was learned; Enter opens the note with the details.
             let (icon, color) = kind_icon(kind);
-            let item = crate::util::truncate_chars(item, room / 2);
-            let rest = room.saturating_sub(item.chars().count() + 3);
+            let name = if item.trim().is_empty() { text.replace(['\n', '\r'], " ") } else { item.clone() };
             ListItem::new(Line::from(vec![
                 Span::styled(format!("{icon} "), Style::new().fg(color)),
-                Span::styled(format!("{item} "), Style::new().fg(TEXT())),
                 Span::styled(
-                    crate::util::truncate_chars(&text.replace(['\n', '\r'], " "), rest),
-                    Style::new().fg(MUTED()),
+                    crate::util::truncate_chars(name.trim(), room.saturating_sub(2).min(28)),
+                    Style::new().fg(TEXT()),
                 ),
             ]))
         })
         .collect();
-    let mut list =
-        List::new(items).block(panel(tr("récemment appris · Entrée ouvrir", "recently learned · Enter open"), focused));
+    let mut list = List::new(items)
+        .block(panel(tr("récemment appris · Entrée ouvrir", "recently learned · Enter open"), focused))
+        .highlight_symbol(sel_mark(focused))
+        .highlight_spacing(HighlightSpacing::Always);
     if focused {
-        list = list.highlight_style(Style::new().bg(SEL_BG()));
+        list = list.highlight_style(sel_style());
     }
     f.render_stateful_widget(list, area, &mut app.recent);
-}
-
-fn draw_memory(f: &mut Frame, app: &App, area: Rect) {
-    let mem = match &app.snap.memory {
-        Some((d, item, text)) => vec![
-            Line::from(vec![
-                Span::styled(item.clone(), Style::new().fg(ACCENT()).add_modifier(Modifier::BOLD)),
-                Span::styled(format!("  {d}"), Style::new().fg(FAINT())),
-            ]),
-            Line::from(Span::styled(text.replace(['\n', '\r'], " "), Style::new().fg(TEXT()))),
-        ],
-        None => vec![Line::from(Span::styled(
-            tr(
-                "écris dans ton journal (:e) pour nourrir tes souvenirs",
-                "write in your journal (:e) to feed your memories",
-            ),
-            Style::new().fg(MUTED()),
-        ))],
-    };
-    f.render_widget(
-        Paragraph::new(mem).block(panel(tr("souvenir du jour", "memory of the day"), false)).wrap(Wrap { trim: true }),
-        area,
-    );
 }
 
 fn level(v: u64, max: u64) -> usize {
@@ -2689,20 +2698,25 @@ fn heatmap(f: &mut Frame, area: Rect, days: &BTreeMap<NaiveDate, u64>, today: Na
     f.render_widget(Paragraph::new(lines), area);
 }
 
+/// What the activity map can show: what you wrote, what the brain learned, and how it
+/// connects. Other series (tasks, focus, AI calls) are still computed for the web UI and
+/// the AI-calls curve, but they are not knowledge, so they are not map tabs.
+const MAP_METRICS: [&str; 3] = ["words", "knowledge", "links"];
+
 fn draw_activity(f: &mut Frame, brain: &Brain, app: &mut App, body: Rect) {
     let s = &app.snap;
     let today = brain.today();
-    let Some(m) = s.metrics.get(app.metric) else { return };
-    let [map_a, mid_a, low_a, jal_a] =
-        Layout::vertical([Constraint::Length(13), Constraint::Length(9), Constraint::Length(8), Constraint::Min(4)])
-            .areas(body);
+    let shown: Vec<&Metric> = MAP_METRICS.iter().filter_map(|id| s.metrics.iter().find(|m| m.id == *id)).collect();
+    let Some(m) = shown.get(app.metric.min(shown.len().saturating_sub(1))).copied() else { return };
+    let [map_a, cards_a, low_a] =
+        Layout::vertical([Constraint::Length(13), Constraint::Length(8), Constraint::Min(8)]).spacing(1).areas(body);
 
     let mut tabs = vec![];
-    for (i, x) in s.metrics.iter().enumerate() {
+    for (i, x) in shown.iter().enumerate() {
         tabs.push(Span::styled(
             format!(" {} ", x.name),
             if i == app.metric {
-                Style::new().fg(BG()).bg(OK()).add_modifier(Modifier::BOLD)
+                Style::new().fg(BG()).bg(ACCENT()).add_modifier(Modifier::BOLD)
             } else {
                 Style::new().fg(MUTED())
             },
@@ -2730,7 +2744,6 @@ fn draw_activity(f: &mut Frame, brain: &Brain, app: &mut App, body: Rect) {
     legend.push(Span::styled(tr("plus", "more"), Style::new().fg(MUTED())));
     f.render_widget(Paragraph::new(Line::from(legend)), legend_a);
 
-    let [cards_a, week_a] = Layout::horizontal([Constraint::Percentage(55), Constraint::Percentage(45)]).areas(mid_a);
     let (cur, best) = streaks(&m.days, today);
     let active = m.days.values().filter(|v| **v > 0).count();
     let best_day = m.days.iter().max_by_key(|(_, v)| **v).filter(|(_, v)| **v > 0);
@@ -2778,40 +2791,8 @@ fn draw_activity(f: &mut Frame, brain: &Brain, app: &mut App, body: Rect) {
     }
     f.render_widget(Paragraph::new(lines).block(panel(m.name, false)), cards_a);
 
-    let mut by_wd = [0u64; 7];
-    for (d, v) in &m.days {
-        by_wd[d.weekday().num_days_from_monday() as usize] += v;
-    }
-    let bars: Vec<Bar> = [
-        tr("lun", "mon"),
-        tr("mar", "tue"),
-        tr("mer", "wed"),
-        tr("jeu", "thu"),
-        tr("ven", "fri"),
-        tr("sam", "sat"),
-        tr("dim", "sun"),
-    ]
-    .iter()
-    .enumerate()
-    .map(|(i, l)| {
-        Bar::default()
-            .value(by_wd[i])
-            .label(Line::from(*l))
-            .style(Style::new().fg(HEAT()[3]))
-            .value_style(Style::new().fg(BG()).bg(HEAT()[3]))
-    })
-    .collect();
-    let bw = (week_a.width.saturating_sub(2) / 7).saturating_sub(1).clamp(3, 8);
-    f.render_widget(
-        BarChart::default()
-            .block(panel(tr("par jour de la semaine", "by day of the week"), false))
-            .data(BarGroup::default().bars(&bars))
-            .bar_width(bw)
-            .bar_gap(1),
-        week_a,
-    );
-
-    let [sp1, sp2] = Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(low_a);
+    let [sp1, sp2] =
+        Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)]).spacing(1).areas(low_a);
     let last30 = |days: &BTreeMap<NaiveDate, u64>| -> Vec<u64> {
         (0..30).rev().map(|i| days.get(&(today - Duration::days(i))).copied().unwrap_or(0)).collect()
     };
@@ -2835,64 +2816,254 @@ fn draw_activity(f: &mut Frame, brain: &Brain, app: &mut App, body: Rect) {
             .style(Style::new().fg(ACCENT())),
         sp2,
     );
-    draw_milestones(f, brain, s, jal_a);
 }
 
-/// Totals since the start, and the next round number to reach for each.
-fn draw_milestones(f: &mut Frame, brain: &Brain, s: &Snapshot, area: Rect) {
-    let total =
-        |name: &str| -> u64 { s.metrics.iter().find(|m| m.name == name).map(|m| m.days.values().sum()).unwrap_or(0) };
-    let next = |v: u64| -> u64 {
-        [10u64, 25, 50, 100, 250, 500, 1_000, 2_500, 5_000, 10_000, 25_000, 50_000, 100_000]
-            .into_iter()
-            .find(|m| *m > v)
-            .unwrap_or(v + 1)
+struct Known {
+    kind: String,
+    about: String,
+    date: Option<String>,
+    text: String,
+}
+
+/// One entity, gathered for the Themes view's detail blocks.
+struct EntityInfo {
+    kind: String,
+    name: String,
+    summary: Option<String>,
+    path: Vec<String>,
+    children: Vec<(String, String)>,
+    /// (memory kind, entity it is about, date, text), newest first.
+    knows: Vec<Known>,
+    links: Vec<(String, Option<String>)>,
+}
+
+fn entity_info(brain: &Brain, id: i64) -> Option<EntityInfo> {
+    let c = &brain.conn;
+    let (kind, name, summary) = c
+        .query_row("SELECT kind, name, summary FROM entities WHERE id=?1", [id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?))
+        })
+        .ok()?;
+    let rows = |sql: &str| -> Vec<(String, Option<String>)> {
+        c.prepare(sql)
+            .and_then(|mut st| st.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
+            .unwrap_or_default()
     };
-    let mut lines = vec![];
-    if let Some(d) = s.metrics.first().and_then(|m| m.days.keys().next().copied()) {
-        lines.push(Line::from(Span::styled(
-            trf!("depuis le {} ({} j)", "since {} ({} d)", fr_date(d), (brain.today() - d).num_days() + 1),
-            Style::new().fg(MUTED()),
-        )));
+    // Breadcrumb: up through theme and grand theme.
+    let mut path = vec![];
+    let mut cur = id;
+    for _ in 0..3 {
+        let up: Option<(i64, String)> = c
+            .query_row(
+                "SELECT e.id, e.name FROM links l JOIN entities e ON e.id=l.dst
+                 WHERE l.src=?1 AND l.relation IN ('in_theme','in_area','part_of') AND e.status='active' LIMIT 1",
+                [cur],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .ok();
+        let Some((up_id, up_name)) = up else { break };
+        path.insert(0, up_name);
+        cur = up_id;
     }
-    for (label, name) in [
-        (tr("mots écrits", "words written"), tr("Mots écrits", "Words written")),
-        (tr("idées & savoirs", "ideas & knowledge"), tr("Idées & savoirs", "Ideas & knowledge")),
-        (tr("connexions", "connections"), tr("Connexions", "Connections")),
-        (tr("tâches faites", "tasks done"), tr("Tâches faites", "Tasks done")),
-        (tr("minutes de focus", "focus minutes"), tr("Focus", "Focus")),
-    ] {
-        let v = total(name);
-        let n = next(v);
-        let filled = ((v * 24 / n.max(1)) as usize).min(24);
-        lines.push(Line::from(vec![
-            Span::styled(format!("{v:>8} "), Style::new().fg(TEXT()).add_modifier(Modifier::BOLD)),
-            Span::styled(format!("{label:<18}"), Style::new().fg(MUTED())),
-            Span::styled("▰".repeat(filled), Style::new().fg(OK())),
-            Span::styled("▱".repeat(24 - filled), Style::new().fg(FAINT())),
-            Span::styled(
-                trf!("  prochain palier : {n} (encore {})", "  next milestone: {n} ({} to go)", n - v),
-                Style::new().fg(MUTED()),
-            ),
-        ]));
-    }
-    f.render_widget(Paragraph::new(lines).block(panel(tr("jalons", "milestones"), false)), area);
+    let children = rows(
+        "SELECT e.kind, e.name FROM links l JOIN entities e ON e.id=l.src
+         WHERE l.dst=?1 AND l.relation IN ('part_of','in_theme','in_area') AND e.status='active'
+         ORDER BY e.kind='theme' DESC, e.name",
+    )
+    .into_iter()
+    .map(|(k, n)| (k, n.unwrap_or_default()))
+    .collect();
+    // A grand theme or theme knows what its contents know (two levels down).
+    let knows = c
+        .prepare(
+            "WITH RECURSIVE sub(id, depth) AS (
+               SELECT ?1, 0
+               UNION SELECT l.src, sub.depth + 1 FROM links l JOIN sub ON l.dst = sub.id
+               WHERE l.relation IN ('part_of','in_theme','in_area') AND sub.depth < 2
+             )
+             SELECT m.kind, min(e.name), coalesce(m.occurred_on, date(m.recorded_at)), m.content
+             FROM memories m JOIN memory_entities me ON me.memory_id=m.id JOIN entities e ON e.id=me.entity_id
+             WHERE me.entity_id IN (SELECT id FROM sub) AND m.status='active'
+             GROUP BY m.id ORDER BY m.id DESC LIMIT 30",
+        )
+        .and_then(|mut st| {
+            st.query_map([id], |r| Ok(Known { kind: r.get(0)?, about: r.get(1)?, date: r.get(2)?, text: r.get(3)? }))?
+                .collect()
+        })
+        .unwrap_or_default();
+    let links = rows(
+        "SELECT e.name, l.why FROM links l JOIN entities e ON e.id = CASE WHEN l.src=?1 THEN l.dst ELSE l.src END
+         WHERE (l.src=?1 OR l.dst=?1) AND l.relation NOT IN ('part_of','in_theme','in_area') AND e.status='active'",
+    );
+    Some(EntityInfo { kind, name, summary, path, children, knows, links })
 }
 
+/// "What the brain knows" as a small Markdown document: one heading per item (icon,
+/// name, date), its points under it as indented paragraphs or numbered lists, with
+/// inline `code`, **bold**, _emphasis_ and [[links]] styled, wrapped with a hanging indent.
+fn knows_lines(knows: &[Known], width: usize) -> Vec<Line<'static>> {
+    let mut out: Vec<Line> = vec![];
+    if knows.is_empty() {
+        out.push(Line::from(Span::styled(tr("rien encore", "nothing yet"), Style::new().fg(MUTED()))));
+        return out;
+    }
+    // Group each item's points together, items in the order they were last touched.
+    let mut order: Vec<&str> = vec![];
+    for k in knows {
+        if !order.contains(&k.about.as_str()) {
+            order.push(&k.about);
+        }
+    }
+    let mut grouped: Vec<&Known> = knows.iter().collect();
+    grouped.sort_by_key(|k| order.iter().position(|a| *a == k.about).unwrap_or(usize::MAX));
+    let mut last_about: Option<&str> = None;
+    for k in grouped {
+        if last_about != Some(k.about.as_str()) {
+            if last_about.is_some() {
+                out.push(Line::from(""));
+            }
+            let (icon, col) = kind_icon(&k.kind);
+            let date = k.date.as_deref().map(|d| d.get(5..).unwrap_or(d).replace('-', "/")).unwrap_or_default();
+            let name = crate::util::truncate_chars(&k.about, width.saturating_sub(date.chars().count() + 4));
+            let pad = width.saturating_sub(name.chars().count() + date.chars().count() + 2);
+            out.push(Line::from(vec![
+                Span::styled(format!("{icon} "), Style::new().fg(col)),
+                Span::styled(name, Style::new().fg(TEXT()).add_modifier(Modifier::BOLD)),
+                Span::raw(" ".repeat(pad)),
+                Span::styled(date, Style::new().fg(FAINT())),
+            ]));
+            last_about = Some(k.about.as_str());
+        }
+        let text = k.text.replace(['\n', '\r'], " ");
+        match crate::util::split_list(&text) {
+            Some((intro, items)) => {
+                if !intro.is_empty() {
+                    out.extend(md_wrap(&intro, "  • ", "    ", width));
+                }
+                for (i, it) in items.iter().enumerate() {
+                    let n = format!("    {}. ", i + 1);
+                    let hang = " ".repeat(n.chars().count());
+                    out.extend(md_wrap(it, &n, &hang, width));
+                }
+            }
+            None => out.extend(md_wrap(&text, "  • ", "    ", width)),
+        }
+    }
+    out
+}
+
+/// Inline Markdown to styled spans: `code`, **bold**, _em_ / *em*, [[link]].
+fn md_spans(text: &str) -> Vec<(String, Style)> {
+    let base = Style::new().fg(TEXT());
+    let mut out: Vec<(String, Style)> = vec![];
+    let mut rest = text;
+    while !rest.is_empty() {
+        let next = ["`", "**", "[[", "_", "*"]
+            .iter()
+            .filter_map(|m| rest.find(m).map(|i| (i, *m)))
+            .min_by_key(|(i, m)| (*i, std::cmp::Reverse(m.len())));
+        let Some((i, m)) = next else {
+            out.push((rest.to_string(), base));
+            break;
+        };
+        let close = match m {
+            "[[" => "]]",
+            other => other,
+        };
+        let after = &rest[i + m.len()..];
+        // Emphasis markers only count at word boundaries, so snake_case stays as written.
+        let boundary = m.len() > 1 || m == "`" || i == 0 || !rest[..i].ends_with(|c: char| c.is_alphanumeric());
+        match after.find(close).filter(|e| *e > 0 && boundary) {
+            Some(e) => {
+                if i > 0 {
+                    out.push((rest[..i].to_string(), base));
+                }
+                let inner = &after[..e];
+                let style = match m {
+                    "`" => Style::new().fg(ACCENT()).bg(SEL_BG()),
+                    "**" => base.add_modifier(Modifier::BOLD),
+                    "[[" => Style::new().fg(ACCENT()).add_modifier(Modifier::UNDERLINED),
+                    _ => base.add_modifier(Modifier::ITALIC),
+                };
+                out.push((inner.to_string(), style));
+                rest = &after[e + close.len()..];
+            }
+            None => {
+                out.push((rest[..i + m.len()].to_string(), base));
+                rest = after;
+            }
+        }
+    }
+    // Text split around a marker that was not one (a_b) joins back into one span.
+    let mut merged: Vec<(String, Style)> = vec![];
+    for (t, st) in out {
+        match merged.last_mut() {
+            Some((prev, pst)) if *pst == st => prev.push_str(&t),
+            _ => merged.push((t, st)),
+        }
+    }
+    merged
+}
+
+/// Word-wrap styled inline Markdown to `width`, the first line after `first`, the
+/// following ones after `hang` (a hanging indent).
+fn md_wrap(text: &str, first: &str, hang: &str, width: usize) -> Vec<Line<'static>> {
+    let mut lines: Vec<Line> = vec![];
+    let mut cur: Vec<Span> = vec![Span::styled(first.to_string(), Style::new().fg(FAINT()))];
+    let mut used = first.chars().count();
+    for (chunk, style) in md_spans(text) {
+        for (wi, word) in chunk.split(' ').enumerate() {
+            let piece = if wi == 0 { word.to_string() } else { format!(" {word}") };
+            let len = piece.chars().count();
+            if used + len > width && used > hang.chars().count() {
+                lines.push(Line::from(std::mem::take(&mut cur)));
+                cur.push(Span::raw(hang.to_string()));
+                used = hang.chars().count();
+                let w = piece.trim_start().to_string();
+                used += w.chars().count();
+                cur.push(Span::styled(w, style));
+            } else {
+                used += len;
+                cur.push(Span::styled(piece, style));
+            }
+        }
+    }
+    lines.push(Line::from(cur));
+    lines
+}
+
+/// Themes: a search bar over the tree on the left; on the right the selected entry as
+/// a header (name, kind, place in the tree, counts) above what the brain knows about it,
+/// what it contains and what it connects to.
 fn draw_themes(f: &mut Frame, brain: &Brain, app: &mut App, body: Rect) {
-    let [left, right] = Layout::horizontal([Constraint::Percentage(42), Constraint::Percentage(58)]).areas(body);
-    let items: Vec<ListItem> = app
-        .snap
-        .tree
+    // Same frame as the graph: on the left the search bar over the main content (here what
+    // the brain knows), on the right the entry, the compact tree and the connections.
+    let (search_a, knows_a, right) = finder_columns(body);
+    let [head_a, tree_a, links_a] =
+        Layout::vertical([Constraint::Length(6), Constraint::Min(8), Constraint::Percentage(28)])
+            .spacing(1)
+            .areas(right);
+    let typing = app.finding;
+    draw_find(f, app, search_a, tr("/ pour filtrer les thèmes", "/ to filter themes"), None);
+
+    // Tree, filtered; guides show depth.
+    let visible = visible_tree(app);
+    let q = crate::util::normalize(app.find_text.trim());
+    let items: Vec<ListItem> = visible
         .iter()
-        .map(|r| {
+        .map(|&i| {
+            let r = &app.snap.tree[i];
             let (glyph, color) = kind_icon(&r.kind);
+            let hit = !q.is_empty() && crate::util::normalize(&r.name).contains(&q);
             let mut name_style = Style::new().fg(if r.depth == 0 { color } else { TEXT() });
-            if r.depth == 0 {
+            if r.depth == 0 || hit {
                 name_style = name_style.add_modifier(Modifier::BOLD);
             }
+            if hit {
+                name_style = name_style.fg(ACCENT());
+            }
             let mut spans = vec![
-                Span::raw("  ".repeat(r.depth as usize)),
+                Span::styled("│ ".repeat(r.depth as usize), Style::new().fg(LINE())),
                 Span::styled(format!("{glyph} "), Style::new().fg(color)),
                 Span::styled(r.name.clone(), name_style),
             ];
@@ -2902,43 +3073,191 @@ fn draw_themes(f: &mut Frame, brain: &Brain, app: &mut App, body: Rect) {
             ListItem::new(Line::from(spans))
         })
         .collect();
-    let title = trf!(
-        "thèmes · {} grands thèmes",
-        "themes · {} grand themes",
-        app.snap.tree.iter().filter(|r| r.depth == 0).count()
-    );
+    let areas = app.snap.tree.iter().filter(|r| r.depth == 0).count();
+    let title = if q.is_empty() {
+        trf!("thèmes · {} grands thèmes", "themes · {} grand themes", areas)
+    } else {
+        trf!("thèmes · {} résultats", "themes · {} matches", visible.len())
+    };
+    let focused = !typing;
     if items.is_empty() {
+        let msg = if q.is_empty() {
+            tr("pas encore de thèmes · écris (:e) puis :w", "no themes yet · write (:e) then :w")
+        } else {
+            tr("rien ne correspond · Échap pour effacer", "no match · Esc to clear")
+        };
         f.render_widget(
-            Paragraph::new(Span::styled(
-                tr("pas encore de thèmes · écris (:e) puis :w", "no themes yet · write (:e) then :w"),
-                Style::new().fg(MUTED()),
-            ))
-            .block(panel(&title, true)),
-            left,
+            Paragraph::new(Span::styled(msg, Style::new().fg(MUTED()))).block(panel(&title, focused)),
+            tree_a,
         );
     } else {
         f.render_stateful_widget(
             List::new(items)
-                .block(panel(&title, true))
-                .highlight_style(Style::new().bg(SEL_BG()).add_modifier(Modifier::BOLD))
-                .highlight_symbol("› "),
-            left,
+                .block(panel(&title, focused))
+                .highlight_style(sel_style())
+                .highlight_symbol(sel_mark(focused))
+                .highlight_spacing(HighlightSpacing::Always),
+            tree_a,
             &mut app.tree,
         );
     }
-    let detail = app
+
+    // Detail of the selected entry.
+    let info = app
         .tree
         .selected()
-        .and_then(|i| app.snap.tree.get(i))
+        .and_then(|i| visible.get(i))
+        .and_then(|i| app.snap.tree.get(*i))
         .and_then(|r| r.entity)
-        .map(|id| entity_detail(brain, id))
-        .unwrap_or_default();
+        .and_then(|id| entity_info(brain, id));
+    let Some(e) = info else {
+        f.render_widget(
+            Paragraph::new(Span::styled(
+                tr("choisis une entrée dans l'arbre", "pick an entry in the tree"),
+                Style::new().fg(MUTED()),
+            ))
+            .block(panel(tr("ce que le cerveau sait", "what the brain knows"), false)),
+            knows_a,
+        );
+        return;
+    };
+
+    let (glyph, color) = kind_icon(&e.kind);
+    let mut crumb: Vec<Span> = vec![];
+    for (i, p) in e.path.iter().enumerate() {
+        if i > 0 {
+            crumb.push(Span::styled(" › ", Style::new().fg(FAINT())));
+        }
+        crumb.push(Span::styled(p.clone(), Style::new().fg(MUTED())));
+    }
+    let mut head = vec![
+        Line::from(vec![
+            Span::styled(format!("{glyph} "), Style::new().fg(color)),
+            Span::styled(e.name.clone(), Style::new().fg(TEXT()).add_modifier(Modifier::BOLD)),
+            Span::raw("  "),
+            Span::styled(format!(" {} ", kind_label(&e.kind)), Style::new().fg(BG()).bg(color)),
+        ]),
+        Line::from(crumb),
+        Line::from(vec![
+            Span::styled(e.knows.len().to_string(), Style::new().fg(TEXT()).add_modifier(Modifier::BOLD)),
+            Span::styled(tr(" notes   ", " points   "), Style::new().fg(MUTED())),
+            Span::styled(e.children.len().to_string(), Style::new().fg(TEXT()).add_modifier(Modifier::BOLD)),
+            Span::styled(tr(" éléments   ", " inside   "), Style::new().fg(MUTED())),
+            Span::styled(e.links.len().to_string(), Style::new().fg(TEXT()).add_modifier(Modifier::BOLD)),
+            Span::styled(tr(" connexions", " connections"), Style::new().fg(MUTED())),
+        ]),
+    ];
+    if let Some(sm) = &e.summary {
+        head.push(Line::from(Span::styled(sm.clone(), Style::new().fg(TEXT()))));
+    }
     f.render_widget(
-        Paragraph::new(detail)
-            .block(panel(tr("détail · Entrée ouvre la note", "details · Enter opens the note"), false))
-            .wrap(Wrap { trim: false }),
-        right,
+        Paragraph::new(head).block(panel(tr("entrée · Entrée ouvrir la note", "entry · Enter open the note"), false)),
+        head_a,
     );
+
+    let knows = knows_lines(&e.knows, knows_a.width.saturating_sub(4) as usize);
+    f.render_widget(
+        Paragraph::new(knows).block(panel(tr("ce que le cerveau sait", "what the brain knows"), false)),
+        knows_a,
+    );
+
+    let links: Vec<Line> = if e.links.is_empty() {
+        vec![Line::from(Span::styled("—", Style::new().fg(FAINT())))]
+    } else {
+        e.links
+            .iter()
+            .flat_map(|(n, why)| {
+                let mut v = vec![Line::from(vec![
+                    Span::styled("↔ ", Style::new().fg(ACCENT())),
+                    Span::styled(n.clone(), Style::new().fg(TEXT())),
+                ])];
+                if let Some(w) = why {
+                    v.push(Line::from(Span::styled(format!("  {w}"), Style::new().fg(MUTED()))));
+                }
+                v
+            })
+            .collect()
+    };
+    f.render_widget(
+        Paragraph::new(links)
+            .block(panel(&trf!("connexions ({})", "connections ({})", e.links.len()), false))
+            .wrap(Wrap { trim: true }),
+        links_a,
+    );
+}
+
+/// Graph: select and centre the first node whose label matches the search, as you type.
+fn graph_find(app: &mut App) {
+    let q = crate::gcal_admin::fold(app.find_text.trim());
+    if q.is_empty() {
+        return;
+    }
+    let found = app
+        .graph
+        .as_ref()
+        .and_then(|g| g.order.iter().copied().find(|i| crate::gcal_admin::fold(&g.nodes[*i].label).contains(&q)));
+    if let Some(i) = found {
+        app.gview.sel = Some(i);
+        app.gview.anchor = Some(i);
+        app.center_on_selected();
+    }
+}
+
+/// The search bar shared by the themes and graph views (`/` to type, Esc to clear).
+fn draw_find(f: &mut Frame, app: &App, area: Rect, hint: &str, matches: Option<usize>) {
+    let typing = app.finding;
+    let title = match matches {
+        Some(n) if !app.find_text.trim().is_empty() => trf!("chercher · {n} résultats", "search · {n} matches"),
+        _ => tr("chercher", "search").to_string(),
+    };
+    let line = if app.find_text.is_empty() && !typing {
+        Line::from(vec![
+            Span::styled("⌕ ", Style::new().fg(MUTED())),
+            Span::styled(hint.to_string(), Style::new().fg(FAINT())),
+        ])
+    } else {
+        Line::from(vec![
+            Span::styled("⌕ ", Style::new().fg(ACCENT())),
+            Span::styled(app.find_text.clone(), Style::new().fg(TEXT())),
+            Span::styled(if typing { "▏" } else { "" }, Style::new().fg(ACCENT())),
+        ])
+    };
+    f.render_widget(Paragraph::new(line).block(panel(&title, typing)), area);
+}
+
+/// Left: search over the navigator (tree or graph). Right: details. Same split in both views.
+fn finder_columns(body: Rect) -> (Rect, Rect, Rect) {
+    let [left, right] =
+        Layout::horizontal([Constraint::Percentage(58), Constraint::Percentage(42)]).spacing(1).areas(body);
+    let [search, nav] = Layout::vertical([Constraint::Length(3), Constraint::Min(5)]).spacing(1).areas(left);
+    (search, nav, right)
+}
+
+/// Rows of the theme tree to show: all of them, or those matching the search with
+/// their parents, so a match is always seen in its place.
+fn visible_tree(app: &App) -> Vec<usize> {
+    let q = crate::util::normalize(app.find_text.trim());
+    if q.is_empty() {
+        return (0..app.snap.tree.len()).collect();
+    }
+    let rows = &app.snap.tree;
+    let mut keep = vec![false; rows.len()];
+    for (i, r) in rows.iter().enumerate() {
+        if crate::util::normalize(&r.name).contains(&q) {
+            keep[i] = true;
+            let mut depth = r.depth;
+            for j in (0..i).rev() {
+                if rows[j].depth < depth {
+                    keep[j] = true;
+                    depth = rows[j].depth;
+                }
+                if depth == 0 {
+                    break;
+                }
+            }
+        }
+    }
+    (0..rows.len()).filter(|i| keep[*i]).collect()
 }
 
 fn centered(r: Rect, w: u16, h: u16) -> Rect {
@@ -2989,8 +3308,8 @@ fn draw_undo(f: &mut Frame, brain: &Brain, app: &mut App) {
                 ),
                 true,
             ))
-            .highlight_style(Style::new().bg(SEL_BG()).add_modifier(Modifier::BOLD))
-            .highlight_symbol("› "),
+            .highlight_style(sel_style())
+            .highlight_symbol(sel_mark(true)),
         area,
         &mut app.history_list,
     );
@@ -3001,13 +3320,7 @@ fn draw_help(f: &mut Frame) {
         (tr("Partout", "Everywhere"), ""),
         ("L", tr("anglais / français", "English / French")),
         ("T", tr("thème (aussi appliqué à nvim)", "theme (applied to nvim too)")),
-        (
-            "1 2 3 4 5",
-            tr(
-                "tableau de bord · activité · thèmes · commandes · graphe",
-                "dashboard · activity · themes · commands · graph",
-            ),
-        ),
+        ("1 2 3 4", tr("tableau de bord · activité · thèmes · graphe", "dashboard · activity · themes · graph")),
         ("Tab  Shift-Tab", tr("panneau suivant · précédent", "next · previous panel")),
         ("j k  gg G  ^d ^u", tr("se déplacer", "move")),
         (
@@ -3037,6 +3350,10 @@ fn draw_help(f: &mut Frame) {
                 "task card: edit title, date, estimate, description…",
             ),
         ),
+        ("", ""),
+        (tr("Thèmes (3)", "Themes (3)"), ""),
+        ("/  Échap", tr("filtrer l'arbre · effacer le filtre", "filter the tree · clear the filter")),
+        (tr("Entrée", "Enter"), tr("ouvrir la note", "open the note")),
         ("", ""),
         (tr("Calendrier", "Calendar"), ""),
         ("h j k l", tr("jour précédent · suivant · semaine", "previous · next day · week")),
@@ -3070,13 +3387,17 @@ fn draw_help(f: &mut Frame) {
             tr("journal · ingest · ingest et quitter · quitter", "journal · ingest · ingest and quit · quit"),
         ),
         ("", ""),
-        (tr("Graphe (5)", "Graph (5)"), ""),
+        (tr("Graphe (4)", "Graph (4)"), ""),
         ("hjkl  + -  0", tr("déplacer · zoom · recentrer", "pan · zoom · reset")),
         ("Tab  n N  i  b", tr("nœud suivant · voisins · entrer · retour", "next node · neighbours · dive · back")),
         ("/  t  Entrée", tr("trouver un nœud · titres · ouvrir la note", "find a node · labels · open the note")),
     ];
-    let area = centered(f.area(), 78, rows.len() as u16 + 2);
+    // Keys on the left, what every icon and colour means on the right.
+    let legend = help_legend();
+    let h = (rows.len().max(legend.len()) as u16 + 2).min(f.area().height.saturating_sub(2));
+    let area = centered(f.area(), 124.min(f.area().width.saturating_sub(2)), h);
     f.render_widget(Clear, area);
+    let [keys_a, legend_a] = Layout::horizontal([Constraint::Min(78), Constraint::Length(44)]).spacing(1).areas(area);
     let lines: Vec<Line> = rows
         .iter()
         .map(|(k, v)| {
@@ -3091,9 +3412,61 @@ fn draw_help(f: &mut Frame) {
         })
         .collect();
     f.render_widget(
-        Paragraph::new(lines).block(panel(tr("aide · une touche pour fermer", "help · any key to close"), true)),
-        area,
+        Paragraph::new(lines).block(panel(tr("touches · une touche pour fermer", "keys · any key to close"), true)),
+        keys_a,
     );
+    f.render_widget(Paragraph::new(legend).block(panel(tr("légende", "legend"), false)), legend_a);
+}
+
+/// What the dashboard's glyphs and colours mean, grouped by panel.
+fn help_legend() -> Vec<Line<'static>> {
+    let head =
+        |t: &str| Line::from(Span::styled(t.to_string(), Style::new().fg(ACCENT()).add_modifier(Modifier::BOLD)));
+    let row = |g: &str, c: Color, t: &str| {
+        Line::from(vec![
+            Span::styled(format!("  {g:<6}"), Style::new().fg(c).add_modifier(Modifier::BOLD)),
+            Span::styled(t.to_string(), Style::new().fg(MUTED())),
+        ])
+    };
+    let (ci, cc) = kind_icon("concept");
+    let (ii, ic) = kind_icon("idea");
+    let (ri, rc) = kind_icon("resource");
+    let (di, dc) = kind_icon("decision");
+    let (ai, ac) = kind_icon("area");
+    let (ti, tc) = kind_icon("theme");
+    let (pi, pc) = kind_icon("project");
+    let (gi, gc) = kind_icon("goal");
+    vec![
+        head(tr("Journal récent", "Recent journal")),
+        row("▤", ACCENT(), tr("journal d'aujourd'hui", "today's journal")),
+        row("▤", WARN(), tr("journal d'un autre jour", "journal of another day")),
+        row(tr("312 mots", "312 w"), FAINT(), tr("mots écrits ce jour-là", "words written that day")),
+        Line::from(""),
+        head(tr("Appris · thèmes · graphe", "Learned · themes · graph")),
+        row(ci, cc, tr("concept", "concept")),
+        row(ii, ic, tr("idée", "idea")),
+        row(ri, rc, tr("à explorer", "to explore")),
+        row(di, dc, tr("décision", "decision")),
+        row(ai, ac, tr("grand thème", "grand theme")),
+        row(ti, tc, tr("thème", "theme")),
+        row(pi, pc, tr("projet", "project")),
+        row(gi, gc, tr("objectif", "goal")),
+        Line::from(""),
+        head(tr("Tâches", "Tasks")),
+        row("●", DUE(), tr("priorité 1, urgente", "priority 1, urgent")),
+        row("●", WARN(), tr("priorité 2, importante", "priority 2, important")),
+        row("○", MUTED(), tr("priorité 3 ou 4", "priority 3 or 4")),
+        row(tr("titre", "title"), DUE(), tr("en retard", "late")),
+        row(tr("titre", "title"), WARN(), tr("à faire aujourd'hui", "due today")),
+        row("~2h", MUTED(), tr("estimation · projet à droite", "estimate · project on the right")),
+        row("✓ ✗", OK(), tr("faite · annulée (f)", "done · cancelled (f)")),
+        Line::from(""),
+        head(tr("Calendrier", "Calendar")),
+        row(" 8 ", ACCENT(), tr("aujourd'hui", "today")),
+        row("!", DUE(), tr("échéance ce jour-là", "deadline that day")),
+        row("+", SESSION(), tr("session de travail planifiée", "planned work session")),
+        row("•", SESSION(), tr("événement", "event")),
+    ]
 }
 
 fn draw_input(f: &mut Frame, app: &App) {
@@ -3105,11 +3478,7 @@ fn draw_input(f: &mut Frame, app: &App) {
                 "new task · project: {} · Tab change",
                 app.add_project
             );
-            (
-                block_title.as_str(),
-                b,
-                tr("ex : réviser l'examen by friday ~2h !!", "e.g. review exam notes by friday ~2h !!"),
-            )
+            (block_title.as_str(), b, tr("ex : réviser l'examen vendredi", "e.g. review exam notes by friday"))
         }
         Mode::AddEvent(b, Some(day)) => {
             block_title = trf!("nouvel événement · {}", "new event · {}", day.trim());
@@ -3166,13 +3535,12 @@ fn draw_input(f: &mut Frame, app: &App) {
 
 /// Render one frame as text, for checks without an interactive terminal.
 /// `view`: 1-3 the views, 4 command palette, 5 finished tasks, 6 undo history, 7 commands, 8 graph,
-/// 9 calendar range with the delete picker open (nothing is deleted).
+/// 9 calendar range with the delete picker open (nothing is deleted), 14 help and legend, 15 themes with a search typed.
 pub fn preview(brain: &Brain, commands: Vec<(String, String, String)>, view: u8, w: u16, h: u16) -> Result<String> {
     let mut app = App::new(brain, commands);
     app.view = match view {
         2 => View::Activity,
         3 => View::Themes,
-        7 => View::Commands,
         8 => View::Graph,
         _ => View::Board,
     };
@@ -3213,6 +3581,14 @@ pub fn preview(brain: &Brain, commands: Vec<(String, String, String)>, view: u8,
     }
     if view == 6 {
         open_undo(brain, &mut app);
+    }
+    if view == 14 {
+        app.help = true;
+    }
+    if view == 15 {
+        app.view = View::Themes;
+        app.find_text = "learn".into();
+        app.finding = true;
     }
     let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, h))?;
     term.draw(|f| draw(f, brain, &mut app))?;
@@ -3304,79 +3680,11 @@ fn toggle_lang(brain: &Brain, app: &mut App) {
     app.status = tr("tableau de bord en français", "dashboard in English").into();
 }
 
-fn cat_label(c: &str) -> &'static str {
-    match c {
-        "tableau de bord" => tr("tableau de bord", "dashboard"),
-        "capture et mémoire" => tr("capture et mémoire", "capture & memory"),
-        "tâches et agenda" => tr("tâches et agenda", "tasks & schedule"),
-        "google" => "google",
-        "connaissances" => tr("connaissances", "knowledge"),
-        _ => tr("système", "system"),
-    }
-}
-
 const CATEGORIES: [&str; 6] =
     ["tableau de bord", "capture et mémoire", "tâches et agenda", "google", "connaissances", "système"];
 
 fn sort_commands(cmds: &mut [(String, String)]) {
     cmds.sort_by_key(|(c, _)| (CATEGORIES.iter().position(|x| *x == category(c)).unwrap_or(9), c.clone()));
-}
-
-fn draw_commands(f: &mut Frame, app: &mut App, body: Rect) {
-    let [left, right] = Layout::horizontal([Constraint::Percentage(46), Constraint::Percentage(54)]).areas(body);
-    let mut items = vec![];
-    let mut last = "";
-    // Category headers are drawn inline as a dim prefix on the first command of each group.
-    for (c, d) in &app.commands {
-        let cat = category(c);
-        let head = if cat != last { format!("{:<20}", cat_label(cat)) } else { " ".repeat(20) };
-        last = cat;
-        items.push(ListItem::new(Line::from(vec![
-            Span::styled(head, Style::new().fg(ACCENT())),
-            Span::styled(format!("{c:<20}"), Style::new().fg(TEXT()).add_modifier(Modifier::BOLD)),
-            Span::styled(crate::util::truncate_chars(d, 60), Style::new().fg(MUTED())),
-        ])));
-    }
-    f.render_stateful_widget(
-        List::new(items)
-            .block(panel(&trf!("commandes ({})", "commands ({})", app.commands.len()), true))
-            .highlight_style(Style::new().bg(SEL_BG()))
-            .highlight_symbol("› "),
-        left,
-        &mut app.cmd_list,
-    );
-    let sel = app.cmd_list.selected().and_then(|i| app.commands.get(i));
-    let mut lines = vec![];
-    if let Some((c, d)) = sel {
-        lines.push(Line::from(Span::styled(format!(":{c}"), Style::new().fg(ACCENT()).add_modifier(Modifier::BOLD))));
-        lines.push(Line::from(Span::styled(d.clone(), Style::new().fg(TEXT()))));
-        lines.push(Line::from(""));
-        match app.help_text.get(c) {
-            Some(h) => {
-                for l in h.lines() {
-                    let st = if l.ends_with(':') && !l.starts_with(' ') {
-                        Style::new().fg(ACCENT())
-                    } else {
-                        Style::new().fg(MUTED())
-                    };
-                    lines.push(Line::from(Span::styled(l.to_string(), st)));
-                }
-            }
-            None => lines.push(Line::from(Span::styled(
-                tr("commande du tableau de bord", "dashboard command"),
-                Style::new().fg(MUTED()),
-            ))),
-        }
-        lines.push(Line::from(""));
-        lines.push(Line::from(Span::styled(
-            tr(
-                "Entrée : préparer la commande dans la barre « : », compléter puis Entrée pour lancer",
-                "Enter: prepare the command in the “:” bar, complete it, then Enter to run",
-            ),
-            Style::new().fg(FAINT()),
-        )));
-    }
-    f.render_widget(Paragraph::new(lines).block(panel(tr("aide", "help"), false)).wrap(Wrap { trim: false }), right);
 }
 
 // ---------------------------------------------------------------------------
@@ -3628,7 +3936,8 @@ fn graph_key(term: &mut DefaultTerminal, brain: &Brain, app: &mut App, k: KeyEve
 }
 
 fn draw_graph(f: &mut Frame, brain: &Brain, app: &mut App, body: Rect) {
-    let [left, right] = Layout::horizontal([Constraint::Min(60), Constraint::Length(46)]).areas(body);
+    let (search_a, left, right) = finder_columns(body);
+    draw_find(f, app, search_a, tr("/ pour trouver un nœud", "/ to find a node"), None);
     let Some(g) = &app.graph else {
         f.render_widget(
             Paragraph::new(tr("graphe indisponible", "graph unavailable")).block(panel(tr("graphe", "graph"), true)),
@@ -3657,6 +3966,7 @@ fn draw_graph(f: &mut Frame, brain: &Brain, app: &mut App, body: Rect) {
     );
     let canvas = Canvas::default()
         .block(panel(&title, true))
+        .background_color(SURFACE())
         .marker(Marker::Braille)
         .x_bounds([x0, x1])
         .y_bounds([y0, y1])
@@ -4062,7 +4372,7 @@ fn draw_picker(f: &mut Frame, app: &mut App) {
         })
         .collect();
     f.render_stateful_widget(
-        List::new(items).highlight_style(Style::new().bg(SEL_BG())).highlight_symbol("› "),
+        List::new(items).highlight_style(sel_style()).highlight_symbol(sel_mark(true)),
         list_a,
         &mut p.state,
     );
@@ -4348,15 +4658,13 @@ fn picker_rows(p: &ProjPicker) -> Vec<(String, Option<i64>)> {
     rows
 }
 
-/// Add a task from the "new task" box into `project` (unless the text names one with +project).
+/// Add a task from the "new task" box into `project`.
 fn add_task_in(brain: &Brain, text: &str, project: &str) -> Result<()> {
     let _operation = crate::server::operation_lock(&brain.home)?;
     let before: i64 = brain.conn.query_row("SELECT coalesce(max(id), 0) FROM tasks", [], |r| r.get(0))?;
     tasks::add(brain, text)?;
     let id: i64 = brain.conn.query_row("SELECT coalesce(max(id), 0) FROM tasks", [], |r| r.get(0))?;
-    let named = text.split_whitespace().any(|w| w.starts_with('+') && w.len() > 1);
-    if id > before && !named && !project.trim().is_empty() && !project.eq_ignore_ascii_case(&brain.cfg.default_project)
-    {
+    if id > before && !project.trim().is_empty() && !project.eq_ignore_ascii_case(&brain.cfg.default_project) {
         tasks::edit(brain, id, None, None, None, None, Some(project.trim().to_string()))?;
     }
     Ok(())
@@ -4456,7 +4764,7 @@ fn draw_proj_picker(f: &mut Frame, app: &mut App) {
         })
         .collect();
     f.render_stateful_widget(
-        List::new(items).highlight_style(Style::new().bg(SEL_BG())).highlight_symbol("› "),
+        List::new(items).highlight_style(sel_style()).highlight_symbol(sel_mark(true)),
         list_a,
         &mut p.state,
     );
@@ -4663,7 +4971,7 @@ fn draw_themes_picker(f: &mut Frame, app: &mut App) {
         })
         .collect();
     f.render_stateful_widget(
-        List::new(items).highlight_style(Style::new().bg(SEL_BG()).add_modifier(Modifier::BOLD)).highlight_symbol("› "),
+        List::new(items).highlight_style(sel_style()).highlight_symbol(sel_mark(true)),
         list_a,
         st,
     );
@@ -4682,6 +4990,19 @@ fn draw_themes_picker(f: &mut Frame, app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inline_markdown_is_styled_but_snake_case_is_not() {
+        let spans = md_spans("Use `EXPLAIN` with **care**, see [[Postgres]]; a_b stays _as is_.");
+        let texts: Vec<&str> = spans.iter().map(|(t, _)| t.as_str()).collect();
+        assert_eq!(texts, ["Use ", "EXPLAIN", " with ", "care", ", see ", "Postgres", "; a_b stays ", "as is", "."]);
+        assert!(spans[3].1.add_modifier.contains(Modifier::BOLD));
+        assert!(spans[5].1.add_modifier.contains(Modifier::UNDERLINED));
+        assert!(spans[7].1.add_modifier.contains(Modifier::ITALIC));
+        let wrapped = md_wrap("one two three four five six", "  • ", "    ", 14);
+        let text: Vec<String> = wrapped.iter().map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect()).collect();
+        assert_eq!(text, ["  • one two", "    three four", "    five six"]);
+    }
 
     #[test]
     fn args_months_and_streaks() {

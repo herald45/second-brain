@@ -1,49 +1,37 @@
-//! Second Brain: an autonomous, token-efficient personal knowledge and
-//! productivity system. See README.md for the architecture overview.
+//! `sb`: the reference application built on [`sb_core`].
+//!
+//! The engine (journal parsing, typed memory, knowledge graph, planner, syntheses,
+//! model providers) lives in the `sb-core` crate and is re-exported here so both
+//! crates read as one. This crate adds the interfaces and the optional integrations:
+//! the terminal dashboard, the HTTP API and local web UI, Google Calendar & Tasks and
+//! git journal sync. This fork adds mail (read only), message drafts, the morning and
+//! evening routines, the calendars of several accounts, goals, LinkedIn and the PWA.
+
+pub use sb_core::{
+    Brain, actions, brain, briefing, config, connect, consolidate, dates, db, forget, graph, inference, ingest,
+    journal, memory, notes, planner, portable, retrieval, synth, synth_page, tasks, types, ui, util,
+};
 
 pub mod accounts;
-pub mod actions;
 pub mod agendas;
 pub mod api_day;
 pub mod api_graph;
 pub mod api_reads;
 pub mod api_web;
 pub(crate) mod api_workspace;
-pub mod brain;
-pub mod briefing;
 pub mod calendar;
 pub mod compose;
-pub mod config;
-pub mod connect;
-pub mod consolidate;
 pub mod daemon;
 pub mod daily;
 pub mod dash;
-pub mod dates;
-pub mod db;
 pub mod evening;
 pub mod gcal_admin;
-pub mod graph;
 pub mod gtasks;
-pub mod inference;
-pub mod ingest;
-pub mod journal;
 pub mod linkedin;
 pub mod mail;
-pub mod memory;
-pub mod notes;
 pub mod objectives;
 pub mod pad;
-pub mod planner;
-pub mod retrieval;
 pub mod server;
 pub mod sync;
-pub mod synth;
-pub mod synth_page;
-pub mod tasks;
 pub mod taxonomy;
 pub mod theme;
-pub mod ui;
-pub mod util;
-
-pub use brain::Brain;

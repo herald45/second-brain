@@ -1,18 +1,72 @@
 <!doctype html>
-<html lang="fr">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="theme-color" content="#5b4cf0" />
-    <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-    <link rel="manifest" href="/manifest.webmanifest" />
-    <link rel="icon" href="/icon.svg" type="image/svg+xml" />
-    <link rel="apple-touch-icon" href="/icon-192.png" />
-    <title>Second Brain</title>
-  </head>
-  <body>
-    <div id="root"></div>
-    <script type="module" src="/src/main.tsx"></script>
-  </body>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Second Brain</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%237c6cf2'/%3E%3Ccircle cx='11' cy='12' r='3' fill='white'/%3E%3Ccircle cx='21' cy='11' r='2.5' fill='white'/%3E%3Ccircle cx='16' cy='21' r='3.5' fill='white'/%3E%3Cpath d='M11 12L21 11L16 21Z' stroke='white' stroke-width='1.4' fill='none'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/css/base.css">
+<link rel="stylesheet" href="/css/tasks.css">
+<link rel="stylesheet" href="/css/today.css">
+<link rel="stylesheet" href="/css/calendar.css">
+<link rel="stylesheet" href="/css/journal.css">
+<link rel="stylesheet" href="/css/knowledge.css">
+<link rel="stylesheet" href="/css/graph.css">
+<link rel="stylesheet" href="/css/activity.css">
+<link rel="stylesheet" href="/css/palette.css">
+<link rel="stylesheet" href="/css/collections.css">
+<script src="/js/core.js" defer></script>
+<script src="/js/tasks.js" defer></script>
+<script src="/js/schedule.js" defer></script>
+<script src="/js/today.js" defer></script>
+<script src="/js/calendar.js" defer></script>
+<script src="/js/journal.js" defer></script>
+<script src="/js/knowledge.js" defer></script>
+<script src="/js/graph.js" defer></script>
+<script src="/js/activity.js" defer></script>
+<script src="/js/palette.js" defer></script>
+<script src="/js/collections.js" defer></script>
+<script src="/js/main.js" defer></script>
+</head>
+<body>
+<div class="shell">
+  <aside class="sidebar">
+    <div class="brand"><i class="mark"></i><span>Second Brain</span><small id="brand-sub"></small></div>
+    <nav id="nav">
+      <a href="#/today" data-view="today" data-key="1"><i class="ico ico-today"></i><span data-i18n="today">Today</span></a>
+      <a href="#/calendar" data-view="calendar"><i class="ico ico-calendar"></i><span data-i18n="calendar">Calendar</span></a>
+      <a href="#/journal" data-view="journal" data-key="2"><i class="ico ico-journal"></i><span data-i18n="journal">Journal</span></a>
+      <a href="#/tasks" data-view="tasks" data-key="3"><i class="ico ico-tasks"></i><span data-i18n="tasks">Tasks</span></a>
+      <a href="#/knowledge" data-view="knowledge" data-key="4"><i class="ico ico-knowledge"></i><span data-i18n="knowledge">Knowledge</span></a>
+      <a href="#/collections" data-view="collections" data-key="5"><i class="ico ico-collections"></i><span data-i18n="collections">Collections</span></a>
+      <a href="#/graph" data-view="graph" data-key="6"><i class="ico ico-graph"></i><span data-i18n="graph">Graph</span></a>
+      <a href="#/activity" data-view="activity" data-key="7"><i class="ico ico-activity"></i><span data-i18n="activity">Activity</span></a>
+    </nav>
+    <div class="sidebar-foot">
+      <div id="status" class="status"></div>
+      <div class="foot-actions">
+        <button class="ghost small" id="lang-toggle" title="Language">EN</button>
+        <button class="ghost small" id="theme-toggle" title="Theme" aria-label="Toggle light and dark"><i class="ico ico-moon"></i></button>
+      </div>
+    </div>
+  </aside>
+  <main id="view" tabindex="-1"></main>
+</div>
+
+<div id="palette" class="palette" hidden>
+  <div class="palette-box" role="dialog" aria-label="Command menu">
+    <div class="palette-top"><i class="ico ico-search"></i><input id="palette-input" autocomplete="off" spellcheck="false"><span class="palette-mode" data-i18n="newTask">New task</span></div>
+    <div id="palette-results" class="palette-results"></div>
+    <div class="palette-hint"><span><kbd>↑</kbd><kbd>↓</kbd> <span data-i18n="hintNav">navigate</span></span><span><kbd>↵</kbd> <span data-i18n="hintRun">select</span></span><span><kbd>Esc</kbd> <span data-i18n="hintClose">close</span></span></div>
+  </div>
+</div>
+<div id="drawer" class="drawer" hidden><div class="drawer-box"><button class="ghost drawer-close" id="drawer-close">✕</button><div id="drawer-body"></div></div></div>
+<div id="toasts" class="toasts"></div>
+<div id="locked" class="locked" hidden>
+  <div class="card locked-card">
+    <h2>Second Brain</h2>
+    <p data-i18n="locked">Open the link printed by <code>sb web</code> to connect this tab.</p>
+  </div>
+</div>
+</body>
 </html>

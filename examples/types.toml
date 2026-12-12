@@ -1,0 +1,20 @@
+# Example item types, appended to the demo brain's config.toml by scripts/demo.sh.
+# Copy the ones you like into ~/second-brain/config.toml and adapt them.
+
+[[types]]
+name = "book"
+describe = "A book read, being read or to read."
+fields = [
+  { name = "author" },
+  { name = "status", type = "choice", choices = ["to read", "reading", "read"] },
+  { name = "rating", type = "number", min = 1, max = 5, describe = "out of 5" },
+]
+
+[[types]]
+name = "recipe"
+describe = "A dish cooked or to try, with what it needs."
+fields = [
+  { name = "ingredients", type = "list", describe = "main ingredients only" },
+  { name = "time", type = "number", describe = "minutes" },
+  { name = "verdict", type = "choice", choices = ["to try", "ok", "keeper"] },
+]
