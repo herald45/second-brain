@@ -127,7 +127,7 @@ fn words(s: &str) -> Vec<String> {
 
 fn asks(s: &str) -> bool {
     let w = words(s);
-    w.iter().any(|x| ASK.contains(&x.as_str()))
+    w.iter().any(|x| ASK.contains(&x.as_str())) || crate::tasks::is_message_task(s)
 }
 
 fn met(s: &str) -> bool {
