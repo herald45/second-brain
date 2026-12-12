@@ -16,7 +16,7 @@
 
 use crate::Brain;
 use crate::mail::MailboxFor;
-use crate::util::{normalize, parse_ts, sha256_hex, truncate_chars, ts};
+use crate::util::{fold_accents, normalize, parse_ts, sha256_hex, truncate_chars, ts};
 use anyhow::Result;
 use chrono::{Duration, NaiveDate};
 use rusqlite::{OptionalExtension, params};
@@ -46,6 +46,7 @@ const ASK: &[&str] = &[
     "message",
     "remercier",
     "remerciement",
+    "contacter",
 ];
 /// A journal line about meeting someone: a thank-you may follow.
 const MET: &[&str] =
@@ -121,25 +122,7 @@ pub struct Report {
 }
 
 fn words(s: &str) -> Vec<String> {
-    normalize(&deunicode(s)).split(' ').map(str::to_string).collect()
-}
-
-/// Accents off, for the word lists.
-fn deunicode(s: &str) -> String {
-    s.chars()
-        .map(|c| match c {
-            'à' | 'â' | 'ä' => 'a',
-            'é' | 'è' | 'ê' | 'ë' => 'e',
-            'î' | 'ï' => 'i',
-            'ô' | 'ö' => 'o',
-            'ù' | 'û' | 'ü' => 'u',
-            'ç' => 'c',
-            'À' | 'Â' => 'A',
-            'É' | 'È' | 'Ê' => 'E',
-            'Ç' => 'C',
-            _ => c,
-        })
-        .collect()
+    normalize(&fold_accents(s)).split(' ').map(str::to_string).collect()
 }
 
 fn asks(s: &str) -> bool {
@@ -200,8 +183,8 @@ fn done(brain: &Brain, source: &str) -> Result<bool> {
 pub fn account_for(brain: &Brain, project: Option<&str>) -> Option<String> {
     let usable = |id: &str| brain.cfg.account(id).is_some_and(|a| a.uses("drafts"));
     if let Some(p) = project {
-        let key = normalize(&deunicode(p));
-        if let Some(a) = brain.cfg.mail.draft_accounts.iter().find(|(k, _)| normalize(&deunicode(k)) == key) {
+        let key = normalize(&fold_accents(p));
+        if let Some(a) = brain.cfg.mail.draft_accounts.iter().find(|(k, _)| normalize(&fold_accents(k)) == key) {
             return usable(a.1).then(|| a.1.clone());
         }
     }

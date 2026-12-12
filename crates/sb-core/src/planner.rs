@@ -478,6 +478,7 @@ pub fn compute(brain: &Brain) -> Result<PlanDiff> {
         .into_iter()
         .filter(|t| t.kind == "task" && t.status == "open")
         .filter(|t| t.due.is_some() || brain.cfg.schedule.plan_undated)
+        .filter(|t| !(brain.cfg.schedule.skip_message_tasks && tasks::is_message_task(&t.title)))
         .map(|t| (t.id, t))
         .collect();
     let busy: Vec<Iv> = busy_between(brain, now, horizon_end)?.into_iter().map(|(iv, _)| iv).collect();
@@ -489,7 +490,7 @@ pub fn compute(brain: &Brain) -> Result<PlanDiff> {
     let mut kept: Vec<(i64, Iv)> = vec![];
     for s in future.into_iter().filter(|s| s.iv.start >= now) {
         let reason = match open.get(&s.task_id) {
-            None => Some("task no longer open or has no due date".to_string()),
+            None => Some("task no longer open, undated or only a message to draft".to_string()),
             Some(t) if t.due.is_some_and(|d| s.iv.end > day_end(brain.tz, d)) => Some("after the due date".into()),
             Some(_) if busy.iter().any(|b| b.overlaps(&s.iv)) => Some("conflicts with a calendar event".into()),
             Some(_) if kept.iter().any(|(_, k)| k.overlaps(&s.iv)) => Some("overlaps another session".into()),

@@ -235,6 +235,9 @@ pub struct ScheduleConfig {
     pub max_blocks_per_task_per_day: usize,
     /// Also book work sessions for tasks without a due date (off: only dated tasks reach the calendar).
     pub plan_undated: bool,
+    /// Tasks that are only a message to send (see `tasks::is_message_task`) get no work
+    /// session: the routines draft them instead.
+    pub skip_message_tasks: bool,
     /// Revision time before each exam of a calendar with kind = "exam" (0: off).
     pub exam_revision_minutes: i64,
     /// Exams this many days ahead get their revision task.
@@ -264,6 +267,7 @@ impl Default for ScheduleConfig {
             break_minutes: 10,
             horizon_days: 14,
             plan_undated: false,
+            skip_message_tasks: false,
             default_estimate_minutes: 60,
             max_blocks_per_task_per_day: 2,
             exam_revision_minutes: 0,
@@ -1007,6 +1011,8 @@ horizon_days = 14
 default_estimate_minutes = 60
 # Only tasks with a due date get work sessions in the calendar.
 plan_undated = false
+# true: tasks that are only a message to send ("Envoyer à…", "Répondre à…") get a draft, no session.
+skip_message_tasks = false
 # Revision before each exam of a calendar with kind = "exam" (0: off): a task due the day before.
 exam_revision_minutes = 0
 exam_revision_days = 21
