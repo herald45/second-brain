@@ -51,6 +51,7 @@ pub struct UsageRow {
 pub struct Efficiency {
     pub journals: i64,
     pub blocks: i64,
+    pub deterministic_blocks: i64,
     pub extraction_calls: i64,
     pub cache_hits: i64,
     pub active_memories: i64,
@@ -92,6 +93,7 @@ pub fn usage(brain: &Brain) -> Result<UsageReport> {
         efficiency: Efficiency {
             journals: count("SELECT count(*) FROM sources")?,
             blocks: count("SELECT count(*) FROM blocks")?,
+            deterministic_blocks: count("SELECT count(*) FROM blocks WHERE status IN ('deterministic','skipped')")?,
             extraction_calls: count("SELECT count(*) FROM llm_calls WHERE purpose='extract' AND provider!='cache'")?,
             cache_hits: count("SELECT count(*) FROM llm_calls WHERE provider='cache'")?,
             active_memories: count("SELECT count(*) FROM memories WHERE status='active'")?,

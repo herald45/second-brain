@@ -63,11 +63,11 @@ enum Cmd {
         #[command(subcommand)]
         cmd: Option<SyncCmd>,
     },
-    /// Read changed journals now (one model call per changed note)
+    /// Process changed journals now (deterministic + batched model extraction)
     Ingest {
         /// Specific files (default: all journals; unchanged files are skipped)
         paths: Vec<PathBuf>,
-        /// Record the changes without the model; they wait for the next analysis
+        /// Use the heuristic extractor instead of the model
         #[arg(long)]
         offline: bool,
     },
@@ -290,7 +290,7 @@ enum Cmd {
 
 #[derive(Subcommand)]
 enum TaskCmd {
-    /// Add a task: "Write report by Friday" (a date in the text sets the deadline)
+    /// Add a task: "Write report by Friday ~2h !! +project"
     Add { text: Vec<String> },
     /// Mark task <id> done (undo: task reopen <id>, or sb undo)
     Done { id: i64 },
@@ -611,8 +611,14 @@ fn parse_day(brain: &Brain, s: Option<&str>) -> Result<chrono::NaiveDate> {
 
 fn print_ingest(r: &ingest::IngestReport) {
     println!(
-        "{} file(s) scanned, {} changed · {} new block(s), {} removed · {} model call(s)",
-        r.files_scanned, r.files_changed, r.new_blocks, r.removed_blocks, r.llm_calls
+        "{} file(s) scanned, {} changed · {} new block(s), {} removed · {} deterministic, {} skipped · {} model call(s)",
+        r.files_scanned,
+        r.files_changed,
+        r.new_blocks,
+        r.removed_blocks,
+        r.deterministic_blocks,
+        r.skipped_blocks,
+        r.llm_calls
     );
     let s = &r.stats;
     println!(
@@ -1519,7 +1525,8 @@ fn items(brain: &Brain, kind: Option<&str>) -> Result<()> {
     };
     let Some(kind) = kind else {
         for t in types {
-            println!("{:<16} {:>4}", t.plural(), count(&t.name)?);
+            let prefix = t.prefix.as_deref().map(|p| format!("  ({p} …)")).unwrap_or_default();
+            println!("{:<16} {:>4}{prefix}", t.plural(), count(&t.name)?);
         }
         return Ok(());
     };
@@ -2394,7 +2401,13 @@ fn stats(brain: &Brain) -> Result<()> {
     }
     let e = report.efficiency;
     println!("Efficiency:");
-    println!("  journals: {} · blocks: {}", e.journals, e.blocks);
+    println!(
+        "  journals: {} · blocks: {} · handled without model: {} ({:.0}%)",
+        e.journals,
+        e.blocks,
+        e.deterministic_blocks,
+        if e.blocks > 0 { e.deterministic_blocks as f64 * 100.0 / e.blocks as f64 } else { 0.0 }
+    );
     println!(
         "  extraction calls: {} · per journal: {:.2} · cache hits: {}",
         e.extraction_calls,

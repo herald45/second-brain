@@ -3478,7 +3478,11 @@ fn draw_input(f: &mut Frame, app: &App) {
                 "new task · project: {} · Tab change",
                 app.add_project
             );
-            (block_title.as_str(), b, tr("ex : réviser l'examen vendredi", "e.g. review exam notes by friday"))
+            (
+                block_title.as_str(),
+                b,
+                tr("ex : réviser l'examen by friday ~2h !!", "e.g. review exam notes by friday ~2h !!"),
+            )
         }
         Mode::AddEvent(b, Some(day)) => {
             block_title = trf!("nouvel événement · {}", "new event · {}", day.trim());
@@ -4658,13 +4662,15 @@ fn picker_rows(p: &ProjPicker) -> Vec<(String, Option<i64>)> {
     rows
 }
 
-/// Add a task from the "new task" box into `project`.
+/// Add a task from the "new task" box into `project` (unless the text names one with +project).
 fn add_task_in(brain: &Brain, text: &str, project: &str) -> Result<()> {
     let _operation = crate::server::operation_lock(&brain.home)?;
     let before: i64 = brain.conn.query_row("SELECT coalesce(max(id), 0) FROM tasks", [], |r| r.get(0))?;
     tasks::add(brain, text)?;
     let id: i64 = brain.conn.query_row("SELECT coalesce(max(id), 0) FROM tasks", [], |r| r.get(0))?;
-    if id > before && !project.trim().is_empty() && !project.eq_ignore_ascii_case(&brain.cfg.default_project) {
+    let named = text.split_whitespace().any(|w| w.starts_with('+') && w.len() > 1);
+    if id > before && !named && !project.trim().is_empty() && !project.eq_ignore_ascii_case(&brain.cfg.default_project)
+    {
         tasks::edit(brain, id, None, None, None, None, Some(project.trim().to_string()))?;
     }
     Ok(())

@@ -292,7 +292,7 @@ fn types(brain: &Brain) -> Result<Value> {
         .types
         .iter()
         .map(|t| {
-            json!({"name":t.name,"label":t.label(),"plural":t.plural(),"describe":t.describe,
+            json!({"name":t.name,"label":t.label(),"plural":t.plural(),"describe":t.describe,"prefix":t.prefix,
                 "fields":t.fields.iter().map(|f| json!({"name":f.name,"type":f.kind.name(),"describe":f.describe,
                     "choices":f.choices})).collect::<Vec<_>>(),
                 "count":counts.get(&t.name).copied().unwrap_or(0)})
@@ -366,13 +366,9 @@ mod tests {
         let dir = tempfile::tempdir()?;
         Brain::init(dir.path())?;
         let cfg: crate::config::Config =
-            toml::from_str("[[types]]\nname = \"book\"\nfields = [{ name = \"author\" }]\n")?;
-        let model = crate::inference::Provider::custom(|_| {
-            Ok(r#"{"items":[{"t":"item","type":"book","b":1,"title":"Dune","fields":{"author":"Frank Herbert"}}]}"#
-                .into())
-        });
-        let brain = Brain::open_with(dir.path(), cfg, model, chrono::Utc::now())?;
-        std::fs::write(brain.vault().join("journal/2026-12-08.md"), "# Day\n\nFinished Dune by Frank Herbert.\n")?;
+            toml::from_str("[[types]]\nname = \"book\"\nprefix = \"Book:\"\nfields = [{ name = \"author\" }]\n")?;
+        let brain = Brain::open_with(dir.path(), cfg, crate::inference::Provider::None, chrono::Utc::now())?;
+        std::fs::write(brain.vault().join("journal/2026-12-08.md"), "# Day\n\nBook: Dune | author: Frank Herbert\n")?;
         crate::ingest::ingest_all(&brain)?;
         let t = types(&brain)?;
         assert_eq!(t["types"][0]["plural"], "Books");

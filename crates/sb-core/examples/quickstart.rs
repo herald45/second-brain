@@ -10,22 +10,15 @@ fn main() -> Result<()> {
     let _ = std::fs::remove_dir_all(&home);
     Brain::init(&home)?;
 
-    // Any function can play the model: it receives the note and answers with items.
-    // This one stands in for a real model; plug Claude, a local model or rules the same way.
-    let model = Provider::custom(|_req| {
-        Ok(r#"{"items":[
-            {"t":"task","b":1,"title":"Call the plumber","est":15},
-            {"t":"knowledge","b":2,"concept":"SQLite","point":"FTS5 ranks results with BM25."}
-        ]}"#
-        .to_string())
-    });
+    // Any function can play the model. Here it extracts nothing, so only the explicit
+    // syntax (checkboxes, TIL:, Idea:, [[links]]) is used. Plug a real model the same way.
+    let model = Provider::custom(|_req| Ok(r#"{"items":[]}"#.to_string()));
     let brain = Brain::open_with(&home, Config::default(), model, chrono::Utc::now())?;
 
-    // A note is plain text: write or dictate, the model reads it.
     let today = brain.today();
     std::fs::write(
         brain.vault().join(format!("journal/{today}.md")),
-        "# Today\n\nNeed to call the plumber, 15 minutes, for the house.\n\nLearned that SQLite FTS5 ranks results with BM25.\n",
+        "# Today\n\n- [ ] Call the plumber tomorrow ~15m !! +Home\n\nTIL: [[SQLite]] FTS5 ranks results with BM25.\n\nIdea: a weekly review template.\n",
     )?;
 
     let report = ingest::ingest_all(&brain)?;

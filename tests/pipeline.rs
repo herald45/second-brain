@@ -32,16 +32,11 @@ fn mock_provider() -> (Provider, Mock) {
             return Ok("You learned about vector embeddings (journal/2026-11-07.md).".into());
         }
         let mut items = vec![];
-        let hints = date_hints(&req.prompt);
         for line in req.prompt.lines() {
             let Some(rest) = line.strip_prefix('[') else { continue };
             let Some((n, text)) = rest.split_once("] ") else { continue };
             let Ok(b) = n.parse::<usize>() else { continue };
             let t = text.to_lowercase();
-            if let Some(task) = checklist_task(text, b, &hints) {
-                items.push(task);
-                continue;
-            }
             if t.contains("vector embeddings") {
                 items.push(serde_json::json!({"t":"knowledge","b":b,"concept":"Semantic Search","point":"Semantic search retrieves by meaning rather than keywords.","related":[]}));
                 items.push(serde_json::json!({"t":"knowledge","b":b,"concept":"Vector Embeddings","point":"Vector embeddings represent text as vectors so similar meanings are close.","related":["Semantic Search"]}));
@@ -78,54 +73,6 @@ fn mock_provider() -> (Provider, Mock) {
     (Provider::Mock(Arc::new(f)), Mock { calls, prompts })
 }
 
-/// The "Date hints" line of an extraction prompt: phrase → ISO date.
-fn date_hints(prompt: &str) -> Vec<(String, String)> {
-    let Some(line) = prompt.lines().find_map(|l| l.strip_prefix("Date hints: ")) else { return vec![] };
-    line.split("; ")
-        .filter_map(|h| h.split_once("\"=").map(|(p, d)| (p.trim_start_matches('"').to_lowercase(), d.to_string())))
-        .collect()
-}
-
-/// What a model makes of a to-do line such as "[ ] Write report by Friday ~2h !! +Work":
-/// a task with its date, estimate, priority and project. Notes have no syntax of their
-/// own; this only stands in for the model in tests.
-fn checklist_task(text: &str, b: usize, hints: &[(String, String)]) -> Option<serde_json::Value> {
-    let (state, body) = [("[ ] ", ""), ("[x] ", "done"), ("[-] ", "cancelled")]
-        .iter()
-        .find_map(|(m, s)| text.strip_prefix(m).map(|rest| (*s, rest)))?;
-    let mut item = serde_json::json!({"t":"task","b":b});
-    let mut words = vec![];
-    for w in body.split_whitespace() {
-        if let Some(n) = w.strip_prefix('~') {
-            let (num, unit) = n.split_at(n.find(|c: char| !c.is_ascii_digit()).unwrap_or(n.len()));
-            item["est"] = (num.parse::<i64>().unwrap() * if unit == "h" { 60 } else { 1 }).into();
-        } else if let Some(p) = w.strip_prefix('+') {
-            item["proj"] = p.into();
-        } else if w.starts_with('!') {
-            item["pri"] = match w {
-                "!!!" => 1,
-                "!!" => 2,
-                "!4" => 4,
-                _ => 3,
-            }
-            .into();
-        } else {
-            words.push(w);
-        }
-    }
-    let mut title = words.join(" ");
-    if let Some((phrase, date)) = hints.iter().find(|(p, _)| title.to_lowercase().contains(p.as_str())) {
-        let at = title.to_lowercase().find(phrase.as_str()).unwrap();
-        title = title[..at].trim_end().trim_end_matches(" by").trim_end_matches(" before").to_string();
-        item["due"] = date.clone().into();
-    }
-    item["title"] = title.into();
-    if !state.is_empty() {
-        item[state] = true.into();
-    }
-    Some(item)
-}
-
 fn cfg() -> Config {
     // Older tests expect project-less tasks; the default project has its own test.
     let mut c = Config { timezone: "UTC".into(), default_project: String::new(), ..Default::default() };
@@ -157,6 +104,7 @@ fn user_example_end_to_end() {
 
     let r = ingest::ingest_all(&b).unwrap();
     assert_eq!(r.llm_calls, 1, "all ambiguous blocks batched into one call");
+    assert_eq!(r.deterministic_blocks, 1, "checkbox handled without model");
     assert_eq!(std::fs::read(&p).unwrap(), before, "journal must be untouched");
 
     // Tasks & deadlines
@@ -320,7 +268,7 @@ fn malformed_output_is_bounded_and_harmless() {
     assert_eq!(calls.load(Ordering::SeqCst), 2, "1 try + max_retries(1), no more");
     assert_eq!(count(&b, "SELECT count(*) FROM memories"), 0);
     assert!(r.pending_left > 0, "blocks kept for retry");
-    assert_eq!(count(&b, "SELECT count(*) FROM tasks"), 0);
+    assert_eq!(count(&b, "SELECT count(*) FROM tasks"), 1, "deterministic checkbox still processed");
     // After max_attempts the blocks are parked as failed instead of retried forever.
     ingest::ingest_all(&b).unwrap();
     ingest::ingest_all(&b).unwrap();
@@ -347,7 +295,7 @@ fn provider_error_and_timeout_keep_pending_work() {
 }
 
 #[test]
-fn budget_exhaustion_preserves_pending_work() {
+fn budget_exhaustion_preserves_pending_and_deterministic_features() {
     let d = tempfile::tempdir().unwrap();
     let (prov, mock) = mock_provider();
     let mut c = cfg();
@@ -358,19 +306,34 @@ fn budget_exhaustion_preserves_pending_work() {
     assert_eq!(mock.calls.load(Ordering::SeqCst), 0);
     assert!(r.warnings.iter().any(|w| w.contains("budget")));
     assert!(r.pending_left > 0);
-    assert_eq!(count(&b, "SELECT count(*) FROM tasks"), 0);
+    assert_eq!(count(&b, "SELECT count(*) FROM tasks"), 1);
     assert!(matches!(retrieval::ask(&b, "what are my deadlines?").unwrap(), retrieval::Answer::Deterministic(_)));
 }
 
 #[test]
-fn without_a_model_notes_wait() {
+fn offline_heuristics_without_provider() {
     let d = tempfile::tempdir().unwrap();
     let b = setup(d.path(), Provider::None);
-    write_journal(&b, "2026-11-07.md", EXAMPLE);
+    write_journal(
+        &b,
+        "2026-11-07.md",
+        "I need to revise mathematics before Thursday and finish the prototype by Sunday.\n",
+    );
     let r = ingest::ingest_all(&b).unwrap();
     assert_eq!(r.llm_calls, 0);
-    assert_eq!(count(&b, "SELECT count(*) FROM tasks"), 0, "nothing is guessed without the model");
-    assert_eq!(r.pending_left as i64, count(&b, "SELECT count(*) FROM blocks"));
+    let mut rows: Vec<(String, String)> = b
+        .conn
+        .prepare("SELECT title, due FROM tasks ORDER BY title")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect();
+    rows.sort();
+    assert_eq!(
+        rows,
+        vec![("Finish the prototype".into(), "2026-11-08".into()), ("Revise mathematics".into(), "2026-11-11".into())]
+    );
 }
 
 #[test]
@@ -461,7 +424,6 @@ fn planning_is_deterministic_safe_and_incremental() {
     let (prov, mock) = mock_provider();
     let b = setup(d.path(), prov);
     plan_fixture(&b);
-    let read = mock.calls.load(Ordering::SeqCst); // reading the note
     let fake = calendar::Backend::Fake(RefCell::new(calendar::FakeCal::default()));
     if let calendar::Backend::Fake(f) = &fake {
         // Busy Monday 09:00-11:00 (external meeting)
@@ -532,7 +494,7 @@ fn planning_is_deterministic_safe_and_incremental() {
         b.conn.query_row("SELECT max(id) FROM actions WHERE kind='sessions_planned'", [], |r| r.get(0)).unwrap();
     actions::undo(&b.conn, id).unwrap();
 
-    assert_eq!(mock.calls.load(Ordering::SeqCst), read, "planning needs no model");
+    assert_eq!(mock.calls.load(Ordering::SeqCst), 0, "planning needs no model");
 }
 
 #[test]
@@ -871,8 +833,7 @@ fn google_tasks_two_way_sync() {
     let dir = tempfile::tempdir().unwrap();
     let b = setup(dir.path(), Provider::None);
     let fake = calendar::Backend::Fake(RefCell::new(calendar::FakeCal::default()));
-    tasks::add(&b, "review exam notes").unwrap();
-    tasks::edit(&b, 1, None, None, None, None, Some("inbox".into())).unwrap();
+    tasks::add(&b, "review exam notes +inbox").unwrap();
     tasks::add(&b, "call the bank").unwrap();
 
     // Local -> Google: one list per project + the default list.
@@ -1006,11 +967,9 @@ fn tasks_without_project_go_to_the_default_project() {
     let dir = tempfile::tempdir().unwrap();
     let mut c = cfg();
     c.default_project = "inbox".into();
-    let (prov, _m) = mock_provider();
-    let b = Brain::open_with(dir.path(), c, prov, now()).unwrap();
+    let b = Brain::open_with(dir.path(), c, Provider::None, now()).unwrap();
     tasks::add(&b, "review exam notes").unwrap();
-    tasks::add(&b, "pitch deck").unwrap();
-    tasks::edit(&b, 2, None, None, None, None, Some("hackathon".into())).unwrap();
+    tasks::add(&b, "pitch deck +hackathon").unwrap();
     write_journal(&b, "2026-11-07.md", "- [ ] acheter du café\n");
     ingest::ingest_all(&b).unwrap();
     let proj = |t: &str| -> String {
@@ -1154,6 +1113,7 @@ fn daemon_without_model_defers_what_needs_it() {
     let r = ingest::ingest_all(&b).unwrap();
     assert_eq!(r.llm_calls, 0);
     assert_eq!(mock.calls.load(std::sync::atomic::Ordering::SeqCst), 0, "the model is never reached");
+    assert_eq!(r.deterministic_blocks, 1, "explicit syntax still read");
     let pending = count(&b, "SELECT count(*) FROM blocks WHERE status='pending'");
     assert!(pending > 0, "blocks that need the model wait instead of the heuristic fallback");
 
@@ -1827,4 +1787,44 @@ fn tombstoned_calendar_events_do_not_come_back_as_busy_time() {
     };
     calendar::refresh_agent_events(&b, &[ev]).unwrap();
     assert_eq!(count(&b, "SELECT count(*) FROM busy WHERE source='sbcal:EV9'"), 0);
+}
+
+#[test]
+fn declared_type_prefix_needs_no_model() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = cfg();
+    c.types = toml::from_str::<Config>(
+        "[[types]]\nname = \"book\"\nprefix = \"Book:\"\nfields = [{ name = \"author\" }, { name = \"rating\", type = \"number\", max = 5 }]\n",
+    )
+    .unwrap()
+    .types;
+    let b = Brain::open_with(d.path(), c, Provider::None, now()).unwrap();
+    write_journal(
+        &b,
+        "2026-11-07.md",
+        "# Sat\n\n- Book: Thinking in Systems | author: Donella Meadows | rating: 5\n\nBook: Bad | rating: 9\n\nBook: Thinking in Systems | author: Meadows\n",
+    );
+    let r = ingest::ingest_all(&b).unwrap();
+    assert_eq!(r.llm_calls, 0);
+    assert_eq!(r.rejected.len(), 1, "{:?}", r.rejected);
+    let props: String = b
+        .conn
+        .query_row(
+            "SELECT props FROM items JOIN entities e ON e.id=entity_id WHERE e.name='Thinking in Systems'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(props, r#"{"author":"Donella Meadows","rating":5.0}"#);
+    let note = std::fs::read_to_string(b.vault().join("items/Books/Thinking in Systems.md")).unwrap();
+    assert!(note.contains("type: item\nitem_type: Book\n"), "{note}");
+    assert!(note.contains("| author | Donella Meadows |\n| rating | 5 |"), "{note}");
+    assert!(
+        note.contains("## Mentions\n- **2026-11-07** Thinking in Systems (book): author: Donella Meadows; rating: 5"),
+        "{note}"
+    );
+    let g = second_brain::graph::build(&b).unwrap();
+    let node = g.nodes.iter().find(|n| n.label == "Thinking in Systems").unwrap();
+    assert_eq!(node.kind, "book");
+    assert!(node.path.as_deref().unwrap().ends_with("items/Books/Thinking in Systems.md"));
 }

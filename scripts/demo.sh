@@ -2,7 +2,7 @@
 # Build a throwaway brain from the example journals, dated so the last one is today.
 #   scripts/demo.sh [home]          (default: /tmp/sb-demo)
 #   then: SB_HOME=/tmp/sb-demo sb ingest && SB_HOME=/tmp/sb-demo sb web
-# Set SB_DEMO_PROVIDER=none to stay offline (the notes then wait for a model).
+# Set SB_DEMO_PROVIDER=none to stay offline (explicit syntax only, no model call).
 set -eu
 home=${1:-/tmp/sb-demo}
 src=$(cd "$(dirname "$0")/../examples/vault/journal" && pwd)
