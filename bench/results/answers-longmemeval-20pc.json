@@ -1,0 +1,283 @@
+{
+  "conditions": [
+    {
+      "abstention_accuracy": 1.0,
+      "accuracy": 0.14285714285714285,
+      "answerable_accuracy": 0.0,
+      "by_category": {
+        "abstention": [
+          20,
+          1.0
+        ],
+        "knowledge-update": [
+          20,
+          0.0
+        ],
+        "multi-session": [
+          20,
+          0.0
+        ],
+        "single-session-assistant": [
+          20,
+          0.0
+        ],
+        "single-session-preference": [
+          20,
+          0.0
+        ],
+        "single-session-user": [
+          20,
+          0.0
+        ],
+        "temporal-reasoning": [
+          20,
+          0.0
+        ]
+      },
+      "citation_precision": null,
+      "citation_rate": 0.0,
+      "condition": "no-memory",
+      "context_tokens": 0.0,
+      "cost_usd": 0.033967400000000016,
+      "errors": 0,
+      "input_tokens": 741.6928571428572,
+      "latency_ms_p50": 2554,
+      "output_tokens": 188.97142857142856,
+      "questions": 140,
+      "ungraded": 0
+    },
+    {
+      "abstention_accuracy": 0.95,
+      "accuracy": 0.5642857142857143,
+      "answerable_accuracy": 0.5,
+      "by_category": {
+        "abstention": [
+          20,
+          0.95
+        ],
+        "knowledge-update": [
+          20,
+          0.6
+        ],
+        "multi-session": [
+          20,
+          0.1
+        ],
+        "single-session-assistant": [
+          20,
+          0.9
+        ],
+        "single-session-preference": [
+          20,
+          0.25
+        ],
+        "single-session-user": [
+          20,
+          0.8
+        ],
+        "temporal-reasoning": [
+          20,
+          0.35
+        ]
+      },
+      "citation_precision": 0.8701201201201202,
+      "citation_rate": 0.925,
+      "condition": "current",
+      "context_tokens": 583.8571428571429,
+      "cost_usd": 0.06518620000000001,
+      "errors": 0,
+      "input_tokens": 1542.5428571428572,
+      "latency_ms_p50": 2955,
+      "output_tokens": 314.6142857142857,
+      "questions": 140,
+      "ungraded": 0
+    },
+    {
+      "abstention_accuracy": 0.95,
+      "accuracy": 0.7428571428571429,
+      "answerable_accuracy": 0.7083333333333334,
+      "by_category": {
+        "abstention": [
+          20,
+          0.95
+        ],
+        "knowledge-update": [
+          20,
+          0.95
+        ],
+        "multi-session": [
+          20,
+          0.2
+        ],
+        "single-session-assistant": [
+          20,
+          0.95
+        ],
+        "single-session-preference": [
+          20,
+          0.5
+        ],
+        "single-session-user": [
+          20,
+          0.9
+        ],
+        "temporal-reasoning": [
+          20,
+          0.75
+        ]
+      },
+      "citation_precision": 0.9286324786324787,
+      "citation_rate": 0.975,
+      "condition": "engine-4k",
+      "context_tokens": 3751.3142857142857,
+      "cost_usd": 0.19364849999999997,
+      "errors": 0,
+      "input_tokens": 5908.857142857143,
+      "latency_ms_p50": 3605,
+      "output_tokens": 403.26428571428573,
+      "questions": 140,
+      "ungraded": 0
+    },
+    {
+      "abstention_accuracy": 0.95,
+      "accuracy": 0.7785714285714286,
+      "answerable_accuracy": 0.75,
+      "by_category": {
+        "abstention": [
+          20,
+          0.95
+        ],
+        "knowledge-update": [
+          20,
+          1.0
+        ],
+        "multi-session": [
+          20,
+          0.25
+        ],
+        "single-session-assistant": [
+          20,
+          0.95
+        ],
+        "single-session-preference": [
+          20,
+          0.55
+        ],
+        "single-session-user": [
+          20,
+          0.9
+        ],
+        "temporal-reasoning": [
+          20,
+          0.85
+        ]
+      },
+      "citation_precision": 0.9348339335734295,
+      "citation_rate": 0.9916666666666667,
+      "condition": "engine-8k",
+      "context_tokens": 7767.571428571428,
+      "cost_usd": 0.3490295000000002,
+      "errors": 0,
+      "input_tokens": 11412.0,
+      "latency_ms_p50": 3505,
+      "output_tokens": 421.73571428571427,
+      "questions": 140,
+      "ungraded": 0
+    },
+    {
+      "abstention_accuracy": 0.9,
+      "accuracy": 0.85,
+      "answerable_accuracy": 0.8416666666666667,
+      "by_category": {
+        "abstention": [
+          20,
+          0.9
+        ],
+        "knowledge-update": [
+          20,
+          1.0
+        ],
+        "multi-session": [
+          20,
+          0.55
+        ],
+        "single-session-assistant": [
+          20,
+          0.95
+        ],
+        "single-session-preference": [
+          20,
+          0.65
+        ],
+        "single-session-user": [
+          20,
+          0.95
+        ],
+        "temporal-reasoning": [
+          20,
+          0.95
+        ]
+      },
+      "citation_precision": 0.9444177671068429,
+      "citation_rate": 0.9916666666666667,
+      "condition": "engine-16k",
+      "context_tokens": 15804.807142857142,
+      "cost_usd": 0.6586613000000002,
+      "errors": 0,
+      "input_tokens": 22367.207142857143,
+      "latency_ms_p50": 3755,
+      "output_tokens": 462.9642857142857,
+      "questions": 140,
+      "ungraded": 0
+    },
+    {
+      "abstention_accuracy": 1.0,
+      "accuracy": 0.8571428571428571,
+      "answerable_accuracy": 0.8333333333333334,
+      "by_category": {
+        "abstention": [
+          20,
+          1.0
+        ],
+        "knowledge-update": [
+          20,
+          1.0
+        ],
+        "multi-session": [
+          20,
+          0.7
+        ],
+        "single-session-assistant": [
+          20,
+          0.9
+        ],
+        "single-session-preference": [
+          20,
+          0.45
+        ],
+        "single-session-user": [
+          20,
+          0.95
+        ],
+        "temporal-reasoning": [
+          20,
+          1.0
+        ]
+      },
+      "citation_precision": 1.0,
+      "citation_rate": 1.0,
+      "condition": "oracle",
+      "context_tokens": 169.12857142857143,
+      "cost_usd": 0.0499156,
+      "errors": 0,
+      "input_tokens": 968.7357142857143,
+      "latency_ms_p50": 2904,
+      "output_tokens": 325.98571428571427,
+      "questions": 140,
+      "ungraded": 0
+    }
+  ],
+  "judge": "sonnet",
+  "model": "haiku",
+  "suite": "longmemeval"
+}

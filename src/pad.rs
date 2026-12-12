@@ -23,7 +23,7 @@ pub const PAD: &str = "inbox/bloc-notes.md";
 /// Where `#système` lines go.
 pub const BACKLOG: &str = "inbox/systeme.md";
 /// Journal files made from the pad's free text contain this in their name.
-pub const NOTE_MARK: &str = "-bloc-notes-";
+pub use crate::journal::CAPTURE_MARK as NOTE_MARK;
 const SEP_START: &str = "--- traité le ";
 const SEP_END: &str = " ---";
 const MAX_PAD: usize = 1_048_576;
@@ -350,7 +350,4 @@ pub fn evening(brain: &Brain) -> Result<PassReport> {
     Ok(rep)
 }
 
-/// Is this vault-relative path a journal file made from the pad?
-pub fn is_pad_note(rel: &str) -> bool {
-    rel.starts_with("journal/inbox/") && rel.contains(NOTE_MARK)
-}
+pub use crate::journal::is_capture_note as is_pad_note;

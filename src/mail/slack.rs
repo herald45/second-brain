@@ -441,7 +441,7 @@ mod tests {
                 "auth.test" => json!({"ok": true, "user_id": "UME"}),
                 "users.info" => match p["user"] {
                     "UK" => {
-                        json!({"ok": true, "user": {"profile": {"display_name": "Killian", "email": "k@juniorutc.fr"}}})
+                        json!({"ok": true, "user": {"profile": {"display_name": "Camille", "email": "k@club.example"}}})
                     }
                     _ => json!({"ok": true, "user": {"name": "me", "profile": {"real_name": "Hérald"}}}),
                 },
@@ -504,17 +504,17 @@ mod tests {
         let s = slack(Filter::default());
         let ids = s.search("newer_than:7d").unwrap();
         let m = s.metadata(&ids[0]).unwrap().unwrap();
-        assert_eq!(m.from, "Killian <k@juniorutc.fr>");
+        assert_eq!(m.from, "Camille <k@club.example>");
         assert_eq!(m.to, "#pôle-dsi");
         assert!(m.subject.starts_with("Réu de pôle lundi"));
         assert!(m.snippet.ends_with("@Hérald"));
         assert_eq!(m.internal_ms, 1_765_100_000_000);
         assert_eq!(m.labels, vec![LABEL.to_string()]);
         let body = s.body(&ids[0]).unwrap();
-        assert!(body.contains("Killian: Réu de pôle lundi à 18h30"));
+        assert!(body.contains("Camille: Réu de pôle lundi à 18h30"));
         assert!(body.contains("Hérald: Je viens, #pôle-dsi"));
         let dm = s.metadata(&ids[1]).unwrap().unwrap();
-        assert_eq!(dm.to, "DM Killian");
+        assert_eq!(dm.to, "DM Camille");
         assert!(dm.labels.contains(&"SENT".to_string()));
     }
 

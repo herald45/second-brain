@@ -2368,6 +2368,49 @@ dependencies = [
 ]
 
 [[package]]
+name = "sb-bench"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "rusqlite",
+ "sb-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "sb-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "chrono-tz",
+ "hex",
+ "pulldown-cmark",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "thiserror 2.0.21",
+ "toml",
+ "tracing",
+]
+
+[[package]]
+name = "sb-memory"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "sb-core",
+ "tempfile",
+]
+
+[[package]]
 name = "schannel"
 version = "0.1.30"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2396,13 +2439,12 @@ dependencies = [
  "hex",
  "libc",
  "notify",
- "pulldown-cmark",
  "ratatui",
  "reqwest",
  "rusqlite",
+ "sb-core",
  "serde",
  "serde_json",
- "sha2 0.11.1",
  "tempfile",
  "thiserror 2.0.21",
  "tiny_http",

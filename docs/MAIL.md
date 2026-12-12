@@ -57,7 +57,7 @@ install it and copy the *User OAuth Token*. It is stored in
 `data/secrets/slack_<id>.token` (mode 600).
 
 - The sender is the author's name and Slack email, so `[[mail.rules]]` `from`
-  rules apply (`juniorutc.fr` → a category). The subject is the first line of
+  rules apply (`club.example` → a category). The subject is the first line of
   the message; the recipient is the conversation (`#pôle-dsi`, `DM Name`).
 - The first sync reads at most 7 days back. Messages of fewer than 4 words with
   no replies ("ok", "merci"), joins and bot messages are skipped.

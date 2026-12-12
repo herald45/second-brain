@@ -1,0 +1,37 @@
+/* Journal: one centred page; the sheet you write on is the one raised surface. */
+.journal-page { flex: 1; display: flex; flex-direction: column; width: min(100%, 920px); margin: 0 auto; min-height: 0; }
+.journal { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+.journal .editor-card { flex: 1; }
+.editor-card { display: flex; flex-direction: column; padding: 0; overflow: hidden; }
+.editor-bar { display: flex; gap: 8px; align-items: center; padding: 8px 10px; border-bottom: 1px solid var(--border); }
+.editor, .editor-preview { flex: 1; width: 100%; min-height: 0; padding: 32px 40px; }
+.editor { resize: none; border: 0; outline: none; background: transparent; font: 15px/1.8 var(--font); color: var(--text); tab-size: 2; }
+.editor-preview { overflow-y: auto; overflow-x: hidden; font-size: 15px; }
+.editor-preview.md { max-width: none; }
+
+/* Layouts. justify: a reading column with both edges straight · column: the same
+   column, ragged right · wide: the whole sheet. The column stays centred. */
+.journal:is([data-layout="justify"], [data-layout="column"]) :is(.editor, .editor-preview) { padding-inline: max(40px, calc((100% - 68ch) / 2)); }
+.journal[data-layout="justify"] .editor,
+.journal[data-layout="justify"] .editor-preview :is(p, li, blockquote) { text-align: justify; hyphens: auto; }
+.journal[data-layout="justify"] .editor-preview :is(h1, h2, h3) { text-align: center; }
+
+.layouts button { display: grid; place-items: center; padding: 4px 7px; }
+.layouts .ico { width: 15px; height: 15px; }
+.layouts button.on .ico { background: var(--text); }
+.ico-justify { --m: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M5 6h14M5 10h14M5 14h14M5 18h14'/%3E%3C/svg%3E"); }
+.ico-column { --m: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M5 6h14M5 10h10M5 14h14M5 18h8'/%3E%3C/svg%3E"); }
+.ico-wide { --m: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2 12h20M6 8l-4 4 4 4M18 8l4 4-4 4'/%3E%3C/svg%3E"); }
+
+/* Save state: an icon, the words in its tooltip. */
+.save-state { display: grid; place-items: center; width: 22px; height: 22px; }
+.save-state .ico { width: 15px; height: 15px; }
+.save-state.unsaved .ico { width: 7px; height: 7px; background: var(--warn); }
+.save-state.saving .ico { background: var(--accent-2); animation: sb-turn 1.4s linear infinite; }
+.save-state.saved .ico { background: var(--ok); animation: sb-pop .5s var(--ease-out); }
+@keyframes sb-turn { to { transform: rotate(360deg); } }
+@keyframes sb-pop { from { transform: scale(.8); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .save-state .ico { animation: none !important; } }
+.ico-sync { --m: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 11a8 8 0 0 0-14.3-4.9L4 8'/%3E%3Cpath d='M4 3v5h5'/%3E%3Cpath d='M4 13a8 8 0 0 0 14.3 4.9L20 16'/%3E%3Cpath d='M20 21v-5h-5'/%3E%3C/svg%3E"); }
+.ico-check { --m: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='m8 12.5 2.8 2.8L16.5 9.5'/%3E%3C/svg%3E"); }
+.ico-dot { --m: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='12'/%3E%3C/svg%3E"); }

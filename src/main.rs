@@ -43,6 +43,17 @@ enum Cmd {
         #[arg(long)]
         web: Option<PathBuf>,
     },
+    /// Open the web UI in your browser (a fresh access token per run, or SB_API_TOKEN on a server)
+    Web {
+        #[arg(long, default_value = "127.0.0.1:7878")]
+        bind: String,
+        /// Print the URL without opening a browser
+        #[arg(long)]
+        no_open: bool,
+        /// Extra browser origin allowed to call the API (e.g. the HTTPS address of a server)
+        #[arg(long)]
+        allowed_origin: Vec<String>,
+    },
     /// Create the vault layout, config and database
     Init,
     /// Print (and create from template) the journal file for today
@@ -108,6 +119,13 @@ enum Cmd {
     },
     /// Forget what was learned from a journal and extract it again
     Reprocess { path: PathBuf },
+    /// Write what the model extracted from each journal block as JSON Lines (stdout by default)
+    Export {
+        #[arg(long, short)]
+        out: Option<PathBuf>,
+    },
+    /// Rebuild memory from an `sb export` file and the journals, with no model call
+    Import { file: PathBuf },
     /// Run the background watcher/scheduler
     Daemon,
     /// Full-text search over memories, notes, tasks and journals (no model)
@@ -211,8 +229,29 @@ enum Cmd {
         /// Retract a memory by id (explicit correction)
         #[arg(long)]
         retract: Option<i64>,
+        /// Correct a memory by id: `--correct 12 "new text"` (the old one is kept as superseded)
+        #[arg(long, num_args = 2, value_names = ["ID", "TEXT"], conflicts_with = "retract")]
+        correct: Option<Vec<String>>,
         #[arg(short, long, default_value_t = 30)]
         limit: usize,
+    },
+    /// Erase what a journal block produced: the block, its memories, tasks, links and traces
+    Forget {
+        /// Every block containing this text (case-insensitive)
+        #[arg(long, group = "what")]
+        text: Option<String>,
+        /// The block at this line: journal/2026-12-01.md:12
+        #[arg(long, group = "what")]
+        block: Option<String>,
+        /// The block this memory came from
+        #[arg(long, group = "what")]
+        memory: Option<i64>,
+        /// Do it (without it, only the plan is shown)
+        #[arg(long)]
+        yes: bool,
+        /// Also delete database backups that still contain the text
+        #[arg(long)]
+        backups: bool,
     },
     /// Activity log of autonomous and manual actions
     Log {
@@ -237,6 +276,11 @@ enum Cmd {
         /// Output path (default: data/graph.html)
         #[arg(long)]
         out: Option<PathBuf>,
+    },
+    /// Items of the types declared in config.toml: sb items, sb items book
+    Items {
+        /// A declared type name (default: a summary of every type)
+        kind: Option<String>,
     },
     /// Token usage and efficiency statistics
     Stats,
@@ -620,6 +664,7 @@ fn run(cli: Cli) -> Result<()> {
             | Cmd::Unlink { .. }
             | Cmd::Connect { .. }
             | Cmd::Reprocess { .. }
+            | Cmd::Import { .. }
             | Cmd::Ask { .. }
             | Cmd::Task(_)
             | Cmd::Plan { apply: true }
@@ -634,6 +679,8 @@ fn run(cli: Cli) -> Result<()> {
             | Cmd::Mail(_)
             | Cmd::Linkedin(_)
             | Cmd::Memory { retract: Some(_), .. }
+            | Cmd::Memory { correct: Some(_), .. }
+            | Cmd::Forget { yes: true, .. }
             | Cmd::Undo { .. }
             | Cmd::Consolidate { .. }
     ) {
@@ -672,6 +719,11 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Serve { bind, allowed_origin, no_daemon, web } => {
             second_brain::server::run(&brain.home, &bind, allowed_origin, !no_daemon, web)?
         }
+        Cmd::Web { bind, no_open, allowed_origin } => second_brain::server::serve(
+            &brain.home,
+            &bind,
+            second_brain::server::Mode::Web { open: !no_open, origins: allowed_origin },
+        )?,
         Cmd::Daemon => daemon::run(&mut brain)?,
         Cmd::Sync { cmd } => {
             let rep = match cmd {
@@ -890,6 +942,127 @@ fn run(cli: Cli) -> Result<()> {
             auto_connect(&brain, r.ingest.stats.entities_created.max(1));
             if r.ingest.stats.tasks_created + r.ingest.stats.tasks_updated > 0 {
                 google(&brain, true);
+            }
+        }
+        Cmd::Export { out } => {
+            let n = match &out {
+                Some(p) => {
+                    let tmp = PathBuf::from(format!("{}.partial", p.display()));
+                    let mut f = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
+                    let n = second_brain::portable::export(&brain, &mut f)?;
+                    std::io::Write::flush(&mut f)?;
+                    drop(f);
+                    std::fs::rename(&tmp, p)?;
+                    n
+                }
+                None => second_brain::portable::export(&brain, &mut std::io::stdout().lock())?,
+            };
+            eprintln!("{n} block extraction(s) exported");
+        }
+        Cmd::Import { file } => {
+            let input = std::io::BufReader::new(std::fs::File::open(&file)?);
+            // Scan the journals without the model; import then attaches the extractions,
+            // replays them and applies corrections, retractions and task states.
+            brain.cfg.ingest.llm_extraction = false;
+            let scan = ingest::ingest_all(&brain)?;
+            let rep = second_brain::portable::import(&brain, input)?;
+            println!(
+                "{} imported · {} already there · {} no longer in the journals · {} block(s) replayed, 0 model calls",
+                rep.imported, rep.skipped, rep.unmatched, rep.replayed
+            );
+            println!(
+                "{} correction(s) · {} retraction(s) · {} task(s) updated · {} task(s) added · {} line(s) matched nothing",
+                rep.corrections, rep.retractions, rep.tasks_updated, rep.tasks_added, rep.overlay_unmatched
+            );
+            for w in scan.warnings {
+                eprintln!("warning: {w}");
+            }
+        }
+        Cmd::Forget { text, block, memory, yes, backups } => {
+            use second_brain::forget::{self, Selector};
+            let sel = match (text, block, memory) {
+                (Some(t), None, None) => Selector::Text(t),
+                (None, Some(b), None) => {
+                    let (path, line) =
+                        b.rsplit_once(':').context("--block takes path:line, e.g. journal/2026-12-01.md:12")?;
+                    Selector::Block { path: path.to_string(), line: line.parse().context("the line must be a number")? }
+                }
+                (None, None, Some(id)) => Selector::Memory(id),
+                _ => anyhow::bail!("give one of --text, --block or --memory"),
+            };
+            let plan = forget::plan(&brain, &sel)?;
+            if plan.blocks.is_empty() {
+                println!("nothing matches");
+                return Ok(());
+            }
+            for b in &plan.blocks {
+                println!(
+                    "{}:{}{} {}",
+                    b.path,
+                    b.line,
+                    if b.present { "" } else { " (no longer in the file)" },
+                    b.preview
+                );
+            }
+            println!(
+                "would erase {} block(s), {} memories, {} tasks, {} links, {} entities, plus log entries, cached answers and syntheses that quote them",
+                plan.blocks.len(),
+                plan.memories,
+                plan.tasks,
+                plan.links,
+                plan.entities
+            );
+            if !yes {
+                println!(
+                    "nothing was changed; add --yes to erase (--backups to delete database backups holding the text)"
+                );
+                return Ok(());
+            }
+            let r = forget::run(&brain, &plan, backups)?;
+            println!(
+                "erased {} block(s), {} memories, {} tasks, {} links, {} entities, {} log entries, {} syntheses",
+                r.blocks, r.memories, r.tasks, r.links, r.entities, r.actions, r.syntheses
+            );
+            for j in &r.journals_rewritten {
+                println!("journal rewritten: {j}");
+            }
+            for n in &r.notes_deleted {
+                println!("note deleted: {n}");
+            }
+            for n in &r.notes_stripped {
+                println!("note kept (it has your own text), generated part removed: {n}");
+            }
+            if !r.items_rebuilt.is_empty() {
+                println!("fields rebuilt: {}", r.items_rebuilt.join(", "));
+            }
+            if !r.remote_lists.is_empty() {
+                println!("remains in Google Tasks (delete it there): {}", r.remote_lists.join(", "));
+            }
+            if !r.items_reset.is_empty() {
+                println!("fields reset (they were merged from several mentions): {}", r.items_reset.join(", "));
+            }
+            for e in &r.errors {
+                eprintln!("step failed after the erasure: {e}");
+            }
+            for b in &r.backups_deleted {
+                println!("backup deleted: {b}");
+            }
+            for b in &r.backups_with_text {
+                println!("backup still holds the text: data/backups/{b} (use --backups to delete)");
+            }
+            if let Some(g) = &r.git_notice {
+                println!("{g}");
+            }
+            if r.failures.is_empty() && !r.errors.is_empty() {
+                anyhow::bail!("erased, but {} later step(s) failed", r.errors.len());
+            }
+            if r.failures.is_empty() {
+                println!("verified: the text is nowhere in the database or the vault");
+            } else {
+                for f in &r.failures {
+                    eprintln!("NOT ERASED: {f}");
+                }
+                anyhow::bail!("{} place(s) still contain the text", r.failures.len());
             }
         }
         Cmd::Search { query, limit } => {
@@ -1217,16 +1390,16 @@ undo: sb calendar restore {}",
                 }
             }
         },
-        Cmd::Memory { kind, retract, limit } => {
+        Cmd::Memory { kind, retract, correct, limit } => {
+            if let Some(args) = correct {
+                let id: i64 = args[0].parse().context("the memory id must be a number")?;
+                let new = second_brain::memory::correct(&brain, id, &args[1])?;
+                second_brain::notes::regenerate_dirty(&brain)?;
+                println!("memory #{id} corrected: now #{new}");
+                return Ok(());
+            }
             if let Some(id) = retract {
-                let tx = brain.conn.unchecked_transaction()?;
-                let n = tx.execute("UPDATE memories SET status='retracted' WHERE id=?1 AND status='active'", [id])?;
-                anyhow::ensure!(n == 1, "no active memory #{id}");
-                second_brain::db::fts_delete(&tx, second_brain::db::DocKind::Memory, id)?;
-                tx.execute("UPDATE entities SET dirty=1 WHERE id IN (SELECT entity_id FROM memory_entities WHERE memory_id=?1)", [id])?;
-                second_brain::db::kv_set(&tx, "profile_dirty", "1")?;
-                actions::log(&tx, "user", "memory_retracted", &format!("memory #{id} retracted"), None)?;
-                tx.commit()?;
+                second_brain::memory::retract(&brain, id)?;
                 second_brain::notes::regenerate_dirty(&brain)?;
                 println!("memory #{id} retracted");
                 return Ok(());
@@ -1316,6 +1489,7 @@ undo: sb calendar restore {}",
                 graph::open(&path);
             }
         }
+        Cmd::Items { kind } => items(&brain, kind.as_deref())?,
         Cmd::Stats => stats(&brain)?,
         Cmd::Doctor => doctor(&brain)?,
     }
@@ -1336,6 +1510,52 @@ fn edit_in_editor(brain: &Brain, id: i64) -> Result<String> {
 
 /// Every sub-command (and nested one, e.g. "task add") with its description and full help,
 /// for the dashboard palette and its Commandes page.
+fn items(brain: &Brain, kind: Option<&str>) -> Result<()> {
+    let types = &brain.cfg.types;
+    if types.is_empty() {
+        println!("no item types declared: add [[types]] to config.toml (see the commented example in it)");
+        return Ok(());
+    }
+    let count = |t: &str| -> Result<i64> {
+        Ok(brain.conn.query_row(
+            "SELECT count(*) FROM items i JOIN entities e ON e.id=i.entity_id WHERE e.status='active' AND i.type=?1",
+            [t],
+            |r| r.get(0),
+        )?)
+    };
+    let Some(kind) = kind else {
+        for t in types {
+            let prefix = t.prefix.as_deref().map(|p| format!("  ({p} …)")).unwrap_or_default();
+            println!("{:<16} {:>4}{prefix}", t.plural(), count(&t.name)?);
+        }
+        return Ok(());
+    };
+    let def = types
+        .iter()
+        .find(|t| t.name == kind || t.plural().eq_ignore_ascii_case(kind) || t.label().eq_ignore_ascii_case(kind))
+        .with_context(|| {
+            format!(
+                "unknown item type '{kind}' (declared: {})",
+                types.iter().map(|t| t.name.as_str()).collect::<Vec<_>>().join(", ")
+            )
+        })?;
+    let mut st = brain.conn.prepare(
+        "SELECT e.id, e.name FROM items i JOIN entities e ON e.id=i.entity_id
+         WHERE e.status='active' AND i.type=?1 ORDER BY i.updated_at DESC",
+    )?;
+    let rows: Vec<(i64, String)> =
+        st.query_map([&def.name], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+    if rows.is_empty() {
+        println!("no {} yet", def.plural().to_lowercase());
+    }
+    for (id, name) in rows {
+        let fields = second_brain::notes::item_fields(brain, id)?.map(|(_, f)| f).unwrap_or_default();
+        let fields = fields.into_iter().map(|(k, v)| format!("{k}: {v}")).collect::<Vec<_>>().join(" · ");
+        println!("{name}{}", if fields.is_empty() { String::new() } else { format!("  {fields}") });
+    }
+    Ok(())
+}
+
 fn command_list() -> Vec<(String, String, String)> {
     let mut out = vec![];
     let mut root = Cli::command();

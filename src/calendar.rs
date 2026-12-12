@@ -654,10 +654,16 @@ pub fn refresh_agent_events(brain: &Brain, evs: &[crate::gcal_admin::Event]) -> 
     let mut sessions = known("SELECT gcal_id FROM sessions WHERE gcal_id IS NOT NULL")?;
     sessions.extend(known("SELECT gcal_id FROM routine_blocks WHERE gcal_id IS NOT NULL")?);
     let blocks = known("SELECT DISTINCT substr(source, 7) FROM busy WHERE source LIKE 'block:%'")?;
+    // Events waiting to be deleted (a forgotten or deleted task's sessions) must not come back as busy time.
+    let doomed: std::collections::HashSet<String> = kv_get(&brain.conn, "gcal_tombstones")?
+        .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
     let mut rows: Vec<(String, String, String, String)> = vec![];
     for e in evs {
         let base = e.raw["recurringEventId"].as_str().unwrap_or(&e.id);
-        if sessions.contains(&e.id) || blocks.contains(&e.id) || blocks.contains(base) {
+        if sessions.contains(&e.id) || blocks.contains(&e.id) || blocks.contains(base) || doomed.contains(&e.id) {
             continue;
         }
         let date = |k: &str| e.raw[k]["date"].as_str().and_then(crate::util::parse_date);

@@ -1,6 +1,7 @@
 # Web app (PWA)
 
-A small React app in `web/`, served by `sb serve` on top of the `/v1/` API.
+A small React app in `web-pwa/`, served by `sb serve` on top of the `/v1/` API. (`web/`
+holds the upstream interface opened by `sb web`; both talk to the same API.)
 The same app on the computer (side bar) and on the phone (tab bar, installable):
 
 | View | What it shows |
@@ -19,7 +20,7 @@ the job queue (`evening_plan` with the version shown, `agenda_accept`/`agenda_re
 ## Build and run
 
 ```sh
-cd web && npm install && npm run build      # web/dist
+cd web-pwa && npm install && npm run build  # web-pwa/dist
 ln -s "$PWD/dist" ~/second-brain/web        # default folder served by sb serve (or pass --web)
 scripts/sb-serve.sh                         # token from data/secrets/api_token (created if missing)
 ```
@@ -36,7 +37,7 @@ at install time, with the shell's `PATH` (the daemon needs `claude` and `git`). 
 calendars, briefing); `--no-daemon` keeps it off. Do not run `sb daemon` at the
 same time: the two are alternative controllers of the same vault.
 
-Development: `sb serve` in one terminal, `npm run dev` in `web/` (Vite proxies
+Development: `sb serve` in one terminal, `npm run dev` in `web-pwa/` (Vite proxies
 `/v1` to `127.0.0.1:8787`).
 
 ## Phone (private network)

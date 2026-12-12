@@ -1,5 +1,8 @@
 # Build output
 /target
+# Where the PWA was built before it moved to web-pwa/ (its own .gitignore covers it there)
+/web/dist/
+/web/node_modules/
 
 # A brain created inside the repository by mistake (`sb init` here, tests…)
 /vault/
@@ -27,3 +30,6 @@ google_client.json
 google_token.json
 *.pem
 *.key
+
+# Benchmark datasets (downloaded by scripts/bench-data.sh, never committed)
+/bench/data/

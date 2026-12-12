@@ -348,7 +348,7 @@ fn watched_mail_in_model_mode_is_summarized_apart_and_never_cached() {
     assert!(
         lines[0].contains("New planning for next week") && lines[0].contains("send availabilities (by 2026-12-08)")
     );
-    let section = second_brain::briefing::mail_section(&brain).unwrap();
+    let section = second_brain::mail::briefing_section(&brain).unwrap();
     assert!(section.contains("## Mail alerts") && section.contains("## Mail to confirm"));
 }
 

@@ -254,7 +254,9 @@ fn routines_and_sessions_go_to_their_own_calendars() {
     let me = fake();
     let api_for = |a: &str| (a == "me").then_some(&me as &dyn AgendaApi);
     agendas::sync(&b, &api_for).unwrap();
-    tasks::add(&b, "Revise chapter 2 by Friday ~2h").unwrap();
+    tasks::add(&b, "Revise chapter 2 by Friday").unwrap();
+    // No note syntax any more: the estimate is set as `sb task edit 1 --est 120` does.
+    tasks::edit(&b, 1, None, None, Some(120), None, None).unwrap();
     let diff = planner::compute(&b).unwrap();
     planner::apply(&b, &diff, "user").unwrap();
 
@@ -365,7 +367,9 @@ fn sessions_within_the_prefix_hours_get_the_prefix() {
     c.schedule.session_prefix = "LIB: ".into();
     c.schedule.session_prefix_hours = vec!["daily 10:00-12:00".into()];
     let b = Brain::open_with(d.path(), c, Provider::None, monday()).unwrap();
-    tasks::add(&b, "Revise chapter 2 by Friday ~2h").unwrap();
+    tasks::add(&b, "Revise chapter 2 by Friday").unwrap();
+    // No note syntax any more: the estimate is set as `sb task edit 1 --est 120` does.
+    tasks::edit(&b, 1, None, None, Some(120), None, None).unwrap();
     let inside = Iv { start: at(8, 10, 0), end: at(8, 11, 0) };
     let across = Iv { start: at(8, 11, 30), end: at(8, 12, 30) };
     assert_eq!(planner::session_title(&b, 1, &inside), "LIB: Revise chapter 2");
@@ -396,7 +400,9 @@ fn sessions_can_be_all_day_events_with_their_time_in_the_title() {
     let b = Brain::open_with(d.path(), c, Provider::None, monday()).unwrap();
     let me = fake();
     let api_for = |a: &str| (a == "me").then_some(&me as &dyn AgendaApi);
-    tasks::add(&b, "Revise chapter 2 by Friday ~2h").unwrap();
+    tasks::add(&b, "Revise chapter 2 by Friday").unwrap();
+    // No note syntax any more: the estimate is set as `sb task edit 1 --est 120` does.
+    tasks::edit(&b, 1, None, None, Some(120), None, None).unwrap();
     let diff = planner::compute(&b).unwrap();
     planner::apply(&b, &diff, "user").unwrap();
     let rep = agendas::push::push(&b, &api_for).unwrap();

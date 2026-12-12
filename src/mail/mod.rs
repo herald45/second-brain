@@ -416,7 +416,7 @@ fn clean_line(s: &str, max: usize) -> Option<String> {
 
 /// Only tasks and dated deadlines come from mail.
 fn mail_items(v: &serde_json::Value, n: usize, brain: &Brain, rep: &mut ProcessReport) -> Vec<Item> {
-    let (items, rejected) = memory::parse_items(v, n, brain.today());
+    let (items, rejected) = memory::parse_items(v, n, brain.today(), &brain.cfg.types);
     rep.rejected.extend(rejected);
     items
         .into_iter()
@@ -986,6 +986,33 @@ pub fn alerts(brain: &Brain, since: DateTime<Utc>) -> Result<Vec<Alert>> {
         })?
         .collect::<rusqlite::Result<_>>()?;
     Ok(rows)
+}
+
+/// Mail alerts (watched senders, last 48 h) and the number of answers awaited.
+pub fn briefing_section(brain: &Brain) -> Result<String> {
+    let fr = brain.cfg.language.to_lowercase().starts_with("fr");
+    let mut out = String::new();
+    let alerts = crate::mail::alert_lines(brain, brain.now() - chrono::Duration::hours(48))?;
+    if !alerts.is_empty() {
+        out.push_str(if fr { "\n## Alertes mails\n" } else { "\n## Mail alerts\n" });
+        for a in alerts {
+            out.push_str(&format!("- {a}\n"));
+        }
+    }
+    let doubts: i64 =
+        brain.conn.query_row("SELECT count(*) FROM messages WHERE importance='doubt'", [], |r| r.get(0))?;
+    let sugg: i64 =
+        brain.conn.query_row("SELECT count(*) FROM mail_suggestions WHERE status='pending'", [], |r| r.get(0))?;
+    if doubts + sugg > 0 {
+        out.push_str(&if fr {
+            format!(
+                "\n## Mails à confirmer\n- {doubts} mail(s) peut-être sans importance, {sugg} suggestion(s) · `sb mail review`\n"
+            )
+        } else {
+            format!("\n## Mail to confirm\n- {doubts} mail(s) maybe unimportant, {sugg} suggestion(s) · `sb mail review`\n")
+        });
+    }
+    Ok(out)
 }
 
 /// One line per alert, for the briefing and the evening recap.
