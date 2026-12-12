@@ -8,8 +8,8 @@
 //! evening routines, the calendars of several accounts, goals, LinkedIn and the PWA.
 
 pub use sb_core::{
-    Brain, actions, brain, briefing, config, connect, consolidate, dates, db, forget, graph, inference, ingest,
-    journal, memory, notes, planner, portable, retrieval, synth, synth_page, tasks, types, ui, util,
+    Brain, actions, brain, config, connect, consolidate, dates, db, forget, graph, inference, journal, memory, notes,
+    planner, portable, retrieval, synth, synth_page, tasks, taxonomy, types, ui, util,
 };
 
 pub mod accounts;
@@ -19,7 +19,9 @@ pub mod api_graph;
 pub mod api_reads;
 pub mod api_web;
 pub(crate) mod api_workspace;
+pub mod briefing;
 pub mod calendar;
+pub mod checklist;
 pub mod compose;
 pub mod daemon;
 pub mod daily;
@@ -27,11 +29,12 @@ pub mod dash;
 pub mod evening;
 pub mod gcal_admin;
 pub mod gtasks;
+pub mod ingest;
 pub mod linkedin;
 pub mod mail;
 pub mod objectives;
 pub mod pad;
 pub mod server;
 pub mod sync;
-pub mod taxonomy;
+
 pub mod theme;

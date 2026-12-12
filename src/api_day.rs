@@ -4,8 +4,8 @@
 //! state of their milestone tasks). Mail is never listed: only alerts, actions and counts.
 
 use crate::Brain;
+use crate::checklist::{CheckState, Explicit};
 use crate::daily::{self, AgendaEntry};
-use crate::journal::{CheckState, Explicit};
 use crate::util::{normalize, sha256_hex, truncate_chars};
 use anyhow::Result;
 use chrono::{DateTime, NaiveDate, Utc};
@@ -291,7 +291,7 @@ pub fn objectives(brain: &Brain) -> Result<Value> {
         let mut milestones = vec![];
         let (mut done, mut total) = (0, 0);
         for m in &g.milestones {
-            let Some(Explicit::Task(t)) = crate::journal::explicit(m, today) else { continue };
+            let Some(Explicit::Task(t)) = crate::checklist::explicit(m, today) else { continue };
             let task: Option<(i64, String, Option<String>)> = brain
                 .conn
                 .query_row(

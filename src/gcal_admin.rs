@@ -33,21 +33,7 @@ fn google(be: &Backend) -> Result<&crate::calendar::Google> {
     }
 }
 
-/// Lowercase without accents, for forgiving title matching ("Cours" ~ "cours", "é" ~ "e").
-pub fn fold(s: &str) -> String {
-    s.to_lowercase()
-        .chars()
-        .map(|c| match c {
-            'à' | 'â' | 'ä' => 'a',
-            'é' | 'è' | 'ê' | 'ë' => 'e',
-            'î' | 'ï' => 'i',
-            'ô' | 'ö' => 'o',
-            'ù' | 'û' | 'ü' => 'u',
-            'ç' => 'c',
-            c => c,
-        })
-        .collect()
-}
+pub use crate::util::fold;
 
 #[derive(Debug, Clone)]
 pub struct Event {

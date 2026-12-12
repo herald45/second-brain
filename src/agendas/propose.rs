@@ -465,6 +465,7 @@ pub fn accept(brain: &Brain, id: i64, api_for: &AgendaFor) -> Result<String> {
             (cal_id, eid, Some(before))
         }
     };
+    let before = before.map(serde_json::to_value).transpose()?;
     let undo = Undo::AgendaEvent { account, cal_id, event_id, before };
     let action = actions::log(&brain.conn, "user", "agenda_write", &what, Some(undo))?;
     brain.conn.execute(
@@ -523,6 +524,7 @@ pub fn undo(brain: &Brain, id: i64, api_for: &AgendaFor) -> Result<String> {
         .find(|c| c.account == account && c.name == calendar)
         .map(|c| c.kind.clone())
         .unwrap_or_else(|| "other".into());
+    let before: Option<NewEv> = before.map(serde_json::from_value).transpose()?;
     match before {
         None => {
             api.delete(&cal_id, &event_id)?;
