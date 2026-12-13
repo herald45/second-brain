@@ -166,6 +166,9 @@ enum Cmd {
     Plan {
         #[arg(long)]
         apply: bool,
+        /// Leave out of this plan: task ids and routine names, comma separated (`--skip 96,110,Sport`)
+        #[arg(long, value_delimiter = ',')]
+        skip: Vec<String>,
     },
     /// Generate the daily briefing into vault/summaries
     Briefing {
@@ -667,7 +670,7 @@ fn run(cli: Cli) -> Result<()> {
             | Cmd::Import { .. }
             | Cmd::Ask { .. }
             | Cmd::Task(_)
-            | Cmd::Plan { apply: true }
+            | Cmd::Plan { apply: true, .. }
             | Cmd::Briefing { .. }
             | Cmd::Hello { .. }
             | Cmd::Bye { .. }
@@ -1154,7 +1157,7 @@ fn run(cli: Cli) -> Result<()> {
             let d = parse_day(&brain, date.as_deref())?;
             print!("{}", planner::agenda_text(&brain, d)?);
         }
-        Cmd::Plan { apply } => {
+        Cmd::Plan { apply, skip } => {
             agenda_pass(&brain);
             let needs = agendas::revise::needs(&brain)?;
             if !needs.is_empty() {
@@ -1166,7 +1169,11 @@ fn run(cli: Cli) -> Result<()> {
                     agendas::revise::apply(&brain, &needs)?;
                 }
             }
-            let diff = planner::compute(&brain)?;
+            let mut diff = planner::compute(&brain)?;
+            if !skip.is_empty() {
+                diff.leave_out(&skip);
+                println!("left out: {}", skip.join(", "));
+            }
             println!("{}", if apply { "Applying plan:" } else { "Proposed plan (dry run - use --apply to commit):" });
             print!("{}", planner::diff_text(&brain, &diff));
             if apply {

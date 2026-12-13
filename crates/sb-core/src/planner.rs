@@ -438,6 +438,15 @@ pub struct PlanDiff {
 }
 
 impl PlanDiff {
+    /// Drop the new sessions of the given tasks (`96` or `#96`) and the new blocks of the
+    /// given routines (name, any case): they stay unplanned and come back next time.
+    pub fn leave_out(&mut self, skip: &[String]) {
+        let ids: Vec<i64> = skip.iter().filter_map(|s| s.trim().trim_start_matches('#').parse().ok()).collect();
+        let names: Vec<String> = skip.iter().map(|s| s.trim().to_lowercase()).collect();
+        self.create.retain(|(t, _)| !ids.contains(t));
+        self.routine_create.retain(|(n, _)| !names.contains(&n.to_lowercase()));
+    }
+
     pub fn is_empty(&self) -> bool {
         self.create.is_empty()
             && self.cancel.is_empty()
@@ -904,6 +913,20 @@ mod tests {
     }
     fn settings() -> Settings {
         Settings { min_block: 30, max_block: 90, break_min: 10, max_daily: 240, max_per_task_day: 2, horizon_days: 7 }
+    }
+
+    #[test]
+    fn leave_out_drops_tasks_and_routines() {
+        let iv = Iv { start: t(9, 0, 9), end: t(10, 0, 9) };
+        let mut d = PlanDiff {
+            create: vec![(96, iv), (98, iv), (110, iv)],
+            routine_create: vec![("Sport".into(), iv), ("Anglais".into(), iv)],
+            ..Default::default()
+        };
+        d.leave_out(&["96".into(), "#110".into(), "sport".into()]);
+        assert_eq!(d.create.iter().map(|c| c.0).collect::<Vec<_>>(), vec![98]);
+        assert_eq!(d.routine_create.len(), 1);
+        assert_eq!(d.routine_create[0].0, "Anglais");
     }
 
     #[test]
