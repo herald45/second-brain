@@ -218,6 +218,15 @@ enum Cmd {
         #[arg(value_parser = ["done", "missed"])]
         status: String,
     },
+    /// Move a planned work session (local time): sb move 42 "2026-12-14 10:00" 11:00
+    Move {
+        /// Session id (`sb task show <task>` lists them)
+        id: i64,
+        /// Start, "YYYY-MM-DD HH:MM"
+        start: String,
+        /// End, "HH:MM" (same day) or "YYYY-MM-DD HH:MM"
+        end: String,
+    },
     /// Google Calendar
     #[command(subcommand)]
     Calendar(CalCmd),
@@ -676,6 +685,7 @@ fn run(cli: Cli) -> Result<()> {
             | Cmd::Bye { .. }
             | Cmd::Draft { .. }
             | Cmd::Session { .. }
+            | Cmd::Move { .. }
             | Cmd::Calendar(_)
             | Cmd::Agenda(_)
             | Cmd::Account(_)
@@ -1290,6 +1300,16 @@ fn run(cli: Cli) -> Result<()> {
             }
         }
         Cmd::Session { id, status } => println!("{}", planner::mark_session(&brain, id, &status)?),
+        Cmd::Move { id, start, end } => {
+            let start = local_time(&brain, &start, None)?;
+            let end = local_time(&brain, &end, Some(start.with_timezone(&brain.tz).date_naive()))?;
+            println!("{}", planner::move_session(&brain, id, start, end)?);
+            if let Some(be) = calendar::Backend::google(&brain)? {
+                let r = calendar::sync(&brain, &be, true)?;
+                println!("calendar: {} event(s) created, {} removed", r.pushed, r.removed);
+            }
+            agenda_push(&brain);
+        }
         Cmd::Account(c) => account_cmd(&brain, c)?,
         Cmd::Mail(c) => mail_cmd(&brain, c)?,
         Cmd::Linkedin(c) => linkedin_cmd(&brain, c)?,
@@ -1771,6 +1791,22 @@ fn linkedin_cmd(brain: &Brain, c: LinkedinCmd) -> Result<()> {
 }
 
 /// Questions of `sb bye` in the terminal; without one, everything stays pending.
+/// "YYYY-MM-DD HH:MM" (or with a T), or "HH:MM" on `day`, read in the configured time zone.
+fn local_time(brain: &Brain, s: &str, day: Option<chrono::NaiveDate>) -> Result<chrono::DateTime<chrono::Utc>> {
+    use chrono::TimeZone;
+    let s = s.trim().replace('T', " ");
+    let naive = match (chrono::NaiveDateTime::parse_from_str(&s, "%Y-%m-%d %H:%M"), day) {
+        (Ok(dt), _) => dt,
+        (Err(_), Some(d)) => d.and_time(
+            chrono::NaiveTime::parse_from_str(&s.replace('h', ":"), "%H:%M")
+                .with_context(|| format!("bad time `{s}` (HH:MM)"))?,
+        ),
+        (Err(e), None) => anyhow::bail!("bad date `{s}` (YYYY-MM-DD HH:MM): {e}"),
+    };
+    let local = brain.tz.from_local_datetime(&naive).single().with_context(|| format!("ambiguous local time `{s}`"))?;
+    Ok(local.with_timezone(&chrono::Utc))
+}
+
 struct TermAsk {
     interactive: bool,
 }
