@@ -29,6 +29,7 @@ fn message_words() {
         "Relancer l'agence",
         "Écrire à la scolarité",
         "Contacter les anciens du club",
+        "Demander à Paul combien de personnes viennent",
         "Confirmer sa présence au repas de fin d'année",
     ] {
         assert!(is_message_task(t), "{t}");
@@ -38,6 +39,7 @@ fn message_words() {
         "Trier mes mails de la semaine",
         "Préparer le mail de rentrée et les slides",
         "Réviser le chapitre 3",
+        "Demander un devis pour la salle",
         "Faire le SIPOC du rapport",
     ] {
         assert!(!is_message_task(t), "{t}");

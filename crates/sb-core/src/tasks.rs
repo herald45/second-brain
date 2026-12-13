@@ -106,7 +106,7 @@ pub fn is_message_task(title: &str) -> bool {
         return false;
     }
     w.iter().any(|x| MESSAGE_WORDS.contains(x))
-        || w.windows(2).any(|p| p[0] == "ecrire" && matches!(p[1], "a" | "au" | "aux"))
+        || w.windows(2).any(|p| matches!(p[0], "ecrire" | "demander") && matches!(p[1], "a" | "au" | "aux"))
         || (w.contains(&"confirmer") && w.contains(&"presence"))
 }
 
