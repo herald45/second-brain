@@ -1303,12 +1303,21 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Move { id, start, end } => {
             let start = local_time(&brain, &start, None)?;
             let end = local_time(&brain, &end, Some(start.with_timezone(&brain.tz).date_naive()))?;
-            println!("{}", planner::move_session(&brain, id, start, end)?);
-            if let Some(be) = calendar::Backend::google(&brain)? {
-                let r = calendar::sync(&brain, &be, true)?;
-                println!("calendar: {} event(s) created, {} removed", r.pushed, r.removed);
+            let apis = if agendas::agenda_accounts(&brain).is_empty() {
+                Default::default()
+            } else {
+                agendas::connect_all(&brain)?
+            };
+            let api_for = |a: &str| apis.get(a).map(|x| x as &dyn agendas::AgendaApi);
+            println!("{}", agendas::push::move_session(&brain, &api_for, id, start, end)?);
+            match calendar::Backend::google(&brain) {
+                Ok(Some(be)) => match calendar::sync(&brain, &be, true) {
+                    Ok(r) => println!("calendar: {} event(s) created, {} removed", r.pushed, r.removed),
+                    Err(e) => eprintln!("warning: Second Brain calendar not updated: {e:#}"),
+                },
+                Ok(None) => {}
+                Err(e) => eprintln!("warning: Second Brain calendar not updated: {e:#}"),
             }
-            agenda_push(&brain);
         }
         Cmd::Account(c) => account_cmd(&brain, c)?,
         Cmd::Mail(c) => mail_cmd(&brain, c)?,

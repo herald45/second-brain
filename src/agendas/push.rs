@@ -195,6 +195,36 @@ pub fn session_ev(brain: &Brain, task_id: i64, iv: &Iv) -> NewEv {
     }
 }
 
+/// (account, calendar id, event id, task id) of a planned session.
+type SessionExt = (Option<String>, Option<String>, Option<String>, i64);
+
+/// Move a planned session, its event in your calendar too: otherwise the next read
+/// of the calendar (`reconcile`) takes the old time back as your own edit.
+pub fn move_session(
+    brain: &Brain,
+    api_for: &AgendaFor,
+    id: i64,
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+) -> Result<String> {
+    let ext: Option<SessionExt> = brain
+        .conn
+        .query_row(
+            "SELECT ext_account, ext_cal_id, ext_event_id, task_id FROM sessions WHERE id=?1 AND status='planned'",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .ok();
+    if let Some((Some(a), Some(c), Some(e), tid)) = ext {
+        anyhow::ensure!(end > start, "the end time is before the start");
+        let api = api_for(&a).with_context(|| format!("account '{a}' not connected: session #{id} not moved"))?;
+        let want = session_ev(brain, tid, &Iv { start, end });
+        let location = api.event(&c, &e)?.and_then(|x| x.location);
+        api.patch(&c, &e, &NewEv { location, ..want })?;
+    }
+    crate::planner::move_session(brain, id, start, end)
+}
+
 /// Ids of the events the app wrote in this calendar (any status).
 pub fn own_ids(brain: &Brain, account: &str, cal_id: &str) -> Result<HashSet<String>> {
     let mut out = HashSet::new();
