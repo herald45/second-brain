@@ -70,6 +70,46 @@ pub fn query(conn: &Connection, filter: &str, now: &str) -> Result<Vec<TaskRow>>
     Ok(rows)
 }
 
+/// Words of a task title that ask for a message (accents and case ignored).
+const MESSAGE_WORDS: &[&str] = &[
+    "envoyer",
+    "envoie",
+    "repondre",
+    "reponds",
+    "relancer",
+    "relance",
+    "remercier",
+    "remerciement",
+    "contacter",
+    "mail",
+    "mails",
+    "email",
+    "mel",
+    "courriel",
+    "message",
+    "messages",
+    "slack",
+    "teams",
+    "sms",
+    "dm",
+];
+/// Words that mean real work around the message (sorting mail, reading, preparing).
+const WORK_WORDS: &[&str] = &["trier", "lire", "ranger", "traiter", "preparer", "reviser", "nettoyer"];
+
+/// A task that is only a message to write ("Envoyer à Paul…", "Répondre à Camille", "Message
+/// Slack à Inès"): a draft does it, it needs no work session. "Écrire" counts only when it is
+/// written to someone ("écrire à …"), not for a report; "confirmer sa présence" is a reply.
+pub fn is_message_task(title: &str) -> bool {
+    let n = crate::util::normalize(&crate::util::fold_accents(title));
+    let w: Vec<&str> = n.split(' ').collect();
+    if w.iter().any(|x| WORK_WORDS.contains(x)) {
+        return false;
+    }
+    w.iter().any(|x| MESSAGE_WORDS.contains(x))
+        || w.windows(2).any(|p| matches!(p[0], "ecrire" | "demander") && matches!(p[1], "a" | "au" | "aux"))
+        || (w.contains(&"confirmer") && w.contains(&"presence"))
+}
+
 pub fn open_tasks(brain: &Brain) -> Result<Vec<TaskRow>> {
     query(&brain.conn, "t.status IN ('open','proposed')", &ts(brain.now()))
 }

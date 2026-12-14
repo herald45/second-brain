@@ -813,7 +813,13 @@ fn execute(mut brain: Brain, kind: &str, p: &Value) -> Result<Value> {
         "session_move" => {
             let start = crate::util::parse_ts(text(p, "start")?)?;
             let end = crate::util::parse_ts(text(p, "end")?)?;
-            json!({"message":planner::move_session(&brain, id(p)?, start, end)?})
+            let apis = if crate::agendas::agenda_accounts(&brain).is_empty() {
+                Default::default()
+            } else {
+                crate::agendas::connect_all(&brain)?
+            };
+            let api_for = |a: &str| apis.get(a).map(|x| x as &dyn crate::agendas::AgendaApi);
+            json!({"message":crate::agendas::push::move_session(&brain, &api_for, id(p)?, start, end)?})
         }
         "ask" => match retrieval::ask(&brain, text(p, "question")?)? {
             retrieval::Answer::Deterministic(text) => json!({"text":text,"sources":[],"model":false}),

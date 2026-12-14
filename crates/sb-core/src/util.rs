@@ -11,6 +11,24 @@ pub fn sha256_hex(s: &str) -> String {
     hex::encode(Sha256::digest(s.as_bytes()))
 }
 
+/// French accents off (é → e, ç → c), for word lists.
+pub fn fold_accents(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            'à' | 'â' | 'ä' => 'a',
+            'é' | 'è' | 'ê' | 'ë' => 'e',
+            'î' | 'ï' => 'i',
+            'ô' | 'ö' => 'o',
+            'ù' | 'û' | 'ü' => 'u',
+            'ç' => 'c',
+            'À' | 'Â' => 'A',
+            'É' | 'È' | 'Ê' => 'E',
+            'Ç' => 'C',
+            _ => c,
+        })
+        .collect()
+}
+
 /// Lowercase, keep alphanumerics, collapse whitespace.
 pub fn normalize(s: &str) -> String {
     let mut out = String::with_capacity(s.len());

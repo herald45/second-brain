@@ -312,6 +312,30 @@ fn routines_and_sessions_go_to_their_own_calendars() {
 }
 
 #[test]
+fn a_session_moved_by_the_app_keeps_its_new_time_after_reading_the_calendar() {
+    let d = tempfile::tempdir().unwrap();
+    let b = Brain::open_with(d.path(), own_cfg(), Provider::None, monday()).unwrap();
+    let me = fake();
+    let api_for = |a: &str| (a == "me").then_some(&me as &dyn AgendaApi);
+    tasks::add(&b, "Revise chapter 2 by Friday").unwrap();
+    tasks::edit(&b, 1, None, None, Some(60), None, None).unwrap();
+    planner::apply(&b, &planner::compute(&b).unwrap(), "user").unwrap();
+    agendas::push::push(&b, &api_for).unwrap();
+    let sid: i64 = b.conn.query_row("SELECT id FROM sessions WHERE status='planned'", [], |r| r.get(0)).unwrap();
+
+    let start = monday() + Duration::days(2) + Duration::hours(7);
+    let end = start + Duration::hours(1);
+    agendas::push::move_session(&b, &api_for, sid, start, end).unwrap();
+    agendas::sync(&b, &api_for).unwrap();
+
+    let kept: String = b.conn.query_row("SELECT start FROM sessions WHERE id=?1", [sid], |r| r.get(0)).unwrap();
+    assert_eq!(kept, second_brain::util::ts(start), "the calendar read did not take the old time back");
+    let study = me.events("c-study", monday(), monday() + Duration::days(8)).unwrap();
+    assert_eq!(study.len(), 1);
+    assert_eq!((study[0].start, study[0].end), (start, end));
+}
+
+#[test]
 fn a_target_calendar_must_be_editable() {
     let mut c = own_cfg();
     c.routines[0].calendar = "me/Courses".into();

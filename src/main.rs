@@ -166,6 +166,9 @@ enum Cmd {
     Plan {
         #[arg(long)]
         apply: bool,
+        /// Leave out of this plan: task ids and routine names, comma separated (`--skip 96,110,Sport`)
+        #[arg(long, value_delimiter = ',')]
+        skip: Vec<String>,
     },
     /// Generate the daily briefing into vault/summaries
     Briefing {
@@ -214,6 +217,15 @@ enum Cmd {
         id: i64,
         #[arg(value_parser = ["done", "missed"])]
         status: String,
+    },
+    /// Move a planned work session (local time): sb move 42 "2026-12-14 10:00" 11:00
+    Move {
+        /// Session id (`sb task show <task>` lists them)
+        id: i64,
+        /// Start, "YYYY-MM-DD HH:MM"
+        start: String,
+        /// End, "HH:MM" (same day) or "YYYY-MM-DD HH:MM"
+        end: String,
     },
     /// Google Calendar
     #[command(subcommand)]
@@ -667,12 +679,13 @@ fn run(cli: Cli) -> Result<()> {
             | Cmd::Import { .. }
             | Cmd::Ask { .. }
             | Cmd::Task(_)
-            | Cmd::Plan { apply: true }
+            | Cmd::Plan { apply: true, .. }
             | Cmd::Briefing { .. }
             | Cmd::Hello { .. }
             | Cmd::Bye { .. }
             | Cmd::Draft { .. }
             | Cmd::Session { .. }
+            | Cmd::Move { .. }
             | Cmd::Calendar(_)
             | Cmd::Agenda(_)
             | Cmd::Account(_)
@@ -1154,7 +1167,7 @@ fn run(cli: Cli) -> Result<()> {
             let d = parse_day(&brain, date.as_deref())?;
             print!("{}", planner::agenda_text(&brain, d)?);
         }
-        Cmd::Plan { apply } => {
+        Cmd::Plan { apply, skip } => {
             agenda_pass(&brain);
             let needs = agendas::revise::needs(&brain)?;
             if !needs.is_empty() {
@@ -1166,7 +1179,11 @@ fn run(cli: Cli) -> Result<()> {
                     agendas::revise::apply(&brain, &needs)?;
                 }
             }
-            let diff = planner::compute(&brain)?;
+            let mut diff = planner::compute(&brain)?;
+            if !skip.is_empty() {
+                diff.leave_out(&skip);
+                println!("left out: {}", skip.join(", "));
+            }
             println!("{}", if apply { "Applying plan:" } else { "Proposed plan (dry run - use --apply to commit):" });
             print!("{}", planner::diff_text(&brain, &diff));
             if apply {
@@ -1283,6 +1300,25 @@ fn run(cli: Cli) -> Result<()> {
             }
         }
         Cmd::Session { id, status } => println!("{}", planner::mark_session(&brain, id, &status)?),
+        Cmd::Move { id, start, end } => {
+            let start = local_time(&brain, &start, None)?;
+            let end = local_time(&brain, &end, Some(start.with_timezone(&brain.tz).date_naive()))?;
+            let apis = if agendas::agenda_accounts(&brain).is_empty() {
+                Default::default()
+            } else {
+                agendas::connect_all(&brain)?
+            };
+            let api_for = |a: &str| apis.get(a).map(|x| x as &dyn agendas::AgendaApi);
+            println!("{}", agendas::push::move_session(&brain, &api_for, id, start, end)?);
+            match calendar::Backend::google(&brain) {
+                Ok(Some(be)) => match calendar::sync(&brain, &be, true) {
+                    Ok(r) => println!("calendar: {} event(s) created, {} removed", r.pushed, r.removed),
+                    Err(e) => eprintln!("warning: Second Brain calendar not updated: {e:#}"),
+                },
+                Ok(None) => {}
+                Err(e) => eprintln!("warning: Second Brain calendar not updated: {e:#}"),
+            }
+        }
         Cmd::Account(c) => account_cmd(&brain, c)?,
         Cmd::Mail(c) => mail_cmd(&brain, c)?,
         Cmd::Linkedin(c) => linkedin_cmd(&brain, c)?,
@@ -1764,6 +1800,22 @@ fn linkedin_cmd(brain: &Brain, c: LinkedinCmd) -> Result<()> {
 }
 
 /// Questions of `sb bye` in the terminal; without one, everything stays pending.
+/// "YYYY-MM-DD HH:MM" (or with a T), or "HH:MM" on `day`, read in the configured time zone.
+fn local_time(brain: &Brain, s: &str, day: Option<chrono::NaiveDate>) -> Result<chrono::DateTime<chrono::Utc>> {
+    use chrono::TimeZone;
+    let s = s.trim().replace('T', " ");
+    let naive = match (chrono::NaiveDateTime::parse_from_str(&s, "%Y-%m-%d %H:%M"), day) {
+        (Ok(dt), _) => dt,
+        (Err(_), Some(d)) => d.and_time(
+            chrono::NaiveTime::parse_from_str(&s.replace('h', ":"), "%H:%M")
+                .with_context(|| format!("bad time `{s}` (HH:MM)"))?,
+        ),
+        (Err(e), None) => anyhow::bail!("bad date `{s}` (YYYY-MM-DD HH:MM): {e}"),
+    };
+    let local = brain.tz.from_local_datetime(&naive).single().with_context(|| format!("ambiguous local time `{s}`"))?;
+    Ok(local.with_timezone(&chrono::Utc))
+}
+
 struct TermAsk {
     interactive: bool,
 }
