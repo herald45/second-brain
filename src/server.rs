@@ -197,7 +197,13 @@ fn serve_with(home: &Path, bind: &str, mode: Mode, with_daemon: bool, pwa: Optio
     let http = tiny_http::Server::http(bind).map_err(|e| anyhow::anyhow!("HTTP listener: {e}"))?;
     let port = http.server_addr().to_ip().map(|a| a.port()).context("HTTP listener has no TCP address")?;
     let origins = match mode {
-        Mode::Api { origins } => origins,
+        // The web app served here calls the API from this very address.
+        Mode::Api { mut origins } => {
+            if pwa.is_some() {
+                origins.extend(own_origins(port));
+            }
+            origins
+        }
         Mode::Web { open, origins } => {
             let url = format!("http://127.0.0.1:{port}/#token={secret}");
             if fixed_token {
@@ -209,7 +215,7 @@ fn serve_with(home: &Path, bind: &str, mode: Mode, with_daemon: bool, pwa: Optio
             if open {
                 open_browser(&url);
             }
-            let mut all = vec![format!("http://127.0.0.1:{port}"), format!("http://localhost:{port}")];
+            let mut all = own_origins(port).to_vec();
             all.extend(origins);
             all
         }
@@ -430,12 +436,20 @@ fn authorized(actual: &str, secret: &str) -> bool {
 fn header(req: &Request, name: &'static str) -> Option<String> {
     req.headers().iter().find(|h| h.field.equiv(name)).map(|h| h.value.as_str().to_string())
 }
+/// The addresses a browser on this machine uses for a page served on `port`.
+fn own_origins(port: u16) -> [String; 2] {
+    [format!("http://127.0.0.1:{port}"), format!("http://localhost:{port}")]
+}
+/// Browsers send an Origin with every write; other clients send none. Exact matches only.
+fn origin_allowed(origin: Option<&str>, extra: &[String]) -> bool {
+    origin.is_none_or(|o| {
+        ["http://localhost", "https://localhost", "capacitor://localhost", "http://localhost:5173"].contains(&o)
+            || extra.iter().any(|a| a == o)
+    })
+}
 fn handle(mut req: Request, brain: &Brain, secret: &str, extra_origins: &[String], wake: &mpsc::Sender<()>) {
     let origin = header(&req, "Origin");
-    let allowed = origin.as_deref().is_none_or(|o| {
-        ["http://localhost", "https://localhost", "capacitor://localhost", "http://localhost:5173"].contains(&o)
-            || extra_origins.iter().any(|a| a == o)
-    });
+    let allowed = origin_allowed(origin.as_deref(), extra_origins);
     let method = req.method().clone();
     let response: Result<(u16, Value)> = (|| {
         ensure!(allowed, "origin is not allowed");
@@ -1264,6 +1278,17 @@ mod tests {
         let brain = Brain::open(home.path()).unwrap();
         let left: i64 = brain.conn.query_row("SELECT count(*) FROM busy", [], |r| r.get(0)).unwrap();
         assert_eq!(left, 0);
+    }
+
+    #[test]
+    fn the_served_web_app_may_write_and_other_sites_may_not() {
+        let own = own_origins(8787);
+        for ok in [None, Some("http://127.0.0.1:8787"), Some("http://localhost:8787")] {
+            assert!(origin_allowed(ok, &own), "{ok:?}");
+        }
+        for no in ["http://127.0.0.1:9999", "https://evil.example", "http://127.0.0.1:8787.evil.example", "null"] {
+            assert!(!origin_allowed(Some(no), &own), "{no}");
+        }
     }
 
     #[test]

@@ -1,4 +1,4 @@
-// Offline capture: each note waits in IndexedDB (one record per note, its own
+// Notes of the former capture page that may still wait on a device: each note waits in IndexedDB (one record per note, its own
 // id) until the server answers. The server writes one file per id, so sending
 // a note twice is harmless.
 
@@ -39,15 +39,6 @@ async function tx<T>(mode: IDBTransactionMode, run: (s: IDBObjectStore) => IDBRe
 export const pending = () => tx<QueuedNote[]>("readonly", (s) => s.getAll() as IDBRequest<QueuedNote[]>);
 export const put = (n: QueuedNote) => tx("readwrite", (s) => s.put(n));
 export const remove = (id: string) => tx("readwrite", (s) => s.delete(id));
-
-export function toBase64(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const r = new FileReader();
-    r.onload = () => resolve(String(r.result).split(",", 2)[1] ?? "");
-    r.onerror = () => reject(r.error);
-    r.readAsDataURL(file);
-  });
-}
 
 let flushing: Promise<number> | null = null;
 
