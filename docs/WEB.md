@@ -6,16 +6,16 @@ The same app on the computer (side bar) and on the phone (tab bar, installable):
 
 | View | What it shows |
 |---|---|
-| **Aujourd'hui** | What `sb hello` shows, read from the server without syncing and without the model: the important items (meetings, evaluations, presentations, deliverables) with their notes, the day's agenda, deadlines of the next 7 days, and mail as alerts, actions and counts per category (never a list of mail). The model note of this morning's `sb hello`, when it ran. |
-| **Ce soir** | What `sb bye` asks, one item at a time: the plan (revision tasks and work sessions), event proposals, tasks suggested by mail, proposed tasks. *Oui* writes (logged, undone with `sb undo`), *Non* rejects, *Plus tard* leaves it pending. The day's reply drafts are listed, never sent. The evening synthesis appears once `sb bye` wrote it. |
 | **Objectifs** | Each file of `vault/objectifs/`: due date, progress, milestones with the state of the task made from each. |
 | **Bloc-notes** | One big text to write in; **Ranger et pousser** sorts it now and pushes the vault (below). |
 | **Mémoire** | The memory as a network (below). |
-| **Note** (phone) | Offline capture with attachments. |
 
-Routes: `GET /v1/today`, `GET /v1/evening`, `GET /v1/objectives`; the answers go through
-the job queue (`evening_plan` with the version shown, `agenda_accept`/`agenda_reject`,
-`mail_accept`/`mail_reject`, `task_status`, `pad_push`).
+The day and the evening are no longer pages here (`sb hello` and `sb bye` show them).
+**Actualiser le vault** pulls the private vault and reads it again without the model.
+
+Routes: `GET /v1/objectives`, `GET /v1/pad`, `GET /v1/graph`; writes go through the job
+queue (`task_status`, `pad_push`, `vault_refresh`). `GET /v1/today`, `GET /v1/evening` and
+their jobs stay available to other clients.
 
 ## Build and run
 
@@ -51,10 +51,15 @@ tailscale serve --bg 8787        # https://<machine>.<tailnet>.ts.net
 Open that address on the phone (Tailscale connected), then **Add to Home
 Screen**. Never use `tailscale funnel` (public Internet).
 
-## Offline capture
+The server accepts writes from its own local address only. For another address, name it:
+`scripts/sb-serve.sh --allowed-origin https://<machine>.<tailnet>.ts.net` (otherwise the
+buttons answer "origin is not allowed").
 
-A note is first saved on the device (IndexedDB), with its own id (UUID), then
-sent to `POST /v1/capture`. When the server cannot be reached (computer asleep,
+## Offline capture (API)
+
+The app has no capture page any more (offline additions go to the bloc-notes); notes still
+waiting on a device are sent at the next opening. A client saves a note on the device
+(IndexedDB) first, with its own id (UUID), then sends it to `POST /v1/capture`. When the server cannot be reached (computer asleep,
 no network) it waits and is sent at the next opening or reconnection. The server
 writes **one new file per note** in `vault/journal/inbox/` (named after the id:
 a note sent twice is written once) and the attachments in
@@ -149,8 +154,7 @@ proposals), `GET /v1/node/<id>`, `POST /v1/graph/proposals/<id>/accept`
 - Static files: only files inside the web folder are served; strict
   Content-Security-Policy, no framing, no referrer.
 - The service worker caches the page and its files, never the API's answers.
-  To show the last known *Aujourd'hui* and *Objectifs* offline, the app keeps
-  their last answer in local storage, without the alerts of watched senders;
-  *Ce soir* is never kept.
+  To show the last known *Objectifs* and *Bloc-notes* offline, the app keeps
+  their last answer in local storage.
 - Mail bodies are never stored, so the app cannot show them; sensitive mail
   shows neither sender nor subject.

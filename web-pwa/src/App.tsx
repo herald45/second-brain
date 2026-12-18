@@ -2,37 +2,24 @@ import { useCallback, useEffect, useState } from "react";
 import { ApiError, get, getToken, job, setToken } from "./api";
 import { flush, pending } from "./queue";
 import { flushAdds, pendingAdds } from "./padQueue";
-import TodayView from "./views/Today";
-import EveningView from "./views/Evening";
 import GoalsView from "./views/Goals";
 import PadView from "./views/Pad";
 import MemoryView from "./views/Memory";
-import Capture from "./views/Capture";
 
 const TABS = [
-  { id: "today", label: "Aujourd'hui", icon: "☀" },
-  { id: "evening", label: "Ce soir", icon: "☾" },
-  { id: "goals", label: "Objectifs", icon: "◎" },
   { id: "pad", label: "Bloc-notes", icon: "✎" },
+  { id: "goals", label: "Objectifs", icon: "◎" },
   { id: "memory", label: "Mémoire", icon: "✳" },
-  { id: "capture", label: "Note", icon: "+", phone: true },
 ] as const;
 type Tab = (typeof TABS)[number]["id"];
 
-const fromHash = (): Tab => {
-  const h = location.hash.slice(1);
-  const found = TABS.find((t) => t.id === h)?.id;
-  if (found) return found;
-  // After 17:00 the evening comes first.
-  return new Date().getHours() >= 17 ? "evening" : "today";
-};
+const fromHash = (): Tab => TABS.find((t) => t.id === location.hash.slice(1))?.id ?? "pad";
 
 export default function App() {
   const [tab, setTab] = useState<Tab>(fromHash);
   const [token, setTok] = useState(getToken());
   const [online, setOnline] = useState(true);
   const [waiting, setWaiting] = useState(0);
-  const [toDecide, setToDecide] = useState(0);
   const [authError, setAuthError] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [refreshMsg, setRefreshMsg] = useState("");
@@ -67,10 +54,9 @@ export default function App() {
   const check = useCallback(async () => {
     if (!getToken()) return;
     try {
-      const r = await get<{ suggestions: unknown[]; proposals: unknown[] }>("review");
+      await get("health");
       setOnline(true);
       setAuthError(false);
-      setToDecide(r.suggestions.length + r.proposals.length);
       setWaiting((await flush(getToken())) + (await flushAdds(getToken())));
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) setAuthError(true);
@@ -121,13 +107,12 @@ export default function App() {
         {TABS.map((t) => (
           <button
             key={t.id}
-            className={`tab ${tab === t.id ? "on" : ""} ${"phone" in t ? "phone-only" : ""}`}
+            className={`tab ${tab === t.id ? "on" : ""}`}
             onClick={() => go(t.id)}
           >
             <span className="ico">{t.icon}</span>
             <span className="lbl">{t.label}</span>
-            {t.id === "evening" && toDecide > 0 && <span className="badge">{toDecide}</span>}
-            {(t.id === "capture" || t.id === "pad") && waiting > 0 && <span className="badge warn">{waiting}</span>}
+            {t.id === "pad" && waiting > 0 && <span className="badge warn">{waiting}</span>}
           </button>
         ))}
         <button className="tab refresh" onClick={refreshVault} disabled={refreshing || !online} title="Récupère le vault privé et relit tout, sans appel au modèle">
@@ -144,15 +129,12 @@ export default function App() {
         </div>
       </nav>
       <main className="main">
-        {!online && tab !== "capture" && tab !== "pad" && (
+        {!online && tab !== "pad" && (
           <div className="banner">Serveur injoignable (Mac en veille ?). Les notes restent sur l'appareil en attendant.</div>
         )}
-        {tab === "today" && <TodayView />}
-        {tab === "evening" && <EveningView onChange={check} />}
         {tab === "goals" && <GoalsView />}
         {tab === "pad" && <PadView online={online} onQueued={check} />}
         {tab === "memory" && <MemoryView />}
-        {tab === "capture" && <Capture online={online} onQueued={check} />}
       </main>
     </div>
   );
