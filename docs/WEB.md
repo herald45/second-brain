@@ -68,7 +68,8 @@ ingested by the next pass like any journal file.
 
 ## Bloc-notes
 
-One file, `vault/inbox/bloc-notes.md`, shown as a large text area.
+One file, `vault/inbox/bloc-notes.md`. The page opens on the text not sorted yet (below the last
+separator); **Voir l'historique** shows the whole file, to read or edit what is already sorted.
 
 - `GET /v1/pad`: `{content, revision, unprocessed_chars}`. The revision is a
   hash of the content.
