@@ -76,3 +76,8 @@ path = "src/main.rs"
 [profile.release]
 lto = "thin"
 strip = true
+
+# Keep target/ small: line numbers in backtraces, no full debug info, no incremental cache.
+[profile.dev]
+debug = "line-tables-only"
+incremental = false
