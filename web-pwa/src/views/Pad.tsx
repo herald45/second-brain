@@ -8,6 +8,20 @@ const CACHE = "sb.pad";
 // if nobody changed it meanwhile). Online or not, add at the end: additions wait on the device
 // until the server answers. "Ranger et pousser" sorts what is below the last "--- traité le"
 // line now (tasks, ideas, questions, a journal note read by the 20:00 pass) and pushes the vault.
+// The page opens on the new text only; "Voir l'historique" shows the whole file, sorted text included.
+
+/** Where the text still to sort begins: after the last separator (0: nothing sorted yet). */
+function freshStart(text: string): number {
+  let at = 0;
+  let pos = 0;
+  for (const l of text.split("\n")) {
+    pos += l.length + 1;
+    const t = l.trim();
+    if (t.startsWith("--- traité le ") && t.endsWith(" ---")) at = Math.min(pos, text.length);
+  }
+  return at;
+}
+
 export default function PadView({ online, onQueued }: { online: boolean; onQueued: () => void }) {
   const [pad, setPad] = useState<Pad | null>(() => {
     const c = localStorage.getItem(CACHE);
@@ -19,6 +33,7 @@ export default function PadView({ online, onQueued }: { online: boolean; onQueue
   const [msg, setMsg] = useState("");
   const [conflict, setConflict] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [history, setHistory] = useState(false);
   const [sorted, setSorted] = useState<string[] | null>(null);
   const area = useRef<HTMLTextAreaElement>(null);
   const dirty = pad !== null && text !== pad.content;
@@ -97,9 +112,13 @@ export default function PadView({ online, onQueued }: { online: boolean; onQueue
     }
   }
 
-  const lines = text.split("\n");
-  const sep = lines.map((l) => l.trim().startsWith("--- traité le ")).lastIndexOf(true);
-  const fresh = sep < 0 ? text.trim().length : lines.slice(sep + 1).join("\n").trim().length;
+  const cut = freshStart(text);
+  const fresh = text.slice(cut).trim().length;
+  // The sorted part stays in the file untouched while only the new text is shown.
+  const edit = (v: string) => {
+    const head = text.slice(0, cut);
+    setText(history ? v : head && !head.endsWith("\n") ? `${head}\n${v}` : head + v);
+  };
 
   return (
     <section className="page pad">
@@ -152,12 +171,17 @@ export default function PadView({ online, onQueued }: { online: boolean; onQueue
         <textarea
           ref={area}
           className="pad-text"
-          value={text}
+          value={history ? text : text.slice(cut)}
           readOnly={!online}
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => edit(e.target.value)}
           placeholder={"Écris ici. Reconnu sans modèle :\n#thème  (pour les lignes qui suivent)\n- [ ] une tâche\n! une idée\n? une question\n#système une demande pour Second Brain"}
           spellCheck
         />
+        {(cut > 0 || history) && (
+          <button className="link" onClick={() => setHistory(!history)}>
+            {history ? "Masquer l'historique" : "Voir l'historique (déjà rangé)"}
+          </button>
+        )}
         {!online && <div className="muted small">Hors ligne : seul l'ajout en fin de bloc-notes est possible.</div>}
         {msg && <div className="note-msg">{msg}</div>}
       </div>
